@@ -16,7 +16,9 @@ export default [
             "**/*.min.js",
             "**/bower_components/**",
             "**/planet/libs/**",
-            "**/sounds/**"
+            "usermanual/MusicBlocksUserManual-GSoC-2017/**",
+            "**/sounds/**",
+            "**/.kilo/**"
         ]
     },
 

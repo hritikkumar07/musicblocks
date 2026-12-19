@@ -26,6 +26,8 @@
 
 const StatsWindow = require("../statistics.js");
 
+global.announceToScreenReader = jest.fn();
+
 describe("StatsWindow", () => {
     let activity, widgetWin, body, capturedCb, myChartMock, radarMock;
 
@@ -75,7 +77,9 @@ describe("StatsWindow", () => {
         });
 
         radarMock = {
-            toBase64Image: jest.fn().mockReturnValue("data:image/png;base64,fakedata")
+            toBase64Image: jest.fn().mockReturnValue("data:image/png;base64,fakedata"),
+            stop: jest.fn(),
+            destroy: jest.fn()
         };
         global.Chart = jest.fn().mockImplementation(() => ({
             Radar: jest.fn().mockReturnValue(radarMock)
@@ -92,6 +96,113 @@ describe("StatsWindow", () => {
         expect(sw.isOpen).toBe(true);
         expect(global.analyzeProject).toHaveBeenCalledWith(activity);
         expect(global.runAnalytics).toHaveBeenCalledWith(activity);
+        expect(announceToScreenReader).toHaveBeenCalledWith("Statistics opened");
+    });
+
+    test("announces Statistics closed on onclose", () => {
+        new StatsWindow(activity);
+        announceToScreenReader.mockClear();
+
+        widgetWin.onclose();
+
+        expect(announceToScreenReader).toHaveBeenCalledWith("Statistics closed");
+    });
+
+    test("releases the chart after capturing its image on each refresh", () => {
+        const sw = new StatsWindow(activity);
+        for (let i = 1; i <= 3; i++) {
+            capturedCb();
+            expect(radarMock.toBase64Image).toHaveBeenCalledTimes(i);
+            expect(radarMock.stop).toHaveBeenCalledTimes(i);
+            expect(radarMock.destroy).toHaveBeenCalledTimes(i);
+            expect(body.querySelector("img").src).toContain("fakedata");
+            expect(sw._chart).toBeNull();
+            if (i < 3) sw.refresh();
+        }
+        widgetWin.onclose();
+        expect(radarMock.destroy).toHaveBeenCalledTimes(3);
+    });
+
+    test("closing during rendering cancels the chart and ignores a late callback", () => {
+        const sw = new StatsWindow(activity);
+        const callback = capturedCb;
+        widgetWin.onclose();
+        callback();
+
+        expect(radarMock.stop).toHaveBeenCalledTimes(1);
+        expect(radarMock.destroy).toHaveBeenCalledTimes(1);
+        expect(radarMock.toBase64Image).not.toHaveBeenCalled();
+        expect(body.querySelector("img")).toBeNull();
+        expect(activity.blocks.hideBlocks).not.toHaveBeenCalled();
+        expect(activity.loading).toBe(false);
+        expect(document.body.style.cursor).toBe("default");
+        expect(sw._inFlight).toBe(false);
+    });
+
+    test("maximizing disposes the previous chart and ignores its completion", () => {
+        const sw = new StatsWindow(activity);
+        const oldCallback = capturedCb;
+        const oldChart = radarMock;
+        const nextChart = {
+            toBase64Image: jest.fn().mockReturnValue("data:image/png;base64,next"),
+            stop: jest.fn(),
+            destroy: jest.fn()
+        };
+        global.Chart.mockImplementation(() => ({ Radar: () => nextChart }));
+        widgetWin.onmaximize();
+        expect(oldChart.destroy).toHaveBeenCalledTimes(1);
+        oldCallback();
+        expect(oldChart.toBase64Image).not.toHaveBeenCalled();
+        expect(nextChart.destroy).not.toHaveBeenCalled();
+
+        capturedCb();
+        expect(nextChart.destroy).toHaveBeenCalledTimes(1);
+        expect(body.querySelector("img").src).toContain("next");
+        expect(sw._chart).toBeNull();
+    });
+
+    test("does not start delayed analysis or refresh after closing", () => {
+        const sw = new StatsWindow(activity);
+        widgetWin.onclose();
+        global.analyzeProject.mockClear();
+        sw.doAnalytics();
+        sw.refresh();
+        expect(global.analyzeProject).not.toHaveBeenCalled();
+    });
+
+    test("closing before Chart.js loads does not create a chart afterwards", async () => {
+        const chartConstructor = window.Chart;
+        delete window.Chart;
+        let finishLoading;
+        const loader = jest.spyOn(StatsWindow.prototype, "_ensureChartLoaded").mockReturnValue(
+            new Promise(resolve => {
+                finishLoading = resolve;
+            })
+        );
+        try {
+            const sw = new StatsWindow(activity);
+            widgetWin.onclose();
+            window.Chart = chartConstructor;
+            finishLoading();
+            await Promise.resolve();
+            expect(global.analyzeProject).not.toHaveBeenCalled();
+            expect(chartConstructor).not.toHaveBeenCalled();
+            expect(sw._chart).toBeNull();
+        } finally {
+            window.Chart = chartConstructor;
+            loader.mockRestore();
+        }
+    });
+
+    test("releases the chart and busy state if capturing the image fails", () => {
+        const sw = new StatsWindow(activity);
+        radarMock.toBase64Image.mockImplementation(() => {
+            throw new Error("snapshot failed");
+        });
+        expect(() => capturedCb()).toThrow("snapshot failed");
+        expect(radarMock.destroy).toHaveBeenCalledTimes(1);
+        expect(activity.loading).toBe(false);
+        expect(sw._inFlight).toBe(false);
     });
 
     test("onclose cleans up and marks window closed", () => {
@@ -114,6 +225,10 @@ describe("StatsWindow", () => {
         expect(body.style.display).toBe("flex");
         expect(body.style.justifyContent).toBe("space-between");
         expect(body.style.padding).toBe("0px 2vw");
+        expect(body.style.alignItems).toBe("flex-start");
+        expect(body.style.flexWrap).toBe("wrap");
+        expect(body.style.gap).toBe("16px");
+        expect(body.style.overflow).toBe("auto");
         expect(global.analyzeProject).toHaveBeenCalled();
     });
 
@@ -164,6 +279,21 @@ describe("StatsWindow", () => {
 
         const imgs = body.querySelectorAll("img");
         expect(imgs[imgs.length - 1].width).toBe(420); // 500 - 80
+    });
+
+    test("chart image stays within the widget body when the viewport narrows", () => {
+        widgetWin.isMaximized.mockReturnValue(true);
+        new StatsWindow(activity);
+
+        capturedCb();
+
+        const imgs = body.querySelectorAll("img");
+        const img = imgs[imgs.length - 1];
+
+        expect(img.style.maxWidth).toBe("100%");
+        expect(img.style.height).toBe("auto");
+        expect(img.style.minWidth).toBe("0");
+        expect(img.style.objectFit).toBe("contain");
     });
 
     test("doAnalytics initializes chart with canvas context and analytics data", () => {
@@ -247,9 +377,9 @@ describe("StatsWindow", () => {
         expect(html).toContain("pitch names: A, C#, E");
         expect(html).toContain("number of notes: 20");
         expect(html).toContain("lowest note: A4");
-        expect(html).toContain("441Hz"); // 440 + 0.5 rounded
+        expect(html).toContain("lowest note: A4,440Hz");
         expect(html).toContain("highest note: C5");
-        expect(html).toContain("524Hz"); // 523.25 + 0.5 rounded
+        expect(html).toContain("highest note: C5,523Hz");
         expect(html).toContain("rests used: 4");
         expect(html).toContain("ornaments used: 1");
     });
@@ -329,5 +459,146 @@ describe("StatsWindow", () => {
         sw.refresh();
 
         expect(global.analyzeProject).not.toHaveBeenCalled();
+    });
+
+    describe("busy-state release", () => {
+        let errorSpy;
+
+        beforeEach(() => {
+            errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+            document.body.style.cursor = "";
+        });
+
+        afterEach(() => {
+            errorSpy.mockRestore();
+        });
+
+        test("chart callback clears activity.loading on the success path", () => {
+            const sw = new StatsWindow(activity);
+            expect(activity.loading).toBe(true);
+
+            capturedCb();
+
+            expect(activity.loading).toBe(false);
+            expect(document.body.style.cursor).toBe("default");
+        });
+
+        test("a completed run releases _inFlight so Refresh works again", () => {
+            // Asserting _inFlight === false straight after construction would
+            // pass even if the success callback never released it, since it
+            // starts false. Drive a full run, then prove the next refresh is
+            // allowed to start analysis.
+            const sw = new StatsWindow(activity);
+            capturedCb();
+
+            global.analyzeProject.mockClear();
+            sw.refresh();
+
+            expect(global.analyzeProject).toHaveBeenCalledTimes(1);
+        });
+
+        test("a throwing analyzeProject does not leave the UI wedged", () => {
+            global.analyzeProject.mockImplementation(() => {
+                throw new Error("malformed project data");
+            });
+
+            const sw = new StatsWindow(activity);
+
+            expect(activity.loading).toBe(false);
+            expect(document.body.style.cursor).toBe("default");
+            expect(sw._inFlight).toBe(false);
+            expect(errorSpy).toHaveBeenCalled();
+        });
+
+        test("a throwing chart constructor does not leave the UI wedged", () => {
+            global.Chart.mockImplementation(() => ({
+                Radar: () => {
+                    throw new Error("chart render failed");
+                }
+            }));
+
+            const sw = new StatsWindow(activity);
+
+            expect(activity.loading).toBe(false);
+            expect(document.body.style.cursor).toBe("default");
+            expect(sw._inFlight).toBe(false);
+        });
+
+        test("constructing the widget does not rethrow when analysis fails", () => {
+            global.runAnalytics.mockImplementation(() => {
+                throw new Error("worker crashed");
+            });
+
+            expect(() => new StatsWindow(activity)).not.toThrow();
+        });
+
+        test("Refresh still works after a failed analysis", () => {
+            global.analyzeProject.mockImplementation(() => {
+                throw new Error("malformed project data");
+            });
+            const sw = new StatsWindow(activity);
+
+            // Recover: the next run succeeds, and must not be blocked by the
+            // _inFlight flag left over from the failed one.
+            global.analyzeProject.mockReturnValue([1]);
+            global.analyzeProject.mockClear();
+            sw.refresh();
+
+            expect(global.analyzeProject).toHaveBeenCalledTimes(1);
+        });
+
+        test("missing canvas element releases busy state without throwing and recovers on Refresh", () => {
+            const sw = new StatsWindow(activity);
+            capturedCb();
+            global.docById.mockReturnValueOnce(null);
+            global.analyzeProject.mockClear();
+
+            expect(() => sw.refresh()).not.toThrow();
+            expect(activity.loading).toBe(false);
+            expect(document.body.style.cursor).toBe("default");
+            expect(sw._inFlight).toBe(false);
+            expect(global.analyzeProject).not.toHaveBeenCalled();
+
+            sw.refresh();
+            expect(global.analyzeProject).toHaveBeenCalledTimes(1);
+        });
+
+        test("null 2D canvas context releases busy state and recovers on Refresh", () => {
+            const sw = new StatsWindow(activity);
+            capturedCb();
+            myChartMock.getContext.mockReturnValueOnce(null);
+            global.analyzeProject.mockClear();
+
+            expect(() => sw.refresh()).not.toThrow();
+            expect(activity.loading).toBe(false);
+            expect(document.body.style.cursor).toBe("default");
+            expect(sw._inFlight).toBe(false);
+            expect(global.analyzeProject).not.toHaveBeenCalled();
+
+            sw.refresh();
+            expect(global.analyzeProject).toHaveBeenCalledTimes(1);
+        });
+
+        test("maximizing with an unavailable canvas releases prior loading state", () => {
+            const sw = new StatsWindow(activity);
+            sw._inFlight = true;
+            expect(activity.loading).toBe(true);
+            global.docById.mockReturnValueOnce(null);
+
+            expect(() => widgetWin.onmaximize()).not.toThrow();
+            expect(activity.loading).toBe(false);
+            expect(document.body.style.cursor).toBe("default");
+            expect(sw._inFlight).toBe(false);
+        });
+
+        test("displayInfo ignores calls when jsonObject or stats are unavailable", () => {
+            const sw = new StatsWindow(activity);
+            sw.jsonObject = null;
+
+            expect(() => sw.displayInfo({})).not.toThrow();
+
+            sw.doAnalytics();
+            expect(() => sw.displayInfo(null)).not.toThrow();
+        });
     });
 });

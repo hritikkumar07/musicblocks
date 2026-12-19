@@ -11,7 +11,7 @@
 
 /*
   global _THIS_IS_MUSIC_BLOCKS_, docById, doSVG, fnBrowserDetect,
-  makeKeyboardAccessible, saveButton, saveButtonAdvanced
+  makeKeyboardAccessible, saveButton, saveButtonAdvanced, PracticeUI
 */
 
 /* exported ToolbarUI */
@@ -122,7 +122,6 @@ class ToolbarUI {
     init(activity) {
         this.activity = activity;
         let strings;
-        let strings_;
         if (_THIS_IS_MUSIC_BLOCKS_) {
             strings = [
                 ["mb-logo", _("About Music Blocks")],
@@ -137,12 +136,15 @@ class ToolbarUI {
                 ["load", _("Load project from file")],
                 ["saveButton", _("Save project")],
                 ["saveButtonAdvanced", _("Save project as HTML")],
-                ["planetIcon", _("Find and share projects")],
-                ["planetIconDisabled", _("Offline. Sharing is unavailable")],
+                ["planetIcon", _("Git Planet")],
+                ["planetIconDisabled", _("Offline. Git Planet is unavailable")],
+                ["gitProjectBtn", _("My Project")],
                 ["toggleAuxBtn", _("Auxiliary menu")],
                 ["helpIcon", _("Help and shortcuts")],
-                ["helpGuideItem", _("Help"), "innerHTML"],
-                ["shortcutsGuideItem", _("Keyboard shortcuts"), "innerHTML"],
+                ["helpGuideItem", _("Help"), true],
+                ["shortcutsGuideItem", _("Keyboard shortcuts"), true],
+                ["practiceLessonsItem", _("Practice levels"), true],
+                ["explorerJournalItem", _("Explorer Journal"), true],
                 ["runSlowlyIcon", _("Run slowly")],
                 ["runStepByStepIcon", _("Run step by step")],
                 ["displayStatsIcon", _("Display statistics")],
@@ -157,106 +159,52 @@ class ToolbarUI {
                 ["mergeWithCurrentIcon", _("Merge with current project")],
                 ["chooseKeyIcon", _("Set Pitch Preview")],
                 ["toggleJavaScriptIcon", _("JavaScript Editor")],
+                ["codeMapIcon", _("Code Map")],
                 ["restoreIcon", _("Restore")],
                 ["beginnerMode", _("Switch to beginner mode")],
                 ["advancedMode", _("Switch to advanced mode")],
                 ["languageSelectIcon", _("Select language")],
-                ["save-html-beg", _("Save project as HTML"), "innerHTML"],
-                ["save-png-beg", _("Save mouse artwork as PNG"), "innerHTML"],
-                ["save-html", _("Save project as HTML"), "innerHTML"],
-                ["save-midi", _("Save project as MIDI"), "innerHTML"],
-                ["save-svg", _("Save mouse artwork as SVG"), "innerHTML"],
-                ["save-png", _("Save mouse artwork as PNG"), "innerHTML"],
-                ["save-wav", _("Save music as WAV"), "innerHTML"],
-                ["save-abc", _("Save sheet music as ABC"), "innerHTML"],
-                ["save-ly", _("Save sheet music as Lilypond"), "innerHTML"],
-                ["save-mxml", _("Save sheet music as MusicXML"), "innerHTML"],
-                ["save-blockartwork-svg", _("Save block artwork as SVG"), "innerHTML"],
-                ["save-blockartwork-png", _("Save block artwork as PNG"), "innerHTML"],
-                ["new-project", _("Confirm"), "innerHTML"],
-                ["enUS", "English (United States)", "innerHTML"],
-                ["enUK", "English (United Kingdom)", "innerHTML"],
-                ["ja", "日本語", "innerHTML"],
-                ["ko", "한국인", "innerHTML"],
-                ["es", "español", "innerHTML"],
-                ["fr", "français", "innerHTML"],
-                ["de", "Deutsch", "innerHTML"],
-                ["it", "italiana", "innerHTML"],
-                ["pt", "português", "innerHTML"],
-                ["kana", "にほんご", "innerHTML"],
-                ["zhCN", "中文", "innerHTML"],
-                ["th", "ภาษาไทย", "innerHTML"],
-                ["tr", "Türkçe", "innerHTML"],
-                ["ayc", "aymara", "innerHTML"],
-                ["quz", "quechua", "innerHTML"],
-                ["gug", "guarani", "innerHTML"],
-                ["hi", "हिंदी", "innerHTML"],
-                ["ta", "தமிழ்", "innerHTML"],
-                ["ibo", "igbo", "innerHTML"],
-                ["ar", "عربى", "innerHTML"],
-                ["te", "తెలుగు", "innerHTML"],
-                ["bn", "বাংলা", "innerHTML"],
-                ["he", "עִברִית", "innerHTML"],
-                ["ur", "اردو", "innerHTML"]
-            ];
-
-            // Workaround for FF
-            strings_ = [
-                _("About Music Blocks"),
-                _("Play"),
-                _("Stop"),
-                _("Record"),
-                _("Record options"),
-                _("Enter Fullscreen"),
-                _("Enter Fullscreen"),
-                _("Toggle Fullscreen"),
-                _("New project"),
-                _("Load project from file"),
-                _("Save project"),
-                _("Save project"),
-                _("Find and share projects"),
-                _("Offline. Sharing is unavailable"),
-                _("Auxiliary menu"),
-                _("Help and shortcuts"),
-                _("Help"),
-                _("Keyboard shortcuts"),
-                _("Run slowly"),
-                _("Run step by step"),
-                _("Display statistics"),
-                _("Load plugin"),
-                _("Delete plugin"),
-                _("Enable horizontal scrolling"),
-                _("Disable horizontal scrolling"),
-                _("Change theme"),
-                _("Light Mode"),
-                _("Dark Mode"),
-                _("High-contrast Mode"),
-                _("Merge with current project"),
-                _("Set Pitch Preview"),
-                _("JavaScript Editor"),
-                _("Restore"),
-                _("Switch to beginner mode"),
-                _("Switch to advanced mode"),
-                _("Select language"),
-                _("Save project as HTML"),
-                _("Save project as MIDI"),
-                _("Save mouse artwork as SVG"),
-                _("Save mouse artwork as PNG"),
-                _("Save music as WAV"),
-                _("Save sheet music as ABC"),
-                _("Save sheet music as Lilypond"),
-                _("Save block artwork as SVG"),
-                _("Save block artwork as PNG"),
-                _("Confirm"),
-                _("Select language"),
-                _("Save project as HTML"),
-                _("Save turtle artwork as PNG"),
-                _("Save project as HTML"),
-                _("Save turtle artwork as SVG"),
-                _("Save turtle artwork as PNG"),
-                _("Save block artwork as SVG"),
-                _("Save block artwork as PNG"),
-                _("Confirm")
+                ["save-html-beg", _("Save project as HTML"), true],
+                ["save-png-beg", _("Save mouse artwork as PNG"), true],
+                ["save-html", _("Save project as HTML"), true],
+                ["save-midi", _("Save project as MIDI"), true],
+                ["save-svg", _("Save mouse artwork as SVG"), true],
+                ["save-png", _("Save mouse artwork as PNG"), true],
+                ["save-wav", _("Save music as WAV"), true],
+                ["save-abc", _("Save sheet music as ABC"), true],
+                ["save-ly", _("Save sheet music as Lilypond"), true],
+                ["save-mxml", _("Save sheet music as MusicXML"), true],
+                ["save-blockartwork-svg", _("Save block artwork as SVG"), true],
+                ["save-blockartwork-png", _("Save block artwork as PNG"), true],
+                ["git-create", _("Track my project"), true],
+                ["git-commit", _("Mark this moment"), true],
+                ["git-history", _("Time travel"), true],
+                ["new-project", _("Confirm"), true],
+                ["enUS", "English (United States)", true],
+                ["enUK", "English (United Kingdom)", true],
+                ["ja", "日本語", true],
+                ["ko", "한국인", true],
+                ["es", "español", true],
+                ["fr", "français", true],
+                ["de", "Deutsch", true],
+                ["it", "italiana", true],
+                ["pt", "português", true],
+                ["kana", "にほんご", true],
+                ["zhCN", "中文", true],
+                ["th", "ภาษาไทย", true],
+                ["tr", "Türkçe", true],
+                ["az", "azərbaycanca", true],
+                ["ayc", "aymara", true],
+                ["quz", "quechua", true],
+                ["gug", "guarani", true],
+                ["hi", "हिंदी", true],
+                ["ta", "தமிழ்", true],
+                ["ibo", "igbo", true],
+                ["ar", "عربى", true],
+                ["te", "తెలుగు", true],
+                ["bn", "বাংলা", true],
+                ["he", "עִברִית", true],
+                ["ur", "اردو", true]
             ];
         } else {
             strings = [
@@ -272,12 +220,15 @@ class ToolbarUI {
                 ["load", _("Load project from file")],
                 ["saveButton", _("Save project")],
                 ["saveButtonAdvanced", _("Save project as HTML")],
-                ["planetIcon", _("Find and share projects")],
-                ["planetIconDisabled", _("Offline. Sharing is unavailable")],
+                ["planetIcon", _("Git Planet")],
+                ["planetIconDisabled", _("Offline. Git Planet is unavailable")],
+                ["gitProjectBtn", _("My Project")],
                 ["toggleAuxBtn", _("Auxiliary menu")],
                 ["helpIcon", _("Help and shortcuts")],
-                ["helpGuideItem", _("Help"), "innerHTML"],
-                ["shortcutsGuideItem", _("Keyboard shortcuts"), "innerHTML"],
+                ["helpGuideItem", _("Help"), true],
+                ["shortcutsGuideItem", _("Keyboard shortcuts"), true],
+                ["practiceLessonsItem", _("Practice levels"), true],
+                ["explorerJournalItem", _("Explorer Journal"), true],
                 ["runSlowlyIcon", _("Run slowly")],
                 ["runStepByStepIcon", _("Run step by step")],
                 ["displayStatsIcon", _("Display statistics")],
@@ -291,89 +242,47 @@ class ToolbarUI {
                 ["highcontrast", _("High-contrast Mode")],
                 ["mergeWithCurrentIcon", _("Merge with current project")],
                 ["toggleJavaScriptIcon", _("JavaScript Editor")],
+                ["codeMapIcon", _("Code Map")],
                 ["restoreIcon", _("Restore")],
                 ["beginnerMode", _("Switch to beginner mode")],
                 ["advancedMode", _("Switch to advanced mode")],
                 ["languageSelectIcon", _("Select language")],
-                ["save-html-beg", _("Save project as HTML"), "innerHTML"],
-                ["save-png-beg", _("Save turtle artwork as PNG"), "innerHTML"],
-                ["save-html", _("Save project as HTML"), "innerHTML"],
-                ["save-svg", _("Save turtle artwork as SVG"), "innerHTML"],
-                ["save-png", _("Save turtle artwork as PNG"), "innerHTML"],
-                ["save-blockartwork-svg", _("Save block artwork as SVG"), "innerHTML"],
-                ["save-blockartwork-png", _("Save block artwork as PNG"), "innerHTML"],
-                ["new-project", _("Confirm"), "innerHTML"],
-                ["enUS", "English (United States)", "innerHTML"],
-                ["enUK", "English (United Kingdom)", "innerHTML"],
-                ["ja", "日本語", "innerHTML"],
-                ["ko", "한국인", "innerHTML"],
-                ["es", "español", "innerHTML"],
-                ["fr", "français", "innerHTML"],
-                ["de", "Deutsch", "innerHTML"],
-                ["it", "italiana", "innerHTML"],
-                ["pt", "português", "innerHTML"],
-                ["kana", "にほんご", "innerHTML"],
-                ["zhCN", "中文", "innerHTML"],
-                ["th", "ภาษาไทย", "innerHTML"],
-                ["tr", "Türkçe", "innerHTML"],
-                ["ayc", "aymara", "innerHTML"],
-                ["quz", "quechua", "innerHTML"],
-                ["gug", "guarani", "innerHTML"],
-                ["hi", "हिंदी", "innerHTML"],
-                ["ta", "தமிழ்", "innerHTML"],
-                ["ibo", "igbo", "innerHTML"],
-                ["ar", "عربى", "innerHTML"],
-                ["te", "తెలుగు", "innerHTML"],
-                ["bn", "বাংলা", "innerHTML"],
-                ["he", "עִברִית", "innerHTML"],
-                ["ur", "اردو", "innerHTML"]
-            ];
-
-            // Workaround for FF
-            strings_ = [
-                _("About Turtle Blocks"),
-                _("Play"),
-                _("Stop"),
-                _("Record"),
-                _("Record options"),
-                _("Enter Fullscreen"),
-                _("Enter Fullscreen"),
-                _("Toggle Fullscreen"),
-                _("New project"),
-                _("Load project from file"),
-                _("Save project"),
-                _("Save project as HTML"),
-                _("Find and share projects"),
-                _("Offline. Sharing is unavailable"),
-                _("Auxiliary menu"),
-                _("Help and shortcuts"),
-                _("Help"),
-                _("Keyboard shortcuts"),
-                _("Run slowly"),
-                _("Run step by step"),
-                _("Display statistics"),
-                _("Load plugin"),
-                _("Delete plugin"),
-                _("Enable horizontal scrolling"),
-                _("Disable horizontal scrolling"),
-                _("Change theme"),
-                _("Light Mode"),
-                _("Dark Mode"),
-                _("High-contrast Mode"),
-                _("Merge with current project"),
-                _("JavaScript Editor"),
-                _("Restore"),
-                _("Switch to beginner mode"),
-                _("Switch to advanced mode"),
-                _("Select language"),
-                _("Save project as HTML"),
-                _("Save turtle artwork as PNG"),
-                _("Save project as HTML"),
-                _("Save turtle artwork as SVG"),
-                _("Save turtle artwork as PNG"),
-                _("Save block artwork as SVG"),
-                _("Save block artwork as PNG"),
-                _("Confirm")
+                ["save-html-beg", _("Save project as HTML"), true],
+                ["save-png-beg", _("Save turtle artwork as PNG"), true],
+                ["save-html", _("Save project as HTML"), true],
+                ["save-svg", _("Save turtle artwork as SVG"), true],
+                ["save-png", _("Save turtle artwork as PNG"), true],
+                ["save-blockartwork-svg", _("Save block artwork as SVG"), true],
+                ["save-blockartwork-png", _("Save block artwork as PNG"), true],
+                ["git-create", _("Track my project"), true],
+                ["git-commit", _("Mark this moment"), true],
+                ["git-history", _("Time travel"), true],
+                ["new-project", _("Confirm"), true],
+                ["enUS", "English (United States)", true],
+                ["enUK", "English (United Kingdom)", true],
+                ["ja", "日本語", true],
+                ["ko", "한국인", true],
+                ["es", "español", true],
+                ["fr", "français", true],
+                ["de", "Deutsch", true],
+                ["it", "italiana", true],
+                ["pt", "português", true],
+                ["kana", "にほんご", true],
+                ["zhCN", "中文", true],
+                ["th", "ภาษาไทย", true],
+                ["tr", "Türkçe", true],
+                ["az", "azərbaycanca", true],
+                ["ayc", "aymara", true],
+                ["quz", "quechua", true],
+                ["gug", "guarani", true],
+                ["hi", "हिंदी", true],
+                ["ta", "தமிழ்", true],
+                ["ibo", "igbo", true],
+                ["ar", "عربى", true],
+                ["te", "తెలుగు", true],
+                ["bn", "বাংলা", true],
+                ["he", "עִברִית", true],
+                ["ur", "اردو", true]
             ];
         }
 
@@ -381,18 +290,26 @@ class ToolbarUI {
         const advancedMode = docById("advancedMode");
         if (this.activity.beginnerMode) {
             // || mode === "null") {
-            advancedMode.style.display = "block";
-            beginnerMode.style.display = "none";
+            if (advancedMode) {
+                advancedMode.style.display = "block";
+            }
+            if (beginnerMode) {
+                beginnerMode.style.display = "none";
+            }
         } else {
-            advancedMode.style.display = "none";
-            beginnerMode.style.display = "block";
+            if (advancedMode) {
+                advancedMode.style.display = "none";
+            }
+            if (beginnerMode) {
+                beginnerMode.style.display = "block";
+            }
         }
 
         for (let i = 0; i < strings.length; i++) {
             const obj = strings[i];
-            const trans = strings_[i];
+            const trans = obj[1];
             const elem = docById(obj[0]);
-            if (strings[i].length === 3) {
+            if (strings[i][2]) {
                 if (elem !== undefined && elem !== null) {
                     elem.textContent = obj[1];
                 }
@@ -416,17 +333,10 @@ class ToolbarUI {
             });
         }
 
-        // Hide the tooltip node directly. Materialize has no "close" command:
-        // it recognises only "remove", and anything else falls through to a
-        // full re-initialisation that rebuilds the tooltip with the plugin
-        // defaults, discarding the delay set just above. Setting visibility is
-        // what Materialize's own mouseleave handler does, and it leaves the
-        // element's configuration and its cached tooltip node untouched.
+        // Materialize has no "close" command. Its mouseleave handler cancels
+        // a pending show and hides an active tooltip without resetting options.
         $j(".tooltipped").on("click", function () {
-            const tooltipId = this.getAttribute("data-tooltip-id");
-            if (tooltipId) {
-                $j("#" + tooltipId).css("visibility", "hidden");
-            }
+            $j(this).trigger("mouseleave.tooltip");
         });
 
         const restoreWidgetFocus = () => {
@@ -466,6 +376,33 @@ class ToolbarUI {
         }
 
         this.resetStop();
+        this.syncToolbarHeight();
+        if (typeof window !== "undefined") {
+            window.addEventListener("resize", () => this.syncToolbarHeight());
+        }
+    }
+
+    /**
+     * Synchronizes current rendered toolbar height to CSS variable --toolbar-total-height
+     * and notifies open panels (Explorer Journal / Practice) to adjust.
+     *
+     * @public
+     * @returns {void}
+     */
+    syncToolbarHeight() {
+        if (typeof document === "undefined" || !document.documentElement) return;
+        const toolbars = document.getElementById("toolbars");
+        const height = toolbars?.offsetHeight || 64;
+        document.documentElement.style.setProperty("--toolbar-total-height", `${height}px`);
+        const practiceUI =
+            typeof PracticeUI !== "undefined"
+                ? PracticeUI
+                : typeof window !== "undefined"
+                  ? window.PracticeUI
+                  : null;
+        if (practiceUI && typeof practiceUI.refreshOnToolbarChange === "function") {
+            practiceUI.refreshOnToolbarChange();
+        }
     }
 
     /**
@@ -478,7 +415,7 @@ class ToolbarUI {
         if (this.language === "ja") {
             logoIcon.textContent = "";
             const logoImg = document.createElement("img");
-            logoImg.style.width = "100%";
+            logoImg.classList.add("mb-w-full");
             logoImg.style.transform = "scale(0.85)";
             logoImg.src = "images/logo-ja.svg";
             logoIcon.appendChild(logoImg);
@@ -808,20 +745,44 @@ class ToolbarUI {
         const icon = docById("themeSelectIcon");
         if (!icon) return;
 
-        themes.forEach(theme => {
-            if (safeStorageGet("themePreference") === theme) {
-                icon.textContent = "";
-                Array.from(docById(theme).childNodes).forEach(node =>
-                    icon.appendChild(node.cloneNode(true))
-                );
-            }
-        });
+        const updateThemeIcon = theme => {
+            const option = docById(theme);
+            if (!option) return;
 
-        icon.onclick = () => {
+            icon.textContent = "";
+            Array.from(option.childNodes).forEach(node => icon.appendChild(node.cloneNode(true)));
+        };
+
+        const updateThemeOptions = () => {
             themes.forEach(theme => {
-                docById(theme).onclick = () => themeBox[`${theme}_onclick`](this.activity);
+                const option = docById(theme);
+                if (!option) return;
+
+                const listItem = option.parentElement;
+                if (listItem) {
+                    listItem.style.display = theme === themeBox._theme ? "none" : "";
+                }
             });
         };
+
+        themes.forEach(theme => {
+            const option = docById(theme);
+            if (!option) return;
+
+            if (themeBox._theme === theme || safeStorageGet("themePreference") === theme) {
+                updateThemeIcon(theme);
+            }
+
+            option.onclick = () => {
+                themeBox[`${theme}_onclick`](this.activity);
+                updateThemeIcon(theme);
+                updateThemeOptions();
+                $j(icon).dropdown("close");
+            };
+        });
+
+        updateThemeOptions();
+        icon.onclick = updateThemeOptions;
     }
 
     /**
@@ -1072,7 +1033,12 @@ class ToolbarUI {
     updateRecordButton(rec_onclick) {
         const Record = docById("record");
         const RecordDropdownArrow = docById("recordDropdownArrow");
-        const browser = fnBrowserDetect();
+        const browser =
+            typeof fnBrowserDetect === "function"
+                ? fnBrowserDetect()
+                : typeof window !== "undefined" && typeof window.fnBrowserDetect === "function"
+                  ? window.fnBrowserDetect()
+                  : "unknown";
         const hideIn = ["firefox", "safari"];
 
         this._cleanupRecordDropdownListeners();
@@ -1200,6 +1166,9 @@ class ToolbarUI {
             recordCanvasOnly.onclick = e => {
                 e.preventDefault();
                 safeStorageSet("musicBlocksRecordMode", "canvas");
+                if (typeof this.activity.releaseSharedDisplayStream === "function") {
+                    this.activity.releaseSharedDisplayStream();
+                }
                 updateModeHighlight();
 
                 // Reset arrow after selection
@@ -1238,8 +1207,10 @@ class ToolbarUI {
      */
     renderMenuIcon(onclick) {
         const menuIcon = docById("menu");
+        const toggleAuxBtn = docById("toggleAuxBtn");
         const auxToolbar = docById("aux-toolbar");
-        menuIcon.onclick = () => {
+
+        toggleAuxBtn.onclick = () => {
             const searchBar = docById("search");
             searchBar.classList.toggle("open");
             if (auxToolbar.style.display === "" || auxToolbar.style.display === "none") {
@@ -1254,6 +1225,11 @@ class ToolbarUI {
                 this._setAuxToolbarButtonState(false);
                 docById("chooseKeyDiv").style.display = "none";
                 docById("movable").style.display = "none";
+            }
+            this.syncToolbarHeight();
+
+            if (window.widgetWindows && typeof window.widgetWindows._handleResize === "function") {
+                window.widgetWindows._handleResize();
             }
         };
     }
@@ -1286,7 +1262,21 @@ class ToolbarUI {
         const helpIcon = docById("helpIcon");
         const helpGuideItem = docById("helpGuideItem");
         const shortcutsGuideItem = docById("shortcutsGuideItem");
-        const hasDropdownMenu = !!helpGuideItem || !!shortcutsGuideItem;
+        const practiceLessonsItem = docById("practiceLessonsItem");
+        const explorerJournalItem = docById("explorerJournalItem");
+        const gitTutorialItem = docById("gitTutorialItem");
+        const hasDropdownMenu =
+            !!helpGuideItem ||
+            !!shortcutsGuideItem ||
+            !!practiceLessonsItem ||
+            !!explorerJournalItem ||
+            !!gitTutorialItem;
+
+        const closeHelpDropdown = () => {
+            if (helpIcon) {
+                $j(helpIcon).dropdown("close");
+            }
+        };
 
         if (helpGuideItem) {
             helpGuideItem.onclick = event => {
@@ -1294,6 +1284,7 @@ class ToolbarUI {
                     event.preventDefault();
                     event.stopPropagation();
                 }
+                closeHelpDropdown();
                 onclick(this.activity);
             };
         }
@@ -1304,8 +1295,48 @@ class ToolbarUI {
                     event.preventDefault();
                     event.stopPropagation();
                 }
+                closeHelpDropdown();
                 if (shortcutsOnclick) {
                     shortcutsOnclick(this.activity);
+                }
+            };
+        }
+
+        if (practiceLessonsItem) {
+            practiceLessonsItem.onclick = event => {
+                if (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                closeHelpDropdown();
+                if (typeof window.startPracticeMode === "function") {
+                    window.startPracticeMode();
+                }
+            };
+        }
+
+        if (explorerJournalItem) {
+            explorerJournalItem.onclick = event => {
+                if (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                closeHelpDropdown();
+                if (typeof window.openExplorerJournal === "function") {
+                    window.openExplorerJournal();
+                }
+            };
+        }
+
+        if (gitTutorialItem) {
+            gitTutorialItem.onclick = event => {
+                if (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                closeHelpDropdown();
+                if (typeof GitTutorial !== "undefined" && typeof GitTutorial.open === "function") {
+                    GitTutorial.open(this.activity);
                 }
             };
         }
@@ -1428,6 +1459,12 @@ class ToolbarUI {
                     toggleJavaScriptIcon.style.display = "block";
                 }
 
+                // Code Map Toggle
+                const codeMapIcon = docById("codeMapIcon");
+                if (codeMapIcon) {
+                    codeMapIcon.style.display = "block";
+                }
+
                 // Update helpful wheel items visibility for advanced mode
                 if (this.activity.helpfulWheelItems) {
                     this.activity.helpfulWheelItems.forEach(item => {
@@ -1444,7 +1481,8 @@ class ToolbarUI {
                     "delPluginIcon",
                     "enableHorizScrollIcon",
                     "disableHorizScrollIcon",
-                    "toggleJavaScriptIcon"
+                    "toggleJavaScriptIcon",
+                    "codeMapIcon"
                 ];
 
                 advancedIcons.forEach(iconId => {
@@ -1656,6 +1694,20 @@ class ToolbarUI {
     }
 
     /**
+     * Renders the Code Map icon with the provided onclick handler.
+     *
+     * @public
+     * @param {Function} onclick - The onclick handler for the Code Map icon.
+     * @returns {void}
+     */
+    renderCodeMapIcon(onclick) {
+        const icon = docById("codeMapIcon");
+        if (icon) {
+            icon.onclick = () => onclick(this.activity);
+        }
+    }
+
+    /**
      * Renders the language select icon with the provided languageBox object.
      *
      * @public
@@ -1685,6 +1737,7 @@ class ToolbarUI {
             "te",
             "ibo",
             "tr",
+            "az",
             "ar",
             "bn",
             "ur",
@@ -1817,17 +1870,16 @@ class ToolbarUI {
         const getNavigableButtons = () => {
             // Main toolbar button selectors
             const mainSelectors =
-                "#play, #stop, #record, #recordDropdownArrow, #FullScreen, #newFile, #load, " +
-                "#saveButton, #saveButtonAdvanced, #planetIcon, #toggleAuxBtn, #helpIcon, " +
-                "#installButton";
+                "#play, #stop, #record, #recordDropdownArrow, #gitProjectBtn, #newFile, #load, " +
+                "#saveButton, #saveButtonAdvanced, #planetIcon, #FullScreen, #helpIcon, " +
+                "#installButton, #toggleAuxBtn";
 
-            // Aux toolbar button selectors
+            // Aux toolbar button selectors (Option A: Playback & Inspection, Workspace & Tools, Preferences & Modes)
             const auxSelectors =
-                "#runSlowlyIcon, #runStepByStepIcon, #displayStatsIcon, " +
-                "#loadPluginIcon, #delPluginIcon, #enableHorizScrollIcon, " +
-                "#disableHorizScrollIcon, #themeSelectIcon, #mergeWithCurrentIcon, " +
-                "#wrapTurtle, #chooseKeyIcon, #toggleJavaScriptIcon, #restoreIcon, " +
-                "#beginnerMode, #advancedMode, #languageSelectIcon";
+                "#runSlowlyIcon, #runStepByStepIcon, #displayStatsIcon, #toggleJavaScriptIcon, #codeMapIcon, " +
+                "#wrapTurtle, #enableHorizScrollIcon, #disableHorizScrollIcon, #restoreIcon, " +
+                "#chooseKeyIcon, #mergeWithCurrentIcon, #loadPluginIcon, #delPluginIcon, " +
+                "#beginnerMode, #advancedMode, #themeSelectIcon, #languageSelectIcon";
 
             const isVisible = btn => {
                 const style = window.getComputedStyle(btn);
@@ -2361,6 +2413,12 @@ class ToolbarUI {
         updateButtonsList();
     }
 
+    /**
+     * Closes the auxiliary toolbar and updates dependent widget layouts.
+     *
+     * @param {Function} onclick - Callback invoked when the toolbar visibility changes.
+     * @returns {void}
+     */
     closeAuxToolbar = onclick => {
         const auxToolbar = docById("aux-toolbar");
         if (auxToolbar.style.display === "block") {
@@ -2369,6 +2427,11 @@ class ToolbarUI {
             auxToolbar.style.display = "none";
             menuIcon.textContent = "menu";
             this._setAuxToolbarButtonState(false);
+            this.syncToolbarHeight();
+
+            if (window.widgetWindows && typeof window.widgetWindows._handleResize === "function") {
+                window.widgetWindows._handleResize();
+            }
         }
     };
 
@@ -2450,13 +2513,38 @@ class ToolbarUI {
             this._dimTimeout = null;
         }, 500);
     }
+
+    /**
+     * Renders the "My Project" Git dropdown icon and wires up the Materialize
+     * dropdown trigger. The menu item visibility is managed by GitDropdownUI.
+     *
+     * @public
+     * @param {GitDropdownUI} gitDropdownUI - The GitDropdownUI instance.
+     * @returns {void}
+     */
+    renderGitDropdownIcon(gitDropdownUI) {
+        const btn = docById("gitProjectBtn");
+        if (!btn) return;
+
+        const sync = () => {
+            if (gitDropdownUI && typeof gitDropdownUI._syncMenuState === "function") {
+                gitDropdownUI._syncMenuState();
+            }
+        };
+
+        btn.addEventListener("click", sync);
+        btn.addEventListener("mouseenter", sync);
+        btn.addEventListener("focus", sync);
+    }
 }
 
 // FocusCycleManager lives in focus-cycle-manager.js; it stays attached to
 // ToolbarUI so existing consumers (toolbar.js shim, tests, plugins) keep
 // working unchanged.
 if (typeof define === "function" && define.amd) {
-    define(["activity/focus-cycle-manager"], function (FocusCycleManager) {
+    define(["activity/focus-cycle-manager", "utils/utils", "utils/dom-helpers"], function (
+        FocusCycleManager
+    ) {
         // Expose under the legacy Toolbar name so that
         // instance.constructor.name === "Toolbar" continues to work for
         // any downstream plugin that checks it.

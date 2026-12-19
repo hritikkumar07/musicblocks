@@ -38,13 +38,25 @@ class Publisher {
         this.IsShareLink = false;
     }
 
+    /**
+     * Convert project data (JSON string or parsed block array) to tag suggestions.
+     *
+     * @param {string|Array} DATA - JSON string of project blocks or parsed block array
+     * @returns {Array<string>} list of suggested tag IDs
+     */
     dataToTags(DATA) {
         // convert to blocks like structure.
-        let parsed;
-        try {
-            parsed = JSON.parse(DATA);
-        } catch (e) {
-            console.error("Publisher.dataToTags: Invalid JSON data", e);
+        let parsed = DATA;
+        if (typeof DATA === "string") {
+            try {
+                parsed = JSON.parse(DATA);
+            } catch (e) {
+                console.error("Publisher.dataToTags: Invalid JSON data", e);
+                return [];
+            }
+        }
+
+        if (!Array.isArray(parsed)) {
             return [];
         }
 
@@ -53,39 +65,60 @@ class Publisher {
         };
 
         for (const i of parsed) {
+            if (!Array.isArray(i)) {
+                continue;
+            }
+
+            let name = null;
+            if (typeof i[1] === "string") {
+                name = i[1];
+            } else if (Array.isArray(i[1]) && typeof i[1][0] === "string") {
+                name = i[1][0];
+            }
+
+            if (!name || typeof name !== "string") {
+                continue;
+            }
+
+            if (!Array.isArray(i[4])) {
+                continue;
+            }
+
             const block = {};
-            block.name = typeof i[1] === "string" ? i[1] : i[1][0];
+            block.name = name;
             block.connections = i[4];
             blocks.blockList.push(block);
         }
 
-        //convert blocks to score.
-        const score = this.Planet.analyzeProject();
+        // Score this project's blocks, not the workspace: a card in the Local Planet is
+        // often not the project that is open.
+        const score = this.Planet.analyzeProject(blocks);
 
         //0("rhythm"),1("pitch"),2("tone"),3("mouse"),4("pen"),5("number"),
         //6("flow"),7("action"),8("sensors"),9("media"),10("mice")
 
-        //use score to map tags.
-        const tags = [];
+        // Map scores to tag names and look the ids up in the manifest, since its keys
+        // changed with the backend (numeric ids before, "music", "math", ... now).
+        const names = [];
 
         //Pitch, Tone, and/or Rhythm
-        if (score[1] && score[2]) tags.push("2"); // music
+        if (score[1] && score[2]) names.push("Music");
 
         //pen,mouse
-        if (score[3] && score[4]) tags.push("3"); // art
+        if (score[3] && score[4]) names.push("Art");
 
         //sensors
-        if (score[8]) tags.push("5"); // interactive
+        if (score[8]) names.push("Interactive");
 
         //number
-        if (score[5]) tags.push("4"); // math
+        if (score[5]) names.push("Math");
 
-        return tags;
+        return names.map(name => this.findTagWithName(name)).filter(id => id !== null);
     }
 
     findTagWithName(name) {
         const Planet = this.Planet;
-        const keys = Object.keys(Planet.TagsManifest);
+        const keys = Object.keys(Planet.TagsManifest || {});
 
         for (let i = 0; i < keys.length; i++)
             if (Planet.TagsManifest[keys[i]].TagName === name) return keys[i];
@@ -94,7 +127,7 @@ class Publisher {
     }
 
     addTags() {
-        const tags = this.Planet.TagsManifest;
+        const tags = this.Planet.TagsManifest || {};
         this.ChipTags = {};
         const keys = Object.keys(tags);
 
@@ -134,12 +167,24 @@ class Publisher {
                 minLength: 1
             }
         });
+
+        const tagInput = document.querySelector("#tagsadd input");
+        const tagLabel = document.getElementById("publish-tags-label");
+
+        if (tagInput && tagLabel) {
+            tagInput.id = "publish-tags-input";
+            tagInput.name = "publish-tags";
+            tagLabel.htmlFor = "publish-tags-input";
+        }
     }
 
     setTags(arr) {
         const a = [];
 
         for (let i = 0; i < arr.length; i++) {
+            if (!this.Planet.TagsManifest || !this.Planet.TagsManifest[arr[i]]) {
+                continue; // Skip tag if it's missing from the dynamic manifest
+            }
             const o = {};
             o.tag = this.Planet.TagsManifest[arr[i]].TagName;
             o.id = arr[i];
@@ -168,13 +213,27 @@ class Publisher {
         const name = this.ProjectTable[id].ProjectName;
         let image = this.ProjectTable[id].ProjectImage;
         const published = this.ProjectTable[id].PublishedData;
+        const gitRepoData = this.ProjectTable[id].GitRepoData || null;
         const DATA = this.ProjectTable[id].ProjectData;
-        const description = published !== null ? published.ProjectDescription : "";
-        const tags = published !== null ? published.ProjectTags : this.dataToTags(DATA);
 
-        document.getElementById("publisher-ptitle").textContent = _(
-            `${published !== null ? "Republish" : "Publish"}  Project`
-        );
+        // Description priority: previously published > git repo (fork source) > empty
+        const description =
+            published && published.ProjectDescription
+                ? published.ProjectDescription
+                : gitRepoData && gitRepoData.description
+                  ? gitRepoData.description
+                  : "";
+
+        // Tags priority: previously published > git repo (fork source) > auto-detected from blocks
+        const tags =
+            published && published.ProjectTags
+                ? published.ProjectTags
+                : gitRepoData && gitRepoData.tags && gitRepoData.tags.length
+                  ? gitRepoData.tags
+                  : this.dataToTags(DATA);
+
+        document.getElementById("publisher-ptitle").textContent =
+            published !== null ? _("Republish project") : _("Publish project");
 
         const Planet = this.Planet;
 
@@ -248,22 +307,33 @@ class Publisher {
             submitobj.ProjectID = id;
             submitobj.ProjectName = title.value;
             submitobj.ProjectDescription = description.value;
-            // parseProject() now resolves proto block names to display names when running
-            // inside Music Blocks iframe by accessing window.parent.activity.blocks.palettes.
-            // This improves project searchability by using human-friendly names (e.g., "pitch"
-            // display name) instead of proto identifiers in ProjectSearchKeywords.
             submitobj.ProjectSearchKeywords = this.parseProject(this.ProjectTable[id].ProjectData);
-            submitobj.ProjectData = Planet.ProjectStorage.encodeTB(
-                this.ProjectTable[id].ProjectData
-            );
+            // GitServerInterface expects the raw project JSON object, not encoded TB.
+            // If ProjectData is a string, parse it; if already an object, use as-is.
+            let rawProjectData = this.ProjectTable[id].ProjectData;
+            try {
+                rawProjectData =
+                    typeof rawProjectData === "string"
+                        ? JSON.parse(rawProjectData)
+                        : rawProjectData;
+            } catch (_) {
+                /* keep as string */
+            }
+            submitobj.ProjectData = rawProjectData;
             submitobj.ProjectImage = this.ProjectTable[id].ProjectImage;
             submitobj.ProjectIsMusicBlocks = Planet.IsMusicBlocks ? 1 : 0;
             submitobj.ProjectCreatorName = Planet.ProjectStorage.getDefaultCreatorName();
-            submitobj.ProjectTags = this.getTags();
-            const send = JSON.stringify(submitobj);
+            // Convert tag objects to comma-separated theme string for the new backend
+            const tagArr = this.getTags(); // returns array of tag-id strings
+            submitobj.ProjectTags = tagArr; // kept for legacy compat
+            submitobj.theme = tagArr.join(","); // new backend field
+            submitobj.repoName = title.value;
+            submitobj.description = description.value;
+            submitobj.creatorName = Planet.ProjectStorage.getDefaultCreatorName();
+
             const published = {};
             published.ProjectDescription = description.value;
-            published.ProjectTags = this.getTags();
+            published.ProjectTags = tagArr;
             document.getElementById("publisher-submit").style.cursor = "wait";
             document.getElementById("publisher-cancel").style.cursor = "wait";
 
@@ -287,12 +357,100 @@ class Publisher {
                 ].style.cursor = "wait";
 
             document.body.style.cursor = "wait";
-            Planet.ServerInterface.addProject(
-                send,
-                function (data) {
-                    this.afterPublishProject(data, id, title.value, published);
-                }.bind(this)
-            );
+
+            // ── Determine publish path ────────────────────────────────────
+            // Check if this project already has a GitHub repo:
+            //   1. GitRepoData.repoName — set when a project was forked
+            //      (repo exists, visible=0, just needs flipping to 1)
+            //   2. PublishedData.repoName — set after a prior successful publish
+            //      (repo exists, visible=1, user is re-publishing after an edit)
+            // If neither exists, create a fresh repo then publish.
+            const projectEntry = this.ProjectTable[id];
+            const gitRepoData = projectEntry.GitRepoData;
+            const existingPublished = projectEntry.PublishedData;
+
+            const existingRepoName =
+                gitRepoData && gitRepoData.repoName
+                    ? gitRepoData.repoName
+                    : existingPublished && existingPublished.repoName
+                      ? existingPublished.repoName
+                      : null;
+            const existingKey = existingRepoName
+                ? Planet.ServerInterface.getKey(existingRepoName)
+                : null;
+
+            if (existingRepoName && existingKey) {
+                // ── REPO EXISTS: just flip visible=1 ─────────────────────
+                // The project is already on GitHub — no new repo needed.
+                // Also pass the current title, description, and tags so SQLite
+                // is updated to what the student chose before publishing.
+                published.repoName = existingRepoName;
+
+                const descriptionVal = document.getElementById("publish-description").value || "";
+                const tagsVal = this.getTags();
+                // Capture the thumbnail at publish time — this is the canonical image.
+                // It is whatever is on the student's canvas right now, which may differ
+                // from what was saved at repo-creation time (e.g. blank canvas).
+                const thumbnailVal = this.ProjectTable[id].ProjectImage || null;
+
+                Planet.ServerInterface.publishProject(
+                    existingRepoName,
+                    existingKey,
+                    publishData => {
+                        const combined = {
+                            success: publishData.success,
+                            error: publishData.error || null
+                        };
+                        this.afterPublishProject(combined, id, title.value, published);
+                    },
+                    title.value, // updated project name
+                    descriptionVal, // updated description
+                    tagsVal, // updated tags
+                    thumbnailVal // canonical thumbnail = canvas state right now
+                );
+            } else {
+                // ── NO REPO YET: create one, then publish ─────────────────
+                const send = JSON.stringify(submitobj);
+
+                Planet.ServerInterface.addProject(send, createData => {
+                    if (!createData.success) {
+                        this.afterPublishProject(createData, id, title.value, published);
+                        return;
+                    }
+
+                    const repoName = createData.repository;
+                    const key = createData.key;
+
+                    // Store the repo slug so LocalCard can link to it later.
+                    published.repoName = repoName;
+
+                    const descriptionVal =
+                        document.getElementById("publish-description").value || "";
+                    const tagsVal = this.getTags();
+                    Planet.ProjectStorage.addGitRepoData(id, repoName, descriptionVal, tagsVal, key)
+                        .then(() => Planet._postGitState(id))
+                        .catch(e => console.error(e));
+
+                    // Capture the thumbnail at publish time (canonical image).
+                    const thumbnailVal = this.ProjectTable[id].ProjectImage || null;
+
+                    Planet.ServerInterface.publishProject(
+                        repoName,
+                        key,
+                        publishData => {
+                            const combined = {
+                                success: publishData.success,
+                                error: publishData.error || null
+                            };
+                            this.afterPublishProject(combined, id, title.value, published);
+                        },
+                        undefined, // projectName already set during /create
+                        undefined, // description already set during /create
+                        undefined, // tags already set during /create
+                        thumbnailVal // canonical thumbnail = canvas state right now
+                    );
+                });
+            }
         }
     }
 
@@ -304,14 +462,23 @@ class Publisher {
      * names using the palettes API (getProtoNameAndPalette). If palettes are not
      * available fall back to the raw proto names.
      *
-     * @param {string} tb - JSON string of project blocks
+     * @param {string|Array} tb - JSON string of project blocks or parsed block array
      * @returns {string} space-separated block names
      */
     parseProject(tb) {
-        try {
-            tb = JSON.parse(tb);
-        } catch (error) {
-            console.error("Publisher: Failed to parse project data for keyword extraction.", error);
+        if (typeof tb === "string") {
+            try {
+                tb = JSON.parse(tb);
+            } catch (error) {
+                console.error(
+                    "Publisher: Failed to parse project data for keyword extraction.",
+                    error
+                );
+                return "";
+            }
+        }
+
+        if (!Array.isArray(tb)) {
             return "";
         }
 
@@ -320,17 +487,23 @@ class Publisher {
         for (let i = 0; i < tb.length; i++) {
             const block = tb[i];
 
+            if (!Array.isArray(block)) {
+                continue;
+            }
+
             let name = null;
 
             if (typeof block[1] === "string") {
                 name = block[1];
-            } else if (Array.isArray(block[1])) {
+            } else if (Array.isArray(block[1]) && typeof block[1][0] === "string") {
                 name = block[1][0];
             } else if (typeof block[1] === "number") {
                 break;
             }
 
-            if (name === null) continue;
+            if (!name || typeof name !== "string") {
+                continue;
+            }
 
             // Resolve proto name to display name using the lookup map provided
             // by the parent via postMessage, instead of directly accessing
@@ -411,16 +584,30 @@ class Publisher {
         const Planet = this.Planet;
 
         if (!Planet.ConnectedToServer) {
-            let element = document.getElementById("publisher-form");
-            element.parentNode.removeChild(element);
-            element = document.getElementById("publisher-submit");
-            element.parentNode.removeChild(element);
-            const frag = document.createRange().createContextualFragment(this.PublisherOfflineHTML);
-            document.getElementById("publisher-content").appendChild(frag);
-        } else {
-            this.addTags();
-            this.initSubmit();
+            // Keep the form intact so the student can still queue a publish offline.
+            // The OfflineCommitManager will replay the POST /create + /publish when
+            // connectivity returns. Show a dismissible amber banner instead of
+            // removing the form entirely.
+            const banner = document.createElement("div");
+            banner.id = "publisher-offline-banner";
+            banner.style.cssText =
+                "background:#92400e;color:#fff;border-radius:4px;padding:10px 14px;" +
+                "margin-bottom:12px;font-size:13px;display:flex;align-items:flex-start;gap:8px;";
+            banner.innerHTML =
+                `<svg viewBox="0 0 24 24" fill="white" width="16" height="16" style="flex-shrink:0;margin-top:1px">` +
+                `<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>` +
+                `</svg>`;
+            const message = document.createElement("span");
+            message.textContent = _(
+                "You're currently offline. You can still fill in the details — your project will be queued and published automatically when you reconnect."
+            );
+            banner.appendChild(message);
+            const content = document.getElementById("publisher-content");
+            if (content) content.insertBefore(banner, content.firstChild);
         }
+
+        this.addTags();
+        this.initSubmit();
     }
 }
 

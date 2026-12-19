@@ -9,18 +9,13 @@
 // License along with this library; if not, write to the Free Software
 // Foundation, 51 Franklin Street, Suite 500 Boston, MA 02110-1335 USA
 
-/* global jest, describe, it, expect, beforeEach */
+/* global jest, describe, it, expect, beforeEach, afterEach */
 
-const {
-    AIWidget,
-    adjustPitch,
-    abcToStandardValue,
-    createPitchBlocks,
-    searchIndexForMusicBlock
-} = require("../aiwidget");
+const { AIWidget, getGroqApiKey, setGroqApiKey } = require("../aiwidget");
 
 // Mock globals
 global._ = jest.fn(str => str);
+global.announceToScreenReader = jest.fn();
 global.docById = jest.fn(() => ({
     style: {},
     appendChild: jest.fn(),
@@ -44,109 +39,6 @@ global.slicePath = jest.fn(p => p);
 global.instruments = [{}];
 global.REFERENCESAMPLE = "electronic synth";
 
-describe("AIWidget Utilities", () => {
-    describe("adjustPitch", () => {
-        it("should return the note name unchanged if no accidental matches in key signature", () => {
-            const keySignature = { accidentals: [] };
-            expect(adjustPitch("C", keySignature)).toBe("C");
-        });
-
-        it("should append sharp if note is in key signature as sharp", () => {
-            const keySignature = {
-                accidentals: [{ note: "F", acc: "sharp" }]
-            };
-            expect(adjustPitch("F", keySignature)).toBe("F♯");
-        });
-
-        it("should append flat if note is in key signature as flat", () => {
-            const keySignature = {
-                accidentals: [{ note: "B", acc: "flat" }]
-            };
-            expect(adjustPitch("B", keySignature)).toBe("B♭");
-        });
-
-        it("should be case-insensitive for note matching", () => {
-            const keySignature = {
-                accidentals: [{ note: "f", acc: "sharp" }]
-            };
-            expect(adjustPitch("F", keySignature)).toBe("F♯");
-        });
-
-        it("should return note unchanged for unsupported accidental types", () => {
-            const keySignature = {
-                accidentals: [{ note: "C", acc: "natural" }]
-            };
-            expect(adjustPitch("C", keySignature)).toBe("C");
-        });
-    });
-
-    describe("abcToStandardValue", () => {
-        it("should map pitch value to octave (Math.floor(p/7) + 4)", () => {
-            expect(abcToStandardValue(0)).toBe(4);
-            expect(abcToStandardValue(7)).toBe(5);
-            expect(abcToStandardValue(14)).toBe(6);
-            expect(abcToStandardValue(-7)).toBe(3);
-        });
-    });
-
-    describe("searchIndexForMusicBlock", () => {
-        it("should find the index of a block by its ID", () => {
-            const array = [
-                [10, "start"],
-                [20, "pitch"],
-                [30, "hidden"]
-            ];
-            expect(searchIndexForMusicBlock(array, 20)).toBe(1);
-            expect(searchIndexForMusicBlock(array, 30)).toBe(2);
-            expect(searchIndexForMusicBlock(array, 40)).toBe(-1);
-        });
-
-        it("should handle empty or malformed arrays", () => {
-            expect(searchIndexForMusicBlock([], 10)).toBe(-1);
-            expect(searchIndexForMusicBlock([null, [10]], 10)).toBe(1);
-        });
-    });
-
-    describe("createPitchBlocks", () => {
-        it("should push the correct block structure to actionBlock", () => {
-            const actionBlock = [];
-            const pitches = { name: "C", pitch: 0 };
-            const keySignature = { accidentals: [] };
-
-            createPitchBlocks(pitches, 100, 4, keySignature, actionBlock, null, 4);
-
-            // Should add 9 blocks based on the implementation
-            expect(actionBlock.length).toBe(9);
-
-            // Check newnote block
-            expect(actionBlock[0][0]).toBe(100);
-            expect(actionBlock[0][1][0]).toBe("newnote");
-
-            // Check pitch block and its values
-            const pitchBlock = actionBlock.find(b => b[1] === "pitch");
-            expect(pitchBlock).toBeDefined();
-
-            const notenameBlock = actionBlock.find(b => b[1].length && b[1][0] === "notename");
-            expect(notenameBlock[1][1].value).toBe("C");
-        });
-
-        it("should handle triplets correctly", () => {
-            const actionBlock = [];
-            const pitches = { name: "C", pitch: 0 };
-            const keySignature = { accidentals: [] };
-
-            // triplet = 3, meterDen = 4. Duration becomes [1, 4 * 3]
-            createPitchBlocks(pitches, 100, 4, keySignature, actionBlock, 3, 4);
-
-            const divideBlock = actionBlock.find(b => b[1] === "divide");
-            const denominatorBlockId = divideBlock[4][2];
-            const denominatorBlock = actionBlock.find(b => b[0] === denominatorBlockId);
-
-            expect(denominatorBlock[1][1].value).toBe(12); // 4 * 3
-        });
-    });
-});
-
 describe("AIWidget Instance", () => {
     let aiWidget;
     let mockActivity;
@@ -157,6 +49,7 @@ describe("AIWidget Instance", () => {
     let originalWindowFor;
 
     beforeEach(() => {
+        sessionStorage.clear();
         mockActivity = {
             logo: {
                 synth: {
@@ -226,6 +119,8 @@ describe("AIWidget Instance", () => {
         if (global.window?.widgetWindows) {
             global.window.widgetWindows.windowFor = originalWindowFor;
         }
+
+        delete window.MBDialog;
         jest.restoreAllMocks();
         jest.useRealTimers();
     });
@@ -236,12 +131,140 @@ describe("AIWidget Instance", () => {
         expect(mockActivity.logo.synth.loadSynth).toHaveBeenCalled();
     });
 
+    it("announces AI opened", () => {
+        aiWidget.init(mockActivity);
+        expect(announceToScreenReader).toHaveBeenCalledWith("AI opened");
+    });
+
+    it("announces AI closed on onclose", () => {
+        aiWidget.init(mockActivity);
+        announceToScreenReader.mockClear();
+
+        aiWidget.widgetWindow.onclose();
+
+        expect(announceToScreenReader).toHaveBeenCalledWith("AI closed");
+    });
+
     it("should retain both pitch analysers after initialization", () => {
         aiWidget.init(mockActivity);
 
         expect(aiWidget.pitchAnalysers[0]).toBeDefined();
         expect(aiWidget.pitchAnalysers[1]).toBeDefined();
     });
+
+    it("updates the play button's accessible name when resuming and pausing", () => {
+        aiWidget.init(mockActivity);
+        const onclick = aiWidget.playBtn.onclick;
+        aiWidget.playBtn = document.createElement("div");
+
+        aiWidget.resume();
+        expect(aiWidget.isMoving).toBe(true);
+        expect(aiWidget.playBtn.getAttribute("aria-label")).toBe("Pause");
+
+        onclick();
+        expect(aiWidget.isMoving).toBe(false);
+        expect(aiWidget.playBtn.getAttribute("aria-label")).toBe("Play");
+    });
+
+    it.each([
+        [
+            "unsupported audio",
+            () => {
+                global.ABCJS = {
+                    renderAbc: jest.fn(() => [{ millisecondsPerMeasure: jest.fn(() => 1000) }]),
+                    synth: { supportsAudio: jest.fn(() => false) }
+                };
+            },
+            "Audio not supported in this browser."
+        ],
+        [
+            "a synth error",
+            () => {
+                global.ABCJS = {
+                    renderAbc: jest.fn(() => [{ millisecondsPerMeasure: jest.fn(() => 1000) }]),
+                    synth: {
+                        supportsAudio: jest.fn(() => true),
+                        CreateSynth: jest.fn(() => ({
+                            init: jest.fn(() => Promise.reject(new Error("init failed"))),
+                            prime: jest.fn(),
+                            start: jest.fn(),
+                            stop: jest.fn()
+                        }))
+                    }
+                };
+            },
+            "Synth error: init failed"
+        ],
+        [
+            "an ABCJS loading failure",
+            () => {
+                global.ensureABCJS.mockRejectedValueOnce(new Error("load failed"));
+            },
+            "Synth error: load failed"
+        ],
+        [
+            "an ABC rendering exception",
+            () => {
+                global.ABCJS = {
+                    renderAbc: jest.fn(() => {
+                        throw new Error("render failed");
+                    }),
+                    synth: { supportsAudio: jest.fn(() => true) }
+                };
+            },
+            "Synth error: render failed"
+        ],
+        [
+            "a synth error containing $-replacement tokens",
+            () => {
+                global.ABCJS = {
+                    renderAbc: jest.fn(() => {
+                        throw new Error("bad $& $$ $1");
+                    }),
+                    synth: { supportsAudio: jest.fn(() => true) }
+                };
+            },
+            "Synth error: bad $& $$ $1"
+        ]
+    ])(
+        "resets the play button to Play when clicking Play hits %s",
+        async (_label, setupErrorMocks, expectedError) => {
+            const originalABCJS = global.ABCJS;
+            const body = document.createElement("div");
+            body.getBoundingClientRect = jest.fn(() => ({ width: 800, height: 600 }));
+            const playButton = document.createElement("div");
+            const baseWindowFor = global.window.widgetWindows.windowFor;
+
+            global.window.widgetWindows.windowFor = jest.fn((...args) => ({
+                ...baseWindowFor(...args),
+                getWidgetBody: jest.fn(() => body),
+                addButton: jest.fn(iconName =>
+                    iconName === "play-button.svg" ? playButton : { onclick: null }
+                )
+            }));
+            mockActivity.logo.synth.tone = {
+                context: { resume: jest.fn(() => Promise.resolve()) }
+            };
+            setupErrorMocks();
+
+            try {
+                aiWidget.init(mockActivity);
+                const textarea = body.querySelector("textarea");
+                textarea.value = "X:1\nT:Test\nK:C\nC D E F |]\n";
+                textarea.dispatchEvent(new Event("input"));
+
+                playButton.onclick();
+                await new Promise(resolve => setTimeout(resolve, 0));
+
+                expect(mockActivity.errorMsg).toHaveBeenCalledWith(expectedError);
+                expect(aiWidget.isMoving).toBe(false);
+                expect(playButton.getAttribute("aria-label")).toBe("Play");
+                expect(playButton.querySelector("img").title).toBe("Play");
+            } finally {
+                global.ABCJS = originalABCJS;
+            }
+        }
+    );
 
     it("should dispose pitch analysers from the previous initialization", () => {
         const disconnectMock = jest.fn();
@@ -264,8 +287,11 @@ describe("AIWidget Instance", () => {
         const firstAnalysers = analysers.slice();
         aiWidget.init(mockActivity);
 
+        // Disposing analysers must never call disconnect(): Tone.js throws an
+        // InvalidAccessError when disconnecting a destination the synth is not
+        // connected to, which broke the widget on reopen (#6853).
+        expect(disconnectMock).not.toHaveBeenCalled();
         for (const analyser of firstAnalysers) {
-            expect(disconnectMock).toHaveBeenCalledWith(analyser);
             expect(analyser.dispose).toHaveBeenCalledTimes(1);
         }
         expect(aiWidget.pitchAnalysers[0]).toBe(analysers[2]);
@@ -357,11 +383,13 @@ describe("AIWidget Instance", () => {
     it("should clean up analysers and animation frames on widget close", () => {
         const cancelAnimationFrameMock = jest.fn();
         global.cancelAnimationFrame = cancelAnimationFrameMock;
-        const disposeMock = jest.fn();
         const disconnectMock = jest.fn();
-        global.Tone.Analyser = jest.fn(() => ({
-            dispose: disposeMock
-        }));
+        const analysers = [];
+        global.Tone.Analyser = jest.fn(() => {
+            const analyser = { dispose: jest.fn() };
+            analysers.push(analyser);
+            return analyser;
+        });
         global.instruments = [
             {
                 piano: {
@@ -402,28 +430,18 @@ describe("AIWidget Instance", () => {
             one: 11,
             two: 22
         };
-        const closingDisposeMock = jest.fn();
-        const closingAnalyser = {
-            dispose: closingDisposeMock
-        };
-        aiWidget.pitchAnalysers = {
-            0: {
-                dispose: disposeMock
-            }
-        };
         aiWidget.init(mockActivity);
         aiWidget.drawVisualIDs = {
             one: 11,
             two: 22
         };
-        aiWidget.pitchAnalysers = {
-            0: closingAnalyser
-        };
         widgetInstance.onclose();
         expect(cancelAnimationFrameMock).toHaveBeenCalledWith(11);
         expect(cancelAnimationFrameMock).toHaveBeenCalledWith(22);
-        expect(disconnectMock).toHaveBeenCalledWith(closingAnalyser);
-        expect(closingDisposeMock).toHaveBeenCalledTimes(1);
+        expect(disconnectMock).not.toHaveBeenCalled();
+        for (const analyser of analysers) {
+            expect(analyser.dispose).toHaveBeenCalledTimes(1);
+        }
         expect(widgetInstance.destroy).toHaveBeenCalled();
         expect(aiWidget.pitchAnalysers).toEqual({});
     });
@@ -492,6 +510,151 @@ describe("AIWidget Instance", () => {
         submitButton.onclick();
         expect(global.alert).toHaveBeenCalled();
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    const useApiKeyWidgetWindow = capture => {
+        global.window.widgetWindows.windowFor = jest.fn(() => ({
+            clear: jest.fn(),
+            show: jest.fn(),
+            destroy: jest.fn(),
+            sendToCenter: jest.fn(),
+            isMaximized: jest.fn(() => false),
+            getWidgetFrame: jest.fn(() => ({
+                getBoundingClientRect: jest.fn(() => ({ width: 800, height: 600 }))
+            })),
+            getWidgetBody: jest.fn(() => document.createElement("div")),
+            addButton: jest.fn(iconName => {
+                const button = { onclick: null };
+                if (iconName === "utility-button.svg") {
+                    capture(button);
+                }
+                return button;
+            })
+        }));
+    };
+
+    it("shows the missing API key notice through MBDialog when it is available", () => {
+        const mbAlert = jest.fn();
+        global.alert = jest.fn();
+        window.MBDialog = { alert: mbAlert };
+        aiWidget = new AIWidget();
+        mockActivity.storage = {};
+        const widgetBody = document.createElement("div");
+        aiWidget.widgetWindow = {
+            clear: jest.fn(),
+            show: jest.fn(),
+            destroy: jest.fn(),
+            sendToCenter: jest.fn(),
+            isMaximized: jest.fn(() => false),
+            getWidgetFrame: jest.fn(() => ({
+                getBoundingClientRect: jest.fn(() => ({ width: 800, height: 600 }))
+            })),
+            getWidgetBody: jest.fn(() => widgetBody),
+            addButton: jest.fn(() => ({ onclick: null }))
+        };
+        aiWidget.activity = mockActivity;
+        aiWidget.makeCanvas(800, 400);
+        widgetBody.querySelector(".inputField").value = "generate melody";
+        global.fetch = jest.fn();
+
+        widgetBody.querySelector(".submitButton").onclick();
+
+        expect(mbAlert).toHaveBeenCalled();
+        expect(global.alert).not.toHaveBeenCalled();
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("stores the API key entered through the MBDialog prompt", async () => {
+        let apiKeyButton;
+        sessionStorage.clear();
+        mockActivity.storage = {};
+        window.MBDialog = { prompt: jest.fn().mockResolvedValue("  new-key  ") };
+        useApiKeyWidgetWindow(button => {
+            apiKeyButton = button;
+        });
+
+        aiWidget = new AIWidget();
+        aiWidget.init(mockActivity);
+        await apiKeyButton.onclick();
+
+        expect(window.MBDialog.prompt).toHaveBeenCalledWith(
+            expect.objectContaining({ defaultValue: "" })
+        );
+        expect(sessionStorage.getItem("groq_api_key")).toBe("new-key");
+        expect(mockActivity.storage.groq_api_key).toBeUndefined();
+    });
+
+    it("passes a pre-existing API key to the MBDialog prompt as its default", async () => {
+        let apiKeyButton;
+        sessionStorage.clear();
+        mockActivity.storage = { groq_api_key: "old-key" };
+        window.MBDialog = { prompt: jest.fn().mockResolvedValue("old-key") };
+        useApiKeyWidgetWindow(button => {
+            apiKeyButton = button;
+        });
+
+        aiWidget = new AIWidget();
+        aiWidget.init(mockActivity);
+        await apiKeyButton.onclick();
+
+        expect(window.MBDialog.prompt).toHaveBeenCalledWith(
+            expect.objectContaining({ defaultValue: "old-key" })
+        );
+        expect(sessionStorage.getItem("groq_api_key")).toBe("old-key");
+        expect(mockActivity.storage.groq_api_key).toBeUndefined();
+    });
+
+    it("keeps the stored API key when the MBDialog prompt is cancelled", async () => {
+        let apiKeyButton;
+        sessionStorage.clear();
+        mockActivity.storage = { groq_api_key: "old-key" };
+        window.MBDialog = { prompt: jest.fn().mockResolvedValue(null) };
+        useApiKeyWidgetWindow(button => {
+            apiKeyButton = button;
+        });
+
+        aiWidget = new AIWidget();
+        aiWidget.init(mockActivity);
+        await apiKeyButton.onclick();
+
+        expect(sessionStorage.getItem("groq_api_key")).toBe("old-key");
+        expect(mockActivity.storage.groq_api_key).toBeUndefined();
+    });
+
+    it("falls back to the browser prompt for the API key without MBDialog", async () => {
+        let apiKeyButton;
+        sessionStorage.clear();
+        mockActivity.storage = { groq_api_key: "old-key" };
+        global.prompt = jest.fn(() => "  fallback-key  ");
+        useApiKeyWidgetWindow(button => {
+            apiKeyButton = button;
+        });
+
+        aiWidget = new AIWidget();
+        aiWidget.init(mockActivity);
+        await apiKeyButton.onclick();
+
+        expect(global.prompt).toHaveBeenCalled();
+        expect(sessionStorage.getItem("groq_api_key")).toBe("fallback-key");
+        expect(mockActivity.storage.groq_api_key).toBeUndefined();
+        delete global.prompt;
+    });
+
+    it("passes the saved key as the default value in the browser prompt fallback", async () => {
+        let apiKeyButton;
+        sessionStorage.clear();
+        mockActivity.storage = { groq_api_key: "key-$&-$$-$1" };
+        global.prompt = jest.fn(() => null);
+        useApiKeyWidgetWindow(button => {
+            apiKeyButton = button;
+        });
+
+        aiWidget = new AIWidget();
+        aiWidget.init(mockActivity);
+        await apiKeyButton.onclick();
+
+        expect(global.prompt).toHaveBeenCalledWith("Enter your Groq API Key:", "key-$&-$$-$1");
+        delete global.prompt;
     });
 
     it("should display API error messages from Groq responses", async () => {
@@ -698,92 +861,133 @@ describe("AIWidget Instance", () => {
         global.window.innerHeight = originalHeight;
     });
 
-    describe("_parseABC", () => {
-        it("should organize staffs by staff index across multiple lines", async () => {
+    describe("Generate blocks", () => {
+        const { setupActivityAbcParser } = require("../../activity/abc-parser.js");
+        const { toFraction } = require("../../utils/utils-logic.js");
+        // Loading abcjs publishes window.ABCJS, so put the file's mock back.
+        const mockABCJS = global.ABCJS;
+        const realABCJS = require("../../../lib/abc.min.js");
+        global.ABCJS = mockABCJS;
+
+        afterEach(() => {
+            global.ABCJS = mockABCJS;
+        });
+
+        it("imports each playable tune with the activity's ABC importer", async () => {
+            aiWidget = new AIWidget();
+            mockActivity.parseABC = jest.fn(() => Promise.resolve(null));
+            aiWidget.activity = mockActivity;
+            const tunes = [
+                { lines: [{ staff: [{ voices: [[{ el_type: "note" }]] }] }] },
+                { lines: [{ staff: [{ voices: [[{ el_type: "bar" }]] }] }] },
+                { lines: [{ staff: [{ voices: [[{ el_type: "note" }]] }] }] }
+            ];
+            global.ABCJS = { parseOnly: jest.fn(() => tunes) };
+
+            await aiWidget.__save();
+
+            expect(mockActivity.parseABC.mock.calls).toEqual([[tunes[0]], [tunes[2]]]);
+            expect(mockActivity.textMsg).toHaveBeenCalledWith("New start block generated.");
+        });
+
+        it.each([
+            ["empty ABC input", ""],
+            ["header-only ABC input", "X:1\nM:4/4\nL:1/4\nK:C\n"],
+            ["bar-only ABC input", "X:1\nM:4/4\nL:1/4\nK:C\n|\n"]
+        ])("does not report success for %s", async (_description, abcNotation) => {
+            global.ABCJS = { parseOnly: jest.fn(abc => realABCJS.parseOnly(abc)) };
+            const body = document.createElement("div");
+            body.getBoundingClientRect = jest.fn(() => ({ width: 800, height: 600 }));
+            const windowFor = global.window.widgetWindows.windowFor;
+            global.window.widgetWindows.windowFor = jest.fn((...args) => ({
+                ...windowFor(...args),
+                getWidgetBody: jest.fn(() => body)
+            }));
+            aiWidget = new AIWidget();
+            mockActivity.parseABC = jest.fn(() => Promise.resolve(null));
+            aiWidget.init(mockActivity);
+            const textarea = body.querySelector("textarea");
+            textarea.value = abcNotation;
+            textarea.dispatchEvent(new Event("input"));
+
+            await aiWidget.__save();
+
+            expect(mockActivity.parseABC).not.toHaveBeenCalled();
+            expect(mockActivity.errorMsg).toHaveBeenCalledWith(
+                "Enter ABC notation containing at least one note."
+            );
+            expect(mockActivity.textMsg).not.toHaveBeenCalledWith("New start block generated.");
+        });
+
+        it.each([
+            ["an ordinary rest", "X:1\nM:4/4\nL:1/4\nK:C\nz |\n"],
+            ["an invisible rest", "X:1\nM:4/4\nL:1/4\nK:C\nx |\n"],
+            ["a spacer", "X:1\nM:4/4\nL:1/4\nK:C\ny |\n"]
+        ])("imports ABC containing %s", async (_description, abcNotation) => {
+            global.ABCJS = { parseOnly: jest.fn(abc => realABCJS.parseOnly(abc)) };
+            const body = document.createElement("div");
+            body.getBoundingClientRect = jest.fn(() => ({ width: 800, height: 600 }));
+            const windowFor = global.window.widgetWindows.windowFor;
+            global.window.widgetWindows.windowFor = jest.fn((...args) => ({
+                ...windowFor(...args),
+                getWidgetBody: jest.fn(() => body)
+            }));
+            aiWidget = new AIWidget();
+            mockActivity.parseABC = jest.fn(() => Promise.resolve(null));
+            aiWidget.init(mockActivity);
+            const textarea = body.querySelector("textarea");
+            textarea.value = abcNotation;
+            textarea.dispatchEvent(new Event("input"));
+
+            await aiWidget.__save();
+
+            expect(mockActivity.parseABC).toHaveBeenCalledTimes(1);
+            expect(mockActivity.textMsg).toHaveBeenCalledWith("New start block generated.");
+        });
+
+        it("tells the user when the blocks cannot be generated", async () => {
             aiWidget = new AIWidget();
             aiWidget.activity = mockActivity;
-            const tune = {
-                lines: [
-                    {
-                        staff: [
-                            {
-                                voices: [
-                                    [
-                                        {
-                                            el_type: "note",
-                                            pitches: [
-                                                {
-                                                    name: "C",
-                                                    pitch: 0
-                                                }
-                                            ],
-                                            duration: 0.25
-                                        }
-                                    ]
-                                ],
-                                key: {
-                                    accidentals: []
-                                },
-                                meter: {
-                                    value: [
-                                        {
-                                            num: 4,
-                                            den: 4
-                                        }
-                                    ]
-                                }
-                            }
-                        ]
-                    },
-                    {
-                        staff: [
-                            {
-                                voices: [
-                                    [
-                                        {
-                                            el_type: "note",
-                                            pitches: [
-                                                {
-                                                    name: "C",
-                                                    pitch: 0
-                                                }
-                                            ],
-                                            duration: 0.25
-                                        }
-                                    ]
-                                ],
-                                key: {
-                                    accidentals: []
-                                },
-                                meter: {
-                                    value: [
-                                        {
-                                            num: 4,
-                                            den: 4
-                                        }
-                                    ]
-                                }
-                            }
-                        ]
-                    }
-                ],
-                metaText: {
-                    title: "Test Tune"
-                }
-            };
+            global.ensureABCJS.mockReturnValueOnce(Promise.reject(new Error("load failed")));
 
-            await aiWidget._parseABC(tune);
-            expect(mockActivity.blocks.loadNewBlocks).toHaveBeenCalledTimes(1);
-            const generatedBlocks = mockActivity.blocks.loadNewBlocks.mock.calls[0][0];
-            const labels = generatedBlocks
-                .filter(
-                    block =>
-                        Array.isArray(block) && Array.isArray(block[1]) && block[1][0] === "text"
-                )
-                .map(block => block[1][1]?.value);
+            await aiWidget._saveSample();
 
-            expect(labels).toContain("V: 1 Line 1");
-            expect(labels).toContain("V: 1 Line 2");
+            expect(mockActivity.errorMsg).toHaveBeenCalledWith("Unable to generate blocks.");
+            expect(mockActivity.textMsg).not.toHaveBeenCalledWith("New start block generated.");
+        });
+
+        it("generates a tune that has a rest", async () => {
+            const mockToFraction = global.toFraction;
+            global.toFraction = toFraction;
+            global.ABCJS = { parseOnly: jest.fn(abc => realABCJS.parseOnly(abc)) };
+            try {
+                const body = document.createElement("div");
+                body.getBoundingClientRect = jest.fn(() => ({ width: 800, height: 600 }));
+                const windowFor = global.window.widgetWindows.windowFor;
+                global.window.widgetWindows.windowFor = jest.fn((...args) => ({
+                    ...windowFor(...args),
+                    getWidgetBody: jest.fn(() => body)
+                }));
+                aiWidget = new AIWidget();
+                setupActivityAbcParser(mockActivity);
+                aiWidget.init(mockActivity);
+                // The tune as the user types it, or the AI returns it, in the text box.
+                const textarea = body.querySelector("textarea");
+                textarea.value = "X:1\nT:Rest\nM:4/4\nL:1/4\nK:C\nC D z E |]\n";
+                textarea.dispatchEvent(new Event("input"));
+
+                await aiWidget.__save();
+
+                const blocks = mockActivity.blocks.loadNewBlocks.mock.calls[0][0];
+                const names = blocks.map(b => (Array.isArray(b[1]) ? b[1][0] : b[1]));
+                const notes = blocks
+                    .filter(b => Array.isArray(b[1]) && b[1][0] === "notename")
+                    .map(b => b[1][1].value);
+                expect(names.filter(n => n === "rest2")).toHaveLength(1);
+                expect(notes).toEqual(["C", "C", "D", "E"]);
+            } finally {
+                global.toFraction = mockToFraction;
+            }
         });
     });
 
@@ -813,7 +1017,8 @@ describe("AIWidget Instance", () => {
                 const button = {
                     onclick: null,
                     textContent: "",
-                    appendChild: jest.fn()
+                    appendChild: jest.fn(),
+                    setAttribute: jest.fn()
                 };
                 if (iconName === "play-button.svg") {
                     playButton = button;
@@ -834,6 +1039,7 @@ describe("AIWidget Instance", () => {
         expect(aiWidget.isMoving).toBe(false);
         expect(playButton.textContent).toBe("");
         expect(playButton.appendChild).toHaveBeenCalled();
+        expect(playButton.setAttribute).toHaveBeenCalledWith("aria-label", "Play");
     });
 
     it("should not add duplicate custom samples", () => {
@@ -936,7 +1142,7 @@ describe("AIWidget Instance", () => {
         expect(aiWidget._waitAndEndPlaying).toHaveBeenCalled();
     });
 
-    it("should reconnect reference sample synth to analyser 0", () => {
+    it("should connect reference sample synth to analyser 0 without disconnecting", () => {
         const disconnectMock = jest.fn();
         const connectMock = jest.fn();
         global.instruments = [
@@ -954,11 +1160,11 @@ describe("AIWidget Instance", () => {
             1: {}
         };
         aiWidget.reconnectSynthsToAnalyser();
-        expect(disconnectMock).toHaveBeenCalled();
+        expect(disconnectMock).not.toHaveBeenCalled();
         expect(connectMock).toHaveBeenCalledWith(aiWidget.pitchAnalysers[0]);
     });
 
-    it("should reconnect custom sample synth to analyser 1", () => {
+    it("should connect custom sample synth to analyser 1 without disconnecting", () => {
         const disconnectMock = jest.fn();
         const connectMock = jest.fn();
         global.instruments = [
@@ -977,7 +1183,126 @@ describe("AIWidget Instance", () => {
             1: {}
         };
         aiWidget.reconnectSynthsToAnalyser();
-        expect(disconnectMock).toHaveBeenCalled();
+        expect(disconnectMock).not.toHaveBeenCalled();
         expect(connectMock).toHaveBeenCalledWith(aiWidget.pitchAnalysers[1]);
+    });
+
+    it("should not reconnect an already connected synth", () => {
+        const disconnectMock = jest.fn();
+        const connectMock = jest.fn();
+        global.instruments = [
+            {
+                piano: {
+                    disconnect: disconnectMock,
+                    connect: connectMock
+                }
+            }
+        ];
+        global.Tone.Analyser = jest.fn(() => ({}));
+        aiWidget = new AIWidget();
+        aiWidget.pitchAnalysers = {
+            0: {},
+            1: {}
+        };
+        aiWidget.reconnectSynthsToAnalyser();
+        aiWidget.reconnectSynthsToAnalyser();
+        expect(disconnectMock).not.toHaveBeenCalled();
+        expect(connectMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("should reconnect a replacement synth even when the analyser index is unchanged", () => {
+        const connectAMock = jest.fn();
+        const connectBMock = jest.fn();
+        const synthA = { connect: connectAMock };
+        const synthB = { connect: connectBMock };
+        global.instruments = [{ piano: synthA }];
+        global.Tone.Analyser = jest.fn(() => ({}));
+        aiWidget = new AIWidget();
+        aiWidget.pitchAnalysers = {
+            0: {},
+            1: {}
+        };
+
+        aiWidget.reconnectSynthsToAnalyser();
+        expect(connectAMock).toHaveBeenCalledTimes(1);
+
+        // Replace the synth object under the same synth name.
+        global.instruments = [{ piano: synthB }];
+        aiWidget.reconnectSynthsToAnalyser();
+        expect(connectBMock).toHaveBeenCalledTimes(1);
+
+        // Same synth object again must not reconnect.
+        aiWidget.reconnectSynthsToAnalyser();
+        expect(connectBMock).toHaveBeenCalledTimes(1);
+        expect(connectAMock).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("Groq API key storage", () => {
+    beforeEach(() => {
+        sessionStorage.clear();
+    });
+
+    afterEach(() => {
+        sessionStorage.clear();
+    });
+
+    it("should keep a new key in session storage only", () => {
+        const activity = { storage: {} };
+
+        expect(setGroqApiKey("gsk_new")).toBe(true);
+
+        expect(sessionStorage.getItem("groq_api_key")).toBe("gsk_new");
+        expect(activity.storage.groq_api_key).toBeUndefined();
+        expect(getGroqApiKey(activity)).toBe("gsk_new");
+    });
+
+    it("should move a key saved by an earlier build out of the persistent store", () => {
+        const activity = { storage: { groq_api_key: "gsk_legacy" } };
+
+        expect(getGroqApiKey(activity)).toBe("gsk_legacy");
+        expect(activity.storage.groq_api_key).toBeUndefined();
+        expect(sessionStorage.getItem("groq_api_key")).toBe("gsk_legacy");
+    });
+
+    it("should drop the stored key even when the session already has one", () => {
+        const activity = { storage: { groq_api_key: "gsk_legacy" } };
+        setGroqApiKey("gsk_session");
+
+        expect(getGroqApiKey(activity)).toBe("gsk_session");
+        expect(activity.storage.groq_api_key).toBeUndefined();
+        expect(sessionStorage.getItem("groq_api_key")).toBe("gsk_session");
+    });
+
+    it("should keep the stored key when it cannot be copied to the session", () => {
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new Error("QuotaExceededError");
+        });
+        jest.spyOn(console, "warn").mockImplementation(() => {});
+        const activity = { storage: { groq_api_key: "gsk_legacy" } };
+
+        expect(getGroqApiKey(activity)).toBe("gsk_legacy");
+        expect(activity.storage.groq_api_key).toBe("gsk_legacy");
+        expect(getGroqApiKey(activity)).toBe("gsk_legacy");
+        expect(console.warn).toHaveBeenCalled();
+    });
+
+    it("should return an empty string when no key is stored", () => {
+        expect(getGroqApiKey({ storage: {} })).toBe("");
+    });
+
+    it("should not throw when session storage is unavailable", () => {
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new Error("QuotaExceededError");
+        });
+        jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+            throw new Error("QuotaExceededError");
+        });
+        jest.spyOn(console, "warn").mockImplementation(() => {});
+
+        expect(() => setGroqApiKey("gsk_unavailable")).not.toThrow();
+        expect(setGroqApiKey("gsk_unavailable")).toBe(false);
+        expect(getGroqApiKey({ storage: {} })).toBe("");
+        expect(console.warn).toHaveBeenCalled();
     });
 });

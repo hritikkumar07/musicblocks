@@ -44,6 +44,58 @@ describe("normalizeLanguageCode", () => {
         expect(normalizeLanguageCode("")).toBe("en");
         expect(normalizeLanguageCode(undefined)).toBe("en");
         expect(normalizeLanguageCode(null)).toBe("en");
+        expect(normalizeLanguageCode(42)).toBe("en");
+        expect(normalizeLanguageCode({})).toBe("en");
+    });
+
+    it("is idempotent — normalizing an already-normalized code is a no-op", () => {
+        for (const code of [
+            "enUS",
+            "enUK",
+            "zhCN",
+            "kana",
+            "ja-kana",
+            "ja-kanji",
+            "ja",
+            "fr",
+            "de",
+            ""
+        ]) {
+            const once = normalizeLanguageCode(code);
+            expect(normalizeLanguageCode(once)).toBe(once);
+        }
+    });
+
+    it("resolves any other ja-prefixed variant to ja", () => {
+        // Independent of the explicit mapping table: the prefix rule alone
+        // handles variants that are not listed individually.
+        expect(normalizeLanguageCode("ja-Latn")).toBe("ja");
+        expect(normalizeLanguageCode("japanese")).toBe("ja");
+    });
+
+    it.each([
+        ["zh-CN", "zh_CN"],
+        ["zh-SG", "zh_CN"],
+        ["zh-Hans-CN", "zh_CN"],
+        ["zh", "zh_CN"],
+        ["zh-TW", "zh_TW"],
+        ["zh-HK", "zh_TW"],
+        ["zh-MO", "zh_TW"],
+        ["zh-Hant", "zh_TW"],
+        ["zh-Hant-TW", "zh_TW"],
+        ["zh-Hans-CN-x-tw", "zh_CN"],
+        ["zh-TW-u-nu-hanidec", "zh_TW"],
+        ["pt-BR", "pt"],
+        ["fr-CA", "fr"],
+        ["en-US", "en"],
+        ["en-GB", "en_GB"],
+        ["en-Latn-GB", "en_GB"],
+        ["en-gb-u-nu-latn", "en_GB"],
+        ["en-US-x-gb", "en"],
+        ["ja-JP", "ja"]
+    ])("maps the browser language %s onto %s, a locale file that exists", (tag, locale) => {
+        expect(normalizeLanguageCode(tag)).toBe(locale);
+        expect(fs.existsSync(path.join(LOCALES_DIR, `${locale}.json`))).toBe(true);
     });
 });
 

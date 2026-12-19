@@ -538,7 +538,9 @@ describe("real DrumBlocks instances - direct method coverage", () => {
             formBlock() {}
             setup() {}
             beginnerBlock() {}
-            makeMacro() {}
+            makeMacro(fn) {
+                this.macroFn = fn;
+            }
             setCapability(name, value = true) {
                 this.capabilities[name] = !!value;
                 return this;
@@ -572,7 +574,9 @@ describe("real DrumBlocks instances - direct method coverage", () => {
             formBlock() {}
             setup() {}
             beginnerBlock() {}
-            makeMacro() {}
+            makeMacro(fn) {
+                this.macroFn = fn;
+            }
             setCapability(name, value = true) {
                 this.capabilities[name] = !!value;
                 return this;
@@ -631,6 +635,25 @@ describe("real DrumBlocks instances - direct method coverage", () => {
         };
         instances["playdrum"].flow([null], logo, 0, "blk1");
         expect(activity.errorMsg).toHaveBeenCalledWith(global.NOINPUTERRORMSG, "blk1");
+    });
+
+    test("real PlayDrumBlock flow() plays the default drum when the slot is empty", () => {
+        const logo = {
+            inPitchDrumMatrix: false,
+            inMatrix: false,
+            inMusicKeyboard: false,
+            drumBlocks: [],
+            pitchDrumMatrix: { drums: [], addColBlock: jest.fn() },
+            phraseMaker: { rowLabels: [], rowArgs: [], addRowBlock: jest.fn() },
+            musicKeyboard: { instruments: [], noteNames: [], octaves: [], addRowBlock: jest.fn() }
+        };
+        instances["playdrum"].flow([null], logo, 0, "blk1");
+        expect(global.Singer.DrumActions.GetDrumname).toHaveBeenCalledWith(global.DEFAULTDRUM);
+        expect(global.Singer.DrumActions.playDrum).toHaveBeenCalledWith(
+            global.DEFAULTDRUM,
+            0,
+            "blk1"
+        );
     });
 
     test("real PlayDrumBlock flow() calls playDrum in note context", () => {
@@ -722,5 +745,37 @@ describe("real DrumBlocks instances - direct method coverage", () => {
         };
         instances["playdrum"].flow(["snare"], logo, 0, "blk1");
         expect(logo.musicKeyboard.instruments).toContain("snare");
+    });
+
+    test("real PlayDrumBlock flow() prefers the turtle's own keyboard", () => {
+        const lastActive = {
+            instruments: [],
+            noteNames: [],
+            octaves: [],
+            addRowBlock: jest.fn()
+        };
+        const own = { instruments: [], noteNames: [], octaves: [], addRowBlock: jest.fn() };
+        const logo = {
+            inPitchDrumMatrix: false,
+            inMatrix: false,
+            inMusicKeyboard: true,
+            drumBlocks: [],
+            pitchDrumMatrix: { drums: [], addColBlock: jest.fn() },
+            phraseMaker: { rowLabels: [], rowArgs: [], addRowBlock: jest.fn() },
+            musicKeyboard: lastActive,
+            musicKeyboardByTurtle: { 1: own }
+        };
+        instances["playdrum"].flow(["snare"], logo, 1, "blk1");
+
+        expect(own.instruments).toContain("snare");
+        expect(lastActive.instruments).not.toContain("snare");
+    });
+
+    test("floortom macro emits canonical 'floor tom' drumname", () => {
+        expect(instances["floortom"]).toBeDefined();
+        expect(instances["floortom"].macroFn(10, 20)).toEqual([
+            [0, "playdrum", 10, 20, [null, 1, null]],
+            [1, ["drumname", { value: "floor tom" }], 0, 0, [0]]
+        ]);
     });
 });

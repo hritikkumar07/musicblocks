@@ -68,6 +68,27 @@ class KeyboardController {
     __keyPressed(event) {
         const activity = this.activity;
 
+        // Alt+S (Option+S) must be able to stop a running program regardless
+        // of any other UI state. It is checked here, before every other
+        // early-return guard in this function (widget-open checks,
+        // keyboardEnableFlag, the hasKeyboard-class check, and critically
+        // the guard further down that returns early whenever
+        // activity.printText has the "show" class). That guard matters
+        // because activity.textMsg() — called by Alt+R when starting
+        // playback — keeps the printText message visible for a full 60
+        // seconds (AlertController.MSG_TIMEOUT), so pressing Alt+S anytime
+        // in that window was previously swallowed before ever reaching the
+        // Alt+S handling further below, and the browser handled the raw
+        // keydown instead of MB. preventDefault() here ensures MB — not
+        // the browser — owns this keystroke.
+        if (event.altKey && event.keyCode === 83 && activity.turtles.running()) {
+            event.preventDefault();
+            activity.textMsg("Alt-S " + _("Stop"));
+            activity.logo.doStopTurtles();
+            activity.currentKeyCode = event.keyCode;
+            return;
+        }
+
         // First, check if the pitch slider is open
         if (this._isWidgetOpen("slider")) {
             // If the event is an arrow key, let the PitchSlider handle it
@@ -92,8 +113,15 @@ class KeyboardController {
         if (document.getElementById("labelDiv").classList.contains("hasKeyboard")) {
             return;
         }
-        // Skip hotkeys when value bar is visible (prevents accidental block creation)
-        if (activity.printText && activity.printText.classList.contains("show")) {
+        // Skip hotkeys when the screen-dimension block value bar is visible
+        // (prevents accidental block creation, #4931). This used to check
+        // activity.printText's shared "show" class, but that class is set by
+        // every textMsg() call in the app (Alt-R "Play", scroll toggles,
+        // etc.), not just the value bar - which meant any status message
+        // silently blocked every hotkey for up to 60s (AlertController.
+        // MSG_TIMEOUT). valueBarVisible is a dedicated flag set only by the
+        // value-bar display itself (js/logo.js), scoped to a short window.
+        if (activity.valueBarVisible) {
             return;
         }
 
@@ -169,15 +197,16 @@ class KeyboardController {
         const KEYCODE_UP = 38;
         const KEYCODE_DOWN = 40;
         const DEL = 46;
+        const F = 70;
         const V = 86;
         const lilypondModal = document.getElementById("lilypondModal");
         const samplerPrompt = document.getElementById("samplerPrompt");
         const planetIframe = document.getElementById("planet-iframe");
         const pasteEl = activity.paste;
         const wheelDiv = document.getElementById("wheelDiv");
-        const disableKeys =
+        const searchVisible = activity.searchWidget.style.visibility === "visible";
+        const disableWorkspaceKeys =
             lilypondModal.style.display === "block" ||
-            activity.searchWidget.style.visibility === "visible" ||
             activity.helpfulSearchWidget.style.visibility === "visible" ||
             activity.isInputON ||
             samplerPrompt ||
@@ -185,19 +214,33 @@ class KeyboardController {
             pasteEl.style.visibility === "visible" ||
             wheelDiv.style.display === "" ||
             activity.turtles.running();
-        const widgetTitle = document.getElementsByClassName("wftTitle");
-        for (let i = 0; i < widgetTitle.length; i++) {
-            if (widgetTitle[i].innerHTML === "tempo") {
-                activity.inTempoWidget = true;
-                break;
+        const disableKeys = searchVisible || disableWorkspaceKeys;
+        activity.inTempoWidget = this._isWidgetOpen("tempo");
+        if (event.keyCode === RETURN) {
+            if (activity.isInputON) return;
+
+            if (activity.searchWidget.style.visibility === "visible") {
+                return;
             }
-        }
-        if (
-            (event.altKey && !disableKeys) ||
-            event.keyCode === 13 ||
-            event.key === "/" ||
-            event.key === "\\"
-        ) {
+            if (pasteEl.style.visibility === "visible") {
+                if (pasteEl.value.length > 0) {
+                    activity.pasted();
+                }
+                pasteEl.style.visibility = "hidden";
+                return;
+            }
+
+            // Check if any widget window is open
+            const hasOpenWidget = this._hasOpenWidget();
+            if (activity.turtles.running()) {
+                event.preventDefault();
+                activity._doHardStopButton();
+            } else if (!disableKeys && !hasOpenWidget) {
+                event.preventDefault();
+                activity.toolbar.highlightStop(platformColor.stopIconcolor);
+                activity._doFastButton();
+            }
+        } else if ((event.altKey && !disableKeys) || event.key === "/" || event.key === "\\") {
             switch (event.keyCode) {
                 case 66: // 'B'
                     activity.textMsg("Alt-B " + _("Saving block artwork"));
@@ -212,33 +255,10 @@ class KeyboardController {
                     activity._allClear(false);
                     break;
                 case 82: {
-                    // 'R or ENTER'
+                    // 'R'
                     activity.textMsg("Alt-R " + _("Play"));
                     activity.toolbar.highlightStop(platformColor.stopIconcolor);
                     activity._doFastButton();
-                    break;
-                }
-                case 13: {
-                    // Alt+ENTER
-                    if (activity.isInputON) return;
-
-                    if (activity.searchWidget.style.visibility === "visible") {
-                        return;
-                    }
-                    if (pasteEl.style.visibility === "visible") {
-                        activity.pasted();
-                        pasteEl.style.visibility = "hidden";
-                        return;
-                    }
-
-                    // Check if any widget window is open
-                    const hasOpenWidget = this._hasOpenWidget();
-                    if (activity.turtles.running()) {
-                        activity._doHardStopButton();
-                    } else if (!hasOpenWidget) {
-                        activity.toolbar.highlightStop(platformColor.stopIconcolor);
-                        activity._doFastButton();
-                    }
                     break;
                 }
                 case 83: // 'S'
@@ -273,8 +293,44 @@ class KeyboardController {
                         activity.stageDirty = true;
                     }
             }
-        } else if (event.ctrlKey) {
+        } else if (
+            (event.ctrlKey || event.metaKey) &&
+            !event.altKey &&
+            !event.shiftKey &&
+            event.keyCode === F
+        ) {
+            if (!disableWorkspaceKeys && !this._hasOpenWidget()) {
+                event.preventDefault();
+                if (searchVisible) {
+                    activity.searchWidget.focus();
+                } else if (
+                    activity.searchController &&
+                    typeof activity.searchController.showSearchWidget === "function"
+                ) {
+                    activity.searchController.showSearchWidget();
+                }
+            }
+        } else if (
+            (event.ctrlKey &&
+                (!disableKeys ||
+                    (event.keyCode !== 90 && event.keyCode !== 89 && event.keyCode !== V))) ||
+            (event.metaKey &&
+                !disableKeys &&
+                (event.keyCode === 90 || event.keyCode === 89 || event.keyCode === V))
+        ) {
             switch (event.keyCode) {
+                case 90: // 'Z'
+                    event.preventDefault();
+                    if (event.shiftKey) {
+                        activity.blocks.redoAction();
+                    } else {
+                        activity.blocks.undoAction();
+                    }
+                    break;
+                case 89: // 'Y'
+                    event.preventDefault();
+                    activity.blocks.redoAction();
+                    break;
                 case V:
                     // activity.textMsg("Ctl-V " + _("Paste"));
                     activity.pasteBox.createBox(activity.turtleBlocksScale, 200, 200);
@@ -300,11 +356,7 @@ class KeyboardController {
                     break;
             }
         } else {
-            if (pasteEl.style.visibility === "visible" && event.keyCode === RETURN) {
-                if (pasteEl.value.length > 0) {
-                    activity.pasted();
-                }
-            } else if (event.keyCode === SPACE) {
+            if (event.keyCode === SPACE) {
                 // Check if any widget window is open
                 const hasOpenWidget = this._hasOpenWidget();
                 if (activity.turtles.running()) {
@@ -316,6 +368,19 @@ class KeyboardController {
                     activity._doFastButton();
                 }
             } else if (!disableKeys) {
+                // palettes.activePalette holds the open palette's *name*
+                // (see Palettes.showPalette); resolve it to the object.
+                const activePalette =
+                    activity.palettes.activePalette !== null &&
+                    activity.palettes.dict &&
+                    activity.palettes.dict[activity.palettes.activePalette]
+                        ? activity.palettes.dict[activity.palettes.activePalette]
+                        : null;
+                // A BPM input being edited keeps Up and Down, so a tempo step
+                // cannot replace what was typed there.
+                const editingBPM =
+                    activity.inTempoWidget &&
+                    activity.logo.tempo.BPMInputs.includes(document.activeElement);
                 switch (event.keyCode) {
                     case END:
                         activity.textMsg("END " + _("Jumping to the bottom of the page."));
@@ -339,7 +404,10 @@ class KeyboardController {
                         break;
                     case KEYCODE_UP:
                         if (activity.inTempoWidget) {
-                            activity.logo.tempo.speedUp(0);
+                            if (editingBPM) {
+                                break;
+                            }
+                            activity.logo.tempo.speedUp(activity.logo.tempo.activeBPMIndex, 1);
                         } else {
                             if (activity.blocks.activeBlock !== null) {
                                 activity.textMsg("UP ARROW " + _("Moving block up."));
@@ -350,8 +418,8 @@ class KeyboardController {
                                 );
                                 activity.blocks.blockMoved(activity.blocks.activeBlock);
                                 activity.blocks.adjustDocks(activity.blocks.activeBlock, true);
-                            } else if (activity.palettes.activePalette !== null) {
-                                activity.palettes.activePalette.scrollEvent(STANDARDBLOCKHEIGHT, 1);
+                            } else if (activePalette !== null) {
+                                activePalette.scrollEvent(STANDARDBLOCKHEIGHT, 1);
                             } else {
                                 activity.blocksContainer.y += 20;
                             }
@@ -360,7 +428,10 @@ class KeyboardController {
                         break;
                     case KEYCODE_DOWN:
                         if (activity.inTempoWidget) {
-                            activity.logo.tempo.slowDown(0);
+                            if (editingBPM) {
+                                break;
+                            }
+                            activity.logo.tempo.slowDown(activity.logo.tempo.activeBPMIndex, 1);
                         } else {
                             if (activity.blocks.activeBlock !== null) {
                                 activity.textMsg(`DOWN ARROW ${_("Moving block down.")}`);
@@ -371,11 +442,8 @@ class KeyboardController {
                                 );
                                 activity.blocks.blockMoved(activity.blocks.activeBlock);
                                 activity.blocks.adjustDocks(activity.blocks.activeBlock, true);
-                            } else if (activity.palettes.activePalette !== null) {
-                                activity.palettes.activePalette.scrollEvent(
-                                    -STANDARDBLOCKHEIGHT,
-                                    1
-                                );
+                            } else if (activePalette !== null) {
+                                activePalette.scrollEvent(-STANDARDBLOCKHEIGHT, 1);
                             } else {
                                 activity.blocksContainer.y -= 20;
                             }
@@ -422,11 +490,8 @@ class KeyboardController {
                             const dy = Math.max(55 - activity.palettes.buttons["rhythm"].y, 0);
                             activity.palettes.menuScrollEvent(1, dy);
                             activity.palettes.hidePaletteIconCircles();
-                        } else if (activity.palettes.activePalette !== null) {
-                            activity.palettes.activePalette.scrollEvent(
-                                -activity.palettes.activePalette.scrollDiff,
-                                1
-                            );
+                        } else if (activePalette !== null) {
+                            activePalette.scrollEvent(-activePalette.scrollDiff, 1);
                         } else {
                             // Bring all the blocks "home".
                             activity.workspaceLayoutController._findBlocks();
@@ -441,28 +506,15 @@ class KeyboardController {
                             activity.searchWidget.style.visibility = "hidden";
                         }
                         break;
-                    case RETURN: {
-                        // Check if any widget window is open
-                        const hasOpenWidget = this._hasOpenWidget();
-                        if (activity.turtles.running()) {
-                            event.preventDefault();
-                            activity._doHardStopButton();
-                        } else if (!disableKeys && !hasOpenWidget) {
-                            event.preventDefault();
-                            activity.toolbar.highlightStop(platformColor.stopIconcolor);
-                            activity._doFastButton();
-                        }
-                        break;
-                    }
                     default:
                         break;
                 }
             }
-
-            // Always store current key so as not to mask it from
-            // the keyboard block.
-            activity.currentKeyCode = event.keyCode;
         }
+
+        // Always store current key so as not to mask it from
+        // the keyboard block.
+        activity.currentKeyCode = event.keyCode;
     }
 
     /**

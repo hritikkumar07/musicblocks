@@ -91,7 +91,14 @@ function setupActionBlocks(activity) {
         flow(args, logo, turtle) {
             if (args.length === 1) {
                 logo.returns[turtle].push(args[0]);
+                // A Do inside the action adds an action boundary. A Return
+                // reached under one belongs to that Do, not to a Calculate.
+                const { actionBoundaries } = activity.turtles.ithTurtle(turtle);
+                if (!actionBoundaries || actionBoundaries.length === 0) {
+                    logo.returned[turtle] = true;
+                }
             }
+            return [null, null, true];
         }
     }
     /**
@@ -259,17 +266,8 @@ function setupActionBlocks(activity) {
                 return 0;
             } else {
                 const name = logo.parseArg(logo, turtle, cblk, blk, receivedArg);
-                if (name in logo.actions) {
-                    activity.turtles.getTurtle(turtle).running = true;
-                    logo.runFromBlockNow(
-                        logo,
-                        turtle,
-                        logo.actions[name],
-                        true,
-                        [],
-                        activity.turtles.getTurtle(turtle).queue.length
-                    );
-                    return logo.returns[turtle].pop();
+                if (Object.prototype.hasOwnProperty.call(logo.actions, name)) {
+                    return logo.runCalculation(turtle, logo.actions[name], []);
                 } else {
                     activity.errorMsg(NOACTIONERRORMSG, blk, name);
                     return 0;
@@ -342,21 +340,9 @@ function setupActionBlocks(activity) {
          */
         arg(logo, turtle, blk, receivedArg) {
             const name = activity.blocks.blockList[blk].privateData;
-            let actionArgs = [];
 
-            actionArgs = receivedArg;
-
-            if (name in logo.actions) {
-                activity.turtles.getTurtle(turtle).running = true;
-                logo.runFromBlockNow(
-                    logo,
-                    turtle,
-                    logo.actions[name],
-                    true,
-                    actionArgs,
-                    activity.turtles.getTurtle(turtle).queue.length
-                );
-                return logo.returns[turtle].shift();
+            if (Object.prototype.hasOwnProperty.call(logo.actions, name)) {
+                return logo.runCalculation(turtle, logo.actions[name], receivedArg);
             } else {
                 activity.errorMsg(NOACTIONERRORMSG, blk, name);
                 return 0;
@@ -455,7 +441,7 @@ function setupActionBlocks(activity) {
 
             const tur = activity.turtles.ithTurtle(turtle);
 
-            if (name in logo.actions) {
+            if (Object.prototype.hasOwnProperty.call(logo.actions, name)) {
                 if (tur.singer.justCounting.length === 0) {
                     logo.notation.notationLineBreak(turtle);
                 }
@@ -570,18 +556,9 @@ function setupActionBlocks(activity) {
                 }
             }
 
-            if (name in logo.actions) {
+            if (Object.prototype.hasOwnProperty.call(logo.actions, name)) {
                 // Just run the stack.
-                activity.turtles.getTurtle(turtle).running = true;
-                logo.runFromBlockNow(
-                    logo,
-                    turtle,
-                    logo.actions[name],
-                    true,
-                    actionArgs,
-                    activity.turtles.getTurtle(turtle).queue.length
-                );
-                return logo.returns[turtle].pop();
+                return logo.runCalculation(turtle, logo.actions[name], actionArgs);
             } else {
                 activity.errorMsg(NOACTIONERRORMSG, blk, name);
                 return 0;
@@ -673,7 +650,7 @@ function setupActionBlocks(activity) {
             }
 
             if (args.length >= 1) {
-                if (args[0] in logo.actions) {
+                if (Object.prototype.hasOwnProperty.call(logo.actions, args[0])) {
                     if (activity.turtles.ithTurtle(turtle).singer.justCounting.length === 0) {
                         logo.notation.notationLineBreak(turtle);
                     }
@@ -770,17 +747,8 @@ function setupActionBlocks(activity) {
                 return 0;
             } else {
                 const name = logo.parseArg(logo, turtle, cblk, blk, receivedArg);
-                if (name in logo.actions) {
-                    activity.turtles.getTurtle(turtle).running = true;
-                    logo.runFromBlockNow(
-                        logo,
-                        turtle,
-                        logo.actions[name],
-                        true,
-                        actionArgs,
-                        activity.turtles.getTurtle(turtle).queue.length
-                    );
-                    return logo.returns[turtle].pop();
+                if (Object.prototype.hasOwnProperty.call(logo.actions, name)) {
+                    return logo.runCalculation(turtle, logo.actions[name], actionArgs);
                 } else {
                     activity.errorMsg(NOACTIONERRORMSG, blk, name);
                     return 0;
@@ -917,9 +885,9 @@ function setupActionBlocks(activity) {
             const name = activity.blocks.blockList[blk].privateData;
             const actionArgs = receivedArg;
 
-            // If an action block with an arg is clicked,
-            // the arg will have no value.
-            if (actionArgs === null) {
+            // If an action block with an arg is clicked, or the arg block
+            // itself, the arg will have no value (null or undefined).
+            if (actionArgs === null || actionArgs === undefined) {
                 activity.errorMsg(_("Invalid argument"), blk);
                 return 0;
             }
@@ -997,7 +965,7 @@ function setupActionBlocks(activity) {
         flow(args, logo, turtle, blk) {
             if (args.length === 0) return;
 
-            if (args[0] in logo.actions) {
+            if (Object.prototype.hasOwnProperty.call(logo.actions, args[0])) {
                 if (activity.turtles.ithTurtle(turtle).singer.justCounting.length === 0) {
                     logo.notation.notationLineBreak(turtle);
                 }
@@ -1005,7 +973,6 @@ function setupActionBlocks(activity) {
                 return [logo.actions[args[0]], 1];
             }
 
-            console.debug("action " + args[0] + " not found");
             activity.errorMsg(NOACTIONERRORMSG, blk, args[0]);
         }
     }
@@ -1083,7 +1050,7 @@ function setupActionBlocks(activity) {
         flow(args, logo, turtle, blk, receivedArg) {
             if (args.length !== 2) return;
 
-            if (!(args[1] in logo.actions)) {
+            if (!Object.prototype.hasOwnProperty.call(logo.actions, args[1])) {
                 activity.errorMsg(NOACTIONERRORMSG, blk, args[1]);
             } else {
                 const tur = activity.turtles.ithTurtle(turtle);
@@ -1103,11 +1070,15 @@ function setupActionBlocks(activity) {
                         tur.singer.runningFromEvent = true;
                         // First, we need to reset the turtle's
                         // elapsed time since it has been falling behind.
-                        const elapsedTime =
-                            activity.logo.firstNoteTime === null
-                                ? 0
-                                : (new Date().getTime() - activity.logo.firstNoteTime) / 1000;
-                        tur.singer.turtleTime = elapsedTime;
+                        if (logo._exportingNotation) {
+                            tur.singer.turtleTime = logo._exportTime;
+                            logo._exportClock[turtle] = logo._exportTime;
+                        } else {
+                            tur.singer.turtleTime =
+                                activity.logo.firstNoteTime === null
+                                    ? 0
+                                    : (new Date().getTime() - activity.logo.firstNoteTime) / 1000;
+                        }
 
                         logo.runFromBlockNow(
                             logo,
@@ -1197,9 +1168,17 @@ function setupActionBlocks(activity) {
             if (args.length !== 1) return;
 
             // If the event is not in the event list, add it.
-            if (!(args[0] in logo.eventList)) {
+            if (!Object.prototype.hasOwnProperty.call(logo.eventList, args[0])) {
                 const event = new Event(args[0]);
-                logo.eventList[args[0]] = event;
+                // defineProperty, not assignment: for a name like "__proto__",
+                // assignment would invoke the inherited setter and change the
+                // registry's prototype instead of adding an own entry.
+                Object.defineProperty(logo.eventList, args[0], {
+                    value: event,
+                    writable: true,
+                    enumerable: true,
+                    configurable: true
+                });
             }
 
             // Trigger the event on the activity's stage.
@@ -1332,7 +1311,9 @@ function setupActionBlocks(activity) {
                     "The Action block is used to group together blocks so that they can be used more than once."
                 ) +
                     " " +
-                    _("It is often used for storing a phrase of music that is repeated."),
+                    _("It is often used for storing a phrase of music that is repeated.") +
+                    " " +
+                    _("You can rename an Action block to give a music chunk a helpful name."),
                 "documentation",
                 null,
                 "actionhelp"
@@ -1381,7 +1362,7 @@ function setupActionBlocks(activity) {
         flow(args, logo, turtle, blk) {
             if (args.length === 0) return;
 
-            if (args[0] in logo.actions) {
+            if (Object.prototype.hasOwnProperty.call(logo.actions, args[0])) {
                 if (activity.turtles.ithTurtle(turtle).singer.justCounting.length === 0) {
                     logo.notation.notationLineBreak(turtle);
                 }
@@ -1389,7 +1370,6 @@ function setupActionBlocks(activity) {
                 return [logo.actions[args[0]], 1];
             }
 
-            console.debug("action " + args[0] + " not found");
             activity.errorMsg(NOACTIONERRORMSG, blk, args[0]);
         }
     }
@@ -1450,8 +1430,9 @@ function setupActionBlocks(activity) {
         flow(args, logo, turtle, blk) {
             const name = activity.blocks.blockList[blk].privateData;
 
-            if (!(name in logo.actions)) {
+            if (!Object.prototype.hasOwnProperty.call(logo.actions, name)) {
                 activity.errorMsg(NOACTIONERRORMSG, blk, name);
+                return;
             }
 
             const tur = activity.turtles.ithTurtle(turtle);

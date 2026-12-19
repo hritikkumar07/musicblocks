@@ -58,7 +58,7 @@ describe("real modules: committed expected plans", () => {
         const plan = extractFile("js/utils/utils-logic.js");
         const names = plan.exports.map(e => e.name);
 
-        expect(plan.exports).toHaveLength(28);
+        expect(plan.exports).toHaveLength(30);
         expect(plan.exports.every(e => e.kind === "function")).toBe(true);
         expect(plan.exports.every(e => e.via === "UtilsLogic")).toBe(true);
         expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
@@ -96,9 +96,9 @@ describe("real modules: committed expected plans", () => {
                 hasRestParam: false,
                 isAsync: false,
                 isGenerator: false,
-                returns: 3,
+                returns: 6,
                 throws: 0,
-                branches: 4
+                branches: 8
             }
         ]);
         expect(plan.jsdoc.map(d => d.target)).toEqual([

@@ -13,18 +13,17 @@
 /*
    global
 
-   platformColor, docById, Singer, slicePath, wheelnav,
-   DEFAULTVOICE, getDrumName, getNote, MUSICALMODES last, SHARP, FLAT,
-   PREVIEWVOLUME, DEFAULTVOLUME, MODE_PIE_MENUS,
-   getSavedCustomModes, getModeNamesForGroup, getModeLabel,
-   getModeNameFromLabel, getModeSliceColors, updateModeWheelItems,
-   getModeGroupTitleFont, getModeSliceFont, configureWheel,
-   MODEPIEMENU_GROUP_RING, MODEPIEMENU_NAME_RING,
-   INTERVALVALUES, INTERVALS, getDrumSynthName, getVoiceSynthName,
-   getMunsellColor, COLORS40, frequencyToPitch, pitchToFrequency,
-   TEMPERAMENT, isNonEDO, getNonEDOModeSteps, getNonEDOFrequency, instruments,
-   DOUBLESHARP, NATURAL, DOUBLEFLAT, EQUIVALENTACCIDENTALS,
-   FIXEDSOLFEGE, NOTENAMES, numberToPitch,
+    platformColor, docById, Singer, slicePath, wheelnav, wheelnavItem,
+    DEFAULTVOICE, getDrumName, getNote, MUSICALMODES last, SHARP, FLAT,
+    PREVIEWVOLUME, DEFAULTVOLUME, MODE_PIE_MENUS,
+    getSavedCustomModes, getModeNamesForGroup, getModeLabel,
+    getModeNameFromLabel, getModeSliceColors, updateWheelItems,
+    getModeGroupTitleFont, getModeSliceFont, configureWheel,
+    INTERVALVALUES, INTERVALS, getDrumSynthName, getVoiceSynthName,
+    getMunsellColor, COLORS40, frequencyToPitch, pitchToFrequency,
+    TEMPERAMENT, isNonEDO, getNonEDOModeSteps, getNonEDOFrequency, instruments,
+    DOUBLESHARP, NATURAL, DOUBLEFLAT, EQUIVALENTACCIDENTALS,
+    FIXEDSOLFEGE, NOTENAMES, numberToPitch,
     nthDegreeToPitch, SOLFEGENAMES, buildScale, getCurrentEDO, generateNoteNames,
     _THIS_IS_TURTLE_BLOCKS_,
     CHORDNAMES, Synth, Tone, activity, announceToScreenReader
@@ -33,7 +32,7 @@
 /*
      Globals location
      - lib/wheelnav
-        slicePath, wheelnav
+        slicePath, wheelnav, wheelnavItem
      - js/utils/musicutils.js
         FLAT, SHARP, DEFAULTVOICE, getDrumName, getNote, MODE_PIE_MENUS, MUSICALMODES, INTERVALVALUES,
         INTERVALS, getDrumSynthName, getVoiceSynthName, frequencyToPitch, DOUBLESHARP, NATURAL,
@@ -59,9 +58,10 @@
 
    piemenuModes, piemenuPitches, piemenuCustomNotes, piemenuGrid,
    piemenuIntervals, piemenuVoices, piemenuBoolean,
-   piemenuBasic, piemenuColor, piemenuNumber, piemenuNthModalPitch,
+   piemenuBasic, piemenuColor, piemenuNumber,
    piemenuNoteValue, piemenuAccidentals, piemenuKey, piemenuChords,
-   piemenuDissectNumber
+   piemenuDissectNumber, getTemperamentSliceFont,
+   getWheelSafeBounds, positionWheelDiv
 */
 
 /**
@@ -70,9 +70,19 @@
  * @param diameter Base diameter of the wheel in pixels
  * @returns void
  */
+let lastWheelSize = 400;
+
+/**
+ * Sets the dimensions of the pie menu container (`#wheelDiv`)
+ * based on the provided diameter and current screen breakpoint.
+ *
+ * @param {number} [i=400] Base diameter in pixels
+ * @returns void
+ */
 const setWheelSize = (i = 400) => {
+    lastWheelSize = i;
     const wheelDiv = document.getElementById("wheelDiv");
-    const screenWidth = window.innerWidth;
+    const screenWidth = typeof window !== "undefined" ? window.innerWidth : 1200;
 
     if (!wheelDiv) return;
 
@@ -108,16 +118,35 @@ const getPieMenuSize = block => {
 let wheelResizeTimeout;
 let wheelResizeListenerAttached = false;
 let activeExitWheel = null;
+let activeWheelPositioning = null;
+
+const handleWheelResize = () => {
+    if (
+        activeWheelPositioning &&
+        docById("wheelDiv") &&
+        docById("wheelDiv").style.display !== "none"
+    ) {
+        positionWheelDiv(
+            activeWheelPositioning.block,
+            activeWheelPositioning.displaySize,
+            activeWheelPositioning.desiredLeft,
+            activeWheelPositioning.desiredTop
+        );
+    } else {
+        setWheelSize(lastWheelSize);
+    }
+};
+
 const debouncedSetWheelSize = () => {
     clearTimeout(wheelResizeTimeout);
-    wheelResizeTimeout = setTimeout(setWheelSize, 150);
+    wheelResizeTimeout = setTimeout(handleWheelResize, 150);
 };
 
 const enableWheelResizeHandling = () => {
     if (wheelResizeListenerAttached) return;
     wheelResizeListenerAttached = true;
     window.addEventListener("resize", debouncedSetWheelSize);
-    setWheelSize();
+    setWheelSize(lastWheelSize);
 };
 
 const disableWheelResizeHandling = () => {
@@ -125,6 +154,148 @@ const disableWheelResizeHandling = () => {
     wheelResizeListenerAttached = false;
     window.removeEventListener("resize", debouncedSetWheelSize);
     clearTimeout(wheelResizeTimeout);
+};
+
+/**
+ * Workspace rectangle a #wheelDiv pie menu may occupy.
+ * Stays clear of the top toolbar and the left palette, and does not extend
+ * past the viewport or the turtle canvas.
+ *
+ * @param {object} block Block that opened the menu
+ * @returns {{safeLeft: number, safeTop: number, rightBound: number, bottomBound: number}}
+ */
+const getWheelSafeBounds = block => {
+    let topBarBottom = 0;
+    if (typeof document !== "undefined") {
+        const toolbars = document.getElementById("toolbars");
+        if (
+            toolbars &&
+            toolbars.style.display !== "none" &&
+            toolbars.style.visibility !== "hidden"
+        ) {
+            const tbRect =
+                typeof toolbars.getBoundingClientRect === "function"
+                    ? toolbars.getBoundingClientRect()
+                    : null;
+            if (tbRect && tbRect.bottom > 0) {
+                topBarBottom = Math.max(topBarBottom, tbRect.bottom);
+            } else if (toolbars.offsetHeight > 0) {
+                topBarBottom = Math.max(
+                    topBarBottom,
+                    (toolbars.offsetTop || 0) + toolbars.offsetHeight
+                );
+            }
+        }
+    }
+    if (block && block.activity) {
+        if (block.activity.toolbarHeight) {
+            topBarBottom = Math.max(topBarBottom, block.activity.toolbarHeight);
+        }
+        if (block.activity.canvas && block.activity.canvas.offsetTop) {
+            topBarBottom = Math.max(topBarBottom, block.activity.canvas.offsetTop);
+        }
+    }
+
+    let leftBarRight = 0;
+    if (typeof document !== "undefined") {
+        const palette = document.getElementById("palette");
+        if (
+            palette &&
+            palette.style.display !== "none" &&
+            palette.style.visibility !== "hidden" &&
+            (!palette.style.transform || !palette.style.transform.includes("-100%"))
+        ) {
+            const pRect =
+                typeof palette.getBoundingClientRect === "function"
+                    ? palette.getBoundingClientRect()
+                    : null;
+            if (pRect && pRect.right > 0) {
+                leftBarRight = Math.max(leftBarRight, pRect.right);
+            } else if (palette.offsetWidth > 0) {
+                leftBarRight = Math.max(
+                    leftBarRight,
+                    (palette.offsetLeft || 0) + palette.offsetWidth
+                );
+            }
+        }
+    }
+    if (block && block.activity) {
+        if (
+            block.activity.palettes &&
+            !block.activity.palettes.collapsed &&
+            block.activity.palettes.paletteWidth
+        ) {
+            leftBarRight = Math.max(leftBarRight, block.activity.palettes.paletteWidth);
+        }
+        if (block.activity.canvas && block.activity.canvas.offsetLeft) {
+            leftBarRight = Math.max(leftBarRight, block.activity.canvas.offsetLeft);
+        }
+    }
+
+    const safeTop = topBarBottom > 0 ? topBarBottom + 8 : 8;
+    const safeLeft = leftBarRight > 0 ? leftBarRight + 8 : 8;
+
+    const turtleCanvas =
+        (block && block.blocks && block.blocks.turtles && block.blocks.turtles._canvas) || null;
+    const canvasWidth =
+        (turtleCanvas && turtleCanvas.width) ||
+        (block && block.activity && block.activity.canvas && block.activity.canvas.width) ||
+        1200;
+    const canvasHeight =
+        (turtleCanvas && turtleCanvas.height) ||
+        (block && block.activity && block.activity.canvas && block.activity.canvas.height) ||
+        900;
+
+    const viewportWidth = (typeof window !== "undefined" && window.innerWidth) || canvasWidth;
+    const viewportHeight = (typeof window !== "undefined" && window.innerHeight) || canvasHeight;
+
+    const canvasLeftEdge =
+        (block && block.activity && block.activity.canvas && block.activity.canvas.offsetLeft) || 0;
+    const canvasTopEdge =
+        (block && block.activity && block.activity.canvas && block.activity.canvas.offsetTop) || 0;
+
+    const rightBound = Math.min(viewportWidth, canvasLeftEdge + canvasWidth);
+    const bottomBound = Math.min(viewportHeight, canvasTopEdge + canvasHeight);
+
+    return { safeLeft, safeTop, rightBound, bottomBound };
+};
+
+/**
+ * Sizes #wheelDiv and clamps the desired position to the safe workspace rectangle.
+ * Preserves the caller's desired anchor coordinates while ensuring the menu
+ * remains within the safe boundary.
+ *
+ * @param {object} block Block that opened the menu
+ * @param {number} displaySize Diameter passed to setWheelSize
+ * @param {number} desiredLeft Preferred left position in pixels
+ * @param {number} desiredTop Preferred top position in pixels
+ * @param {{safeLeft: number, safeTop: number, rightBound: number, bottomBound: number}} [bounds] Precomputed safe bounds
+ * @returns {{size: number, left: number, top: number, desiredLeft: number, desiredTop: number}}
+ */
+const positionWheelDiv = (block, displaySize, desiredLeft, desiredTop, bounds = null) => {
+    activeWheelPositioning = { block, displaySize, desiredLeft, desiredTop };
+    const safe = bounds || getWheelSafeBounds(block);
+    const wheelDiv = docById("wheelDiv");
+    if (wheelDiv) {
+        wheelDiv.style.position = "absolute";
+    }
+    setWheelSize(displaySize);
+
+    const size = (wheelDiv && parseInt(wheelDiv.style.width, 10)) || displaySize;
+    const minLeft = safe.safeLeft;
+    const maxLeft = Math.max(minLeft, safe.rightBound - size - 8);
+    const minTop = safe.safeTop;
+    const maxTop = Math.max(minTop, safe.bottomBound - size - 8);
+
+    const left = Math.min(maxLeft, Math.max(minLeft, desiredLeft));
+    const top = Math.min(maxTop, Math.max(minTop, desiredTop));
+
+    if (wheelDiv) {
+        wheelDiv.style.left = left + "px";
+        wheelDiv.style.top = top + "px";
+    }
+
+    return { size, left, top, desiredLeft, desiredTop };
 };
 
 /**
@@ -204,6 +375,7 @@ const dismissActivePieMenu = () => {
     document.removeEventListener("mousedown", handleOutsideClick);
     document.removeEventListener("keydown", handleEscapeKey, true);
     activeExitWheel = null;
+    activeWheelPositioning = null;
 };
 
 const handleOutsideClick = event => {
@@ -250,11 +422,19 @@ const hideWheelDiv = () => {
     wheelDiv.style.display = "none";
     disableWheelResizeHandling();
 
+    // enableWheelScroll() hangs this listener on the persistent wheelDiv, so it
+    // outlives the wheel and block it closes over unless we take it off here.
+    if (wheelDiv._scrollHandler) {
+        wheelDiv.removeEventListener("wheel", wheelDiv._scrollHandler);
+        wheelDiv._scrollHandler = null;
+    }
+
     if (!isAnyPieMenuVisible()) {
         document.removeEventListener("mousedown", handleOutsideClick);
         document.removeEventListener("keydown", handleEscapeKey, true);
         activeExitWheel = null;
     }
+    activeWheelPositioning = null;
 
     return wheelDiv;
 };
@@ -329,10 +509,54 @@ const enableWheelScroll = (wheel, itemCount) => {
     wheelDiv.addEventListener("wheel", scrollHandler, { passive: false });
 };
 
+/**
+ * Raphael papers of the menus that close on an outside click. configureExitWheel
+ * adds the paper its exit wheel draws on, which is the one every wheel of that
+ * menu shares.
+ */
+const outsideClickPapers = new WeakSet();
+
+/**
+ * wheelnav redraws a wheel's selected item on every mouseover, moving the item's
+ * nodes to the front. The move fires another mouseover on the same item, so while
+ * the pointer rests on the selected item its nodes keep being re-inserted, and a
+ * press on it is reported on the bare <svg>. handleOutsideClick then closes the
+ * menu as an outside click and the item is never chosen (for example Add Row >
+ * pitch in the Phrase Maker). Redrawing a selected item only re-applies its
+ * selected look, so skip it, but only for wheels drawn on one of those papers.
+ * Every other wheel gets wheelnav's own hoverEffect, unchanged. The vendored
+ * lib/wheelnav.js file is left as it is.
+ */
+const guardSelectedItemHover = () => {
+    if (typeof wheelnavItem === "undefined" || !wheelnavItem.prototype) {
+        return;
+    }
+    const hoverEffect = wheelnavItem.prototype.hoverEffect;
+    if (typeof hoverEffect !== "function" || hoverEffect.skipsSelectedItem) {
+        return;
+    }
+    const guardedHoverEffect = function (hovered, isEnter) {
+        if (this.selected && this.wheelnav && outsideClickPapers.has(this.wheelnav.raphael)) {
+            return;
+        }
+        return hoverEffect.call(this, hovered, isEnter);
+    };
+    guardedHoverEffect.skipsSelectedItem = true;
+    wheelnavItem.prototype.hoverEffect = guardedHoverEffect;
+};
+
 // Ensure exit wheels behave like stateless buttons (no sticky selection)
 const configureExitWheel = exitWheel => {
     if (!exitWheel || !exitWheel.navItems) {
         return;
+    }
+
+    // Every menu that closes on an outside click comes through here. Its wheels
+    // share the exit wheel's paper, so a moving selected item can't turn a click
+    // on any of them into a close, whichever order they were built in.
+    guardSelectedItemHover();
+    if (exitWheel.raphael) {
+        outsideClickPapers.add(exitWheel.raphael);
     }
     activeExitWheel = exitWheel;
 
@@ -539,34 +763,20 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
     const displaySize = 400;
-    setWheelSize(displaySize);
     const halfWheelSize = displaySize / 2;
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - displaySize,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - halfWheelSize
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - displaySize,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - halfWheelSize
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - halfWheelSize;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - halfWheelSize;
 
-    // Navigate to a the current note value.
+    positionWheelDiv(block, displaySize, desiredLeft, desiredTop);
+
+    // Navigate to the current note value.
     let i = noteValues.indexOf(note);
     if (i === -1) {
         if (custom) {
@@ -608,6 +818,9 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
             break;
         }
     }
+    if (key === undefined) {
+        key = block.activity.KeySignatureEnv[0] || "C";
+    }
     let scale = buildScale(key + " major")[0];
     scale = scale.splice(0, scale.length - 1);
 
@@ -617,25 +830,32 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
 
     // Auto-selection of sharps and flats in fixed solfege handles the
     // case of opening the pie-menu, not whilst in the pie-menu.
-    // Skip auto-selection if user already has a non-natural accidental (Issue #4886).
-    const pitchHasAccidental = accidental !== "" && accidental !== NATURAL;
+    // Skip auto-selection if user already has a non-natural accidental (Issue #4886)
+    // or if a manual accidental/natural was explicitly selected (Issue #9003).
+    const hasManualAccidental =
+        block.manualAccidental !== undefined && block.manualAccidental !== null;
+    if (hasManualAccidental) {
+        accidental = block.manualAccidental;
+    }
+    const pitchHasAccidental = hasManualAccidental || (accidental !== "" && accidental !== NATURAL);
     if (
         !pitchHasAccidental &&
         ((!block.activity.KeySignatureEnv[2] && block.name === "solfege") ||
             (block.name === "notename" &&
-                (block.connections[0] !== undefined
-                    ? !["setkey", "setkey2"].includes(
-                          block.blocks.blockList[block.connections[0]].name
-                      )
-                    : true)))
+                // A note name block on its own has a null parent, not undefined.
+                !["setkey", "setkey2"].includes(
+                    block.blocks.blockList[block.connections[0]]?.name
+                )))
     ) {
         if (
             scale[scale.length - 1 - i][0] === FIXEDSOLFEGE[note] ||
             scale[scale.length - 1 - i][0] === note
         ) {
-            accidental = scale[scale.length - 1 - i].substr(1);
+            accidental = scale[scale.length - 1 - i].slice(1);
+        } else if (EQUIVALENTACCIDENTALS && EQUIVALENTACCIDENTALS[scale[scale.length - 1 - i]]) {
+            accidental = EQUIVALENTACCIDENTALS[scale[scale.length - 1 - i]].slice(1);
         } else {
-            accidental = EQUIVALENTACCIDENTALS[scale[scale.length - 1 - i]].substr(1);
+            accidental = "";
         }
         block.value = block.value
             .replace(SHARP, "")
@@ -665,7 +885,7 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
     }
 
     if (hasOctaveWheel) {
-        // Use the octave associated with block block, if available.
+        // Use the octave associated with the block, if available.
         const pitchOctave = block.blocks.findPitchOctave(block.connections[0]);
 
         // Navigate to current octave.
@@ -854,8 +1074,19 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
         }
     };
 
+    let isSyncingAccidental = false;
+
     const __selectionChangedSolfege = () => {
-        selection["note"] = that._pitchWheel.navItems[that._pitchWheel.selectedNavItemIndex].title;
+        const selectedPitchIndex = that._pitchWheel.selectedNavItemIndex;
+        const pitchChanged = selectedPitchIndex !== prevPitch;
+        if (pitchChanged) {
+            that.manualAccidental = null;
+            selection["attr"] = "";
+        } else if (that.manualAccidental !== null) {
+            selection["attr"] = that.manualAccidental;
+        }
+
+        selection["note"] = that._pitchWheel.navItems[selectedPitchIndex].title;
         const i = noteLabels.indexOf(selection["note"]);
         that.value = noteValues[i];
 
@@ -867,58 +1098,61 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
         if (
             (!block.activity.KeySignatureEnv[2] && that.name === "solfege") ||
             (that.name === "notename" &&
-                (that.connections[0] !== undefined
-                    ? !["setkey", "setkey2"].includes(
-                          that.blocks.blockList[that.connections[0]].name
-                      )
-                    : true))
+                !["setkey", "setkey2"].includes(that.blocks.blockList[that.connections[0]]?.name))
         ) {
-            let i = scale.indexOf(selection["note"]);
-            if (i === -1) {
-                i = scale.indexOf(that.value);
-            }
-            if (i === -1) {
-                i = NOTENAMES.indexOf(FIXEDSOLFEGE[selection["note"]]);
-            }
-            if (i === -1) {
-                i = NOTENAMES.indexOf(FIXEDSOLFEGE[that.value]);
-            }
-            if (i !== -1) {
-                if (
-                    NOTENAMES.includes(selection["note"]) ||
-                    scale[i][0] === FIXEDSOLFEGE[selection["note"]] ||
-                    scale[i][0] === FIXEDSOLFEGE[that.value] ||
-                    scale[i][0] === selection["note"]
-                ) {
-                    selection["attr"] = scale[i].substr(1);
-                } else {
-                    selection["attr"] = EQUIVALENTACCIDENTALS[scale[i]].substr(1);
+            if (pitchChanged || that.manualAccidental === null) {
+                let scaleIdx = scale.indexOf(selection["note"]);
+                if (scaleIdx === -1) {
+                    scaleIdx = scale.indexOf(that.value);
                 }
-            }
-            switch (selection["attr"]) {
-                case DOUBLEFLAT:
-                    that._accidentalsWheel.navigateWheel(4);
-                    break;
-                case FLAT:
-                    that._accidentalsWheel.navigateWheel(3);
-                    break;
-                case NATURAL:
-                    that._accidentalsWheel.navigateWheel(2);
-                    break;
-                case SHARP:
-                    that._accidentalsWheel.navigateWheel(1);
-                    break;
-                case DOUBLESHARP:
-                    that._accidentalsWheel.navigateWheel(0);
-                    break;
-                default:
-                    that._accidentalsWheel.navigateWheel(2);
-                    break;
+                if (scaleIdx === -1) {
+                    scaleIdx = NOTENAMES.indexOf(FIXEDSOLFEGE[selection["note"]]);
+                }
+                if (scaleIdx === -1) {
+                    scaleIdx = NOTENAMES.indexOf(FIXEDSOLFEGE[that.value]);
+                }
+                if (scaleIdx !== -1) {
+                    if (
+                        NOTENAMES.includes(selection["note"]) ||
+                        scale[scaleIdx][0] === FIXEDSOLFEGE[selection["note"]] ||
+                        scale[scaleIdx][0] === FIXEDSOLFEGE[that.value] ||
+                        scale[scaleIdx][0] === selection["note"]
+                    ) {
+                        selection["attr"] = scale[scaleIdx].slice(1);
+                    } else {
+                        selection["attr"] = EQUIVALENTACCIDENTALS[scale[scaleIdx]].slice(1);
+                    }
+                }
+                isSyncingAccidental = true;
+                switch (selection["attr"]) {
+                    case DOUBLEFLAT:
+                        that._accidentalsWheel.navigateWheel(4);
+                        break;
+                    case FLAT:
+                        that._accidentalsWheel.navigateWheel(3);
+                        break;
+                    case NATURAL:
+                        that._accidentalsWheel.navigateWheel(2);
+                        break;
+                    case SHARP:
+                        that._accidentalsWheel.navigateWheel(1);
+                        break;
+                    case DOUBLESHARP:
+                        that._accidentalsWheel.navigateWheel(0);
+                        break;
+                    default:
+                        that._accidentalsWheel.navigateWheel(2);
+                        break;
+                }
+                isSyncingAccidental = false;
             }
         }
-        that.text.text = selection["note"];
-        if (selection["attr"] !== "♮") {
-            that.text.text += selection["attr"];
+        if (selection["attr"] && selection["attr"] !== "♮") {
+            that.value = noteValues[i] + selection["attr"];
+            that.text.text = selection["note"] + selection["attr"];
+        } else {
+            that.value = noteValues[i];
+            that.text.text = selection["note"];
         }
 
         // Make sure text is on top.
@@ -955,6 +1189,9 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
     };
 
     const __selectionChangedAccidental = () => {
+        if (isSyncingAccidental) {
+            return;
+        }
         const i = that._pitchWheel.selectedNavItemIndex;
         selection["note"] = noteLabels[i];
         const selectedNoteValue = noteValues[i];
@@ -962,9 +1199,11 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
         selection["attr"] =
             that._accidentalsWheel.navItems[that._accidentalsWheel.selectedNavItemIndex].title;
 
+        that.manualAccidental = selection["attr"];
+
         if (selection["attr"] === "♮") {
-            that.text.text = selection["note"];
             that.value = selectedNoteValue;
+            that.text.text = selection["note"];
         } else {
             that.value = selectedNoteValue + selection["attr"];
             that.text.text = selection["note"] + selection["attr"];
@@ -1055,12 +1294,12 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
 
         if (selectedAccidental === "♮" || selectedAccidental === "") {
             // Natural or no accidental: display only the note
-            that.text.text = selectedNote;
             that.value = selectedNoteValue;
+            that.text.text = selectedNote;
         } else {
             // Combine note and accidental for display
-            that.text.text = selectedNote + selectedAccidental;
             that.value = selectedNoteValue + selectedAccidental;
+            that.text.text = selectedNote + selectedAccidental;
         }
 
         // Ensure proper layering of the text element
@@ -1095,6 +1334,12 @@ const piemenuPitches = (block, noteLabels, noteValues, accidentals, note, accide
         if (hasOctaveWheel) {
             that._octavesWheel.removeWheel();
         }
+        if (that.label) {
+            that.label.style.display = "none";
+        }
+        if (docById("labelDiv") && docById("labelDiv").classList) {
+            docById("labelDiv").classList.remove("hasKeyboard");
+        }
     };
 };
 
@@ -1120,7 +1365,7 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
     // both at once.
     const hasOctaveWheel =
         block.connections[0] !== null &&
-        ["pitch", "setpitchnumberoffset", "invert1", "tofrequency"].includes(
+        ["pitch", "setpitchnumberoffset", "invert1", "tofrequency", "custompitch"].includes(
             block.blocks.blockList[block.connections[0]].name
         );
 
@@ -1191,9 +1436,7 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
         block._octavesWheel.createWheel(octaveLabels);
     }
 
-    //Disable rotation, set navAngle and create the menus
-    block._cusNoteWheel.clickModeRotate = false;
-    block._cusNoteWheel.titleRotateAngle = 180;
+    block._cusNoteWheel.titleRotateAngle = 0;
     block._cusNoteWheel.animatetime = 0; // 300;
     const labelsDict = {};
     let labels = [];
@@ -1208,19 +1451,18 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
     for (const t of customLabels) {
         labelsDict[t] = [];
         for (const k in noteLabels[t]) {
-            if (k !== "pitchNumber" && k !== "interval") {
+            if (k !== "pitchNumber" && k !== "interval" && k !== "octaveRatio") {
                 if (typeof noteLabels[t][k] === "number") {
-                    // labels.push(k);
-                    labelsDict[t].push(k);
-                    blockCustom++;
+                    if (!isNaN(Number(k))) {
+                        labelsDict[t].push(k);
+                        blockCustom++;
+                    }
                 } else {
                     if (noteLabels[t][k].length === 3) {
-                        // labels.push(noteLabels[t][k][1]);
                         labelsDict[t].push(noteLabels[t][k][1]);
                         blockCustom++;
                     } else {
                         for (let ii = 0; ii < noteLabels[t][k].length; ii++) {
-                            // labels.push(noteLabels[t][k][ii][1]);
                             labelsDict[t].push(noteLabels[t][k][1]);
                             blockCustom++;
                         }
@@ -1232,9 +1474,12 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
             // labels.push("");
         }
         blockCustom = 0;
+        // Order notes descending (highest pitch to lowest / tonic),
+        // matching notename, solfege, and scaledegree pie menus.
+        labelsDict[t].reverse();
     }
     if (!(selectedCustom in labelsDict)) {
-        selectedCustom = labelsDict[0];
+        selectedCustom = customLabels[0];
     }
     for (let i = 0; i < max; i++) {
         if (i < labelsDict[selectedCustom].length) {
@@ -1274,38 +1519,25 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(400);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 400,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 450,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
+    positionWheelDiv(block, 400, desiredLeft, desiredTop);
 
     if (hasOctaveWheel) {
-        // Use the octave associated with block block, if available.
+        // Use the octave associated with the block, if available.
         const pitchOctave = block.blocks.findPitchOctave(block.connections[0]);
 
         // Navigate to current octave
         block._octavesWheel.navigateWheel(8 - pitchOctave);
     }
+
+    let prevPitch = 0;
 
     // Add function to each main menu for show/hide sub menus
     const __setupAction = i => {
@@ -1314,8 +1546,8 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
                 that._customWheel.navItems[that._customWheel.selectedNavItemIndex].title;
             labels = [];
             for (let ii = 0; ii < max; ii++) {
-                if (ii < labelsDict[that._customWheel.navItems[i].title].length) {
-                    labels.push(labelsDict[that._customWheel.navItems[i].title][ii]);
+                if (ii < labelsDict[that.customID].length) {
+                    labels.push(labelsDict[that.customID][ii]);
                 } else {
                     labels.push("");
                 }
@@ -1339,6 +1571,7 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
             }
             that._customWheel.refreshWheel();
             that._cusNoteWheel.navigateWheel(0);
+            prevPitch = 0;
         };
     };
 
@@ -1362,38 +1595,73 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
     }
 
     block._customWheel.navigateWheel(ii);
+    that.customID = selectedCustom;
 
-    let j = selectedNote;
-    for (const x in noteLabels[selectedCustom]) {
-        if (x !== "pitchNumber" && noteLabels[selectedCustom][x][1] === j) {
-            j = +x;
-            break;
-        }
+    const cleanSelectedNote = (selectedNote || "").replace(/\([+-]?\d+¢\)/g, "");
+    let initialIndex = labels.findIndex(
+        l => l && l.replace(/\([+-]?\d+¢\)/g, "") === cleanSelectedNote
+    );
+    if (initialIndex === -1) {
+        initialIndex = 0;
     }
 
-    if (typeof j === "number" && !isNaN(j)) {
-        block._cusNoteWheel.navigateWheel(max * customLabels.indexOf(selectedCustom) + j);
-    }
+    block._cusNoteWheel.navigateWheel(initialIndex);
+    prevPitch = initialIndex;
 
     const __exitMenu = () => {
         that._piemenuExitTime = new Date().getTime();
         hideWheelDiv();
     };
 
-    const __selectionChanged = () => {
+    const __selectionChanged = async () => {
         const label = that._customWheel.navItems[that._customWheel.selectedNavItemIndex].title;
+        that.customID = label;
         const rawNote = that._cusNoteWheel.navItems[that._cusNoteWheel.selectedNavItemIndex].title;
         const centsMatch = (that.value || "").match(/\([+-]?\d+¢\)/);
         const note = (rawNote || "").replace(/\([+-]?\d+¢\)/g, "");
         that.value = centsMatch ? note + centsMatch[0] : note;
         that.text.text = centsMatch ? note + centsMatch[0] : note;
-        let octave = 4;
 
+        let octave = 4;
         if (hasOctaveWheel) {
-            // Set the octave of the pitch block if available
             octave = Number(
                 that._octavesWheel.navItems[that._octavesWheel.selectedNavItemIndex].title
             );
+        }
+
+        const i = that._cusNoteWheel.selectedNavItemIndex;
+        const currentLabels = labelsDict[label] || labels.filter(l => l.length > 0);
+        const noteCount = currentLabels.length;
+        let deltaOctave = 0;
+        if (noteCount > 1 && prevPitch !== undefined && prevPitch !== -1) {
+            const halfSpan = noteCount / 2;
+            const deltaPitch = i - prevPitch;
+            let delta;
+            if (deltaPitch > halfSpan) {
+                delta = deltaPitch - noteCount;
+            } else if (deltaPitch < -halfSpan) {
+                delta = deltaPitch + noteCount;
+            } else {
+                delta = deltaPitch;
+            }
+
+            if (prevPitch + delta > noteCount - 1) {
+                deltaOctave = -1;
+            } else if (prevPitch + delta < 0) {
+                deltaOctave = 1;
+            }
+        }
+        prevPitch = i;
+
+        octave += deltaOctave;
+        if (octave < 1) {
+            octave = 1;
+        } else if (octave > 8) {
+            octave = 8;
+        }
+
+        if (hasOctaveWheel && deltaOctave !== 0) {
+            that._octavesWheel.navigateWheel(8 - octave);
             that.blocks.setPitchOctave(that.connections[0], octave);
         }
 
@@ -1401,34 +1669,67 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
         that.container.setChildIndex(that.text, that.container.children.length - 1);
         that.updateCache();
 
-        const obj = getNote(note, octave, 0, "C major", false, null, that.activity.errorMsg, label);
-        const tur = that.activity.turtles.ithTurtle(0);
-
-        if (!tur.singer.instrumentNames.includes(DEFAULTVOICE)) {
-            that.activity.logo.synth.createDefaultSynth(0);
-            that.activity.logo.synth.loadSynth(0, DEFAULTVOICE);
+        try {
+            await Tone.start();
+        } catch (e) {
+            console.debug("Tone.start() skipped or failed", e);
         }
 
-        that.activity.logo.synth.setMasterVolume(PREVIEWVOLUME);
-        that.activity.logo.synth.setVolume(0, DEFAULTVOICE, PREVIEWVOLUME);
-
-        if (!that._triggerLock) {
-            that._triggerLock = true;
-            // Get the frequency of the custom note for the preview.
-            const no = that.activity.logo.synth.getCustomFrequency([note + obj[1]], that.customID);
-            if (no !== undefined && no !== "undefined") {
-                instruments[0][DEFAULTVOICE].triggerAttackRelease(no, 1 / 8);
+        if (!instruments[0] || !instruments[0][DEFAULTVOICE]) {
+            try {
+                that.activity.logo.synth.createDefaultSynth(0);
+                await that.activity.logo.synth.loadSynth(0, DEFAULTVOICE);
+            } catch (e) {
+                console.debug(e);
             }
         }
 
-        setTimeout(() => {
-            that._triggerLock = false;
-        }, 125); // 1/8 second in milliseconds
+        if (!that.activity.logo.synth.tone) {
+            that.activity.logo.synth.newTone();
+        }
+
+        try {
+            that.activity.logo.synth.setMasterVolume(PREVIEWVOLUME);
+            that.activity.logo.synth.setVolume(0, DEFAULTVOICE, PREVIEWVOLUME);
+        } catch (e) {
+            console.debug(e);
+        }
+
+        if (!that._triggerLock) {
+            that._triggerLock = true;
+            try {
+                const customID = that.customID || label || selectedCustom;
+                const no = that.activity.logo.synth.getCustomFrequency([note + octave], customID);
+                await that.activity.logo.synth.trigger(
+                    0,
+                    no !== undefined && no !== "undefined" ? no : [note + octave],
+                    1 / 8,
+                    DEFAULTVOICE,
+                    null,
+                    null,
+                    false
+                );
+                announceToScreenReader(_("played") + " " + note + octave);
+            } catch (e) {
+                console.error("Synth trigger error:", e);
+            }
+            setTimeout(() => {
+                that._triggerLock = false;
+            }, 125);
+        }
+    };
+
+    const __selectionChangedOctave = () => {
+        const octave = Number(
+            that._octavesWheel.navItems[that._octavesWheel.selectedNavItemIndex].title
+        );
+        that.blocks.setPitchOctave(that.connections[0], octave);
+        __selectionChanged();
     };
 
     if (hasOctaveWheel) {
         for (let i = 0; i < 8; i++) {
-            block._octavesWheel.navItems[i].navigateFunction = __selectionChanged;
+            block._octavesWheel.navItems[i].navigateFunction = __selectionChangedOctave;
         }
     }
 
@@ -1438,268 +1739,6 @@ const piemenuCustomNotes = (block, noteLabels, customLabels, selectedCustom, sel
     }
 
     block._exitWheel.navItems[0].navigateFunction = __exitMenu;
-};
-
-/**
- * Builds the scale-degree (nth modal pitch) pie menu.
- *
- * @param {Object} block Block instance invoking the menu
- * @param {number[]} noteValues Scale degree values to display
- * @param {number} note Currently selected degree (rounded if fractional)
- * @returns {void}
- */
-const piemenuNthModalPitch = (block, noteValues, note) => {
-    // wheelNav pie menu for scale degree pitch selection
-
-    // check if a non-integer value is connected to note argument
-    // Pie menu would crash; so in such case navigate to closest integer
-
-    if (note % 1 !== 0) {
-        note = Math.floor(note + 0.5);
-    }
-
-    if (block.blocks.stageClick) {
-        return;
-    }
-
-    const noteLabels = [];
-    for (let i = 0; i < noteValues.length; i++) {
-        noteLabels.push(noteValues[i].toString());
-    }
-    noteLabels.push(null);
-
-    showWheelDiv();
-
-    const wheelSize = getPieMenuSize(block);
-    block._pitchWheel = new wheelnav("wheelDiv", null, wheelSize, wheelSize);
-    block._octavesWheel = new wheelnav("_octavesWheel", block._pitchWheel.raphael);
-    block._exitWheel = new wheelnav("_exitWheel", block._pitchWheel.raphael);
-
-    wheelnav.cssMode = true;
-
-    block._pitchWheel.keynavigateEnabled = true;
-
-    block._pitchWheel.colors = platformColor.pitchWheelcolors;
-    block._pitchWheel.slicePathFunction = slicePath().DonutSlice;
-    block._pitchWheel.slicePathCustom = slicePath().DonutSliceCustomization();
-    block._pitchWheel.slicePathCustom.minRadiusPercent = 0.35;
-    block._pitchWheel.slicePathCustom.maxRadiusPercent = 0.72;
-    block._pitchWheel.sliceSelectedPathCustom = block._pitchWheel.slicePathCustom;
-    block._pitchWheel.sliceInitPathCustom = block._pitchWheel.slicePathCustom;
-
-    block._pitchWheel.animatetime = 0; // 300;
-    block._pitchWheel.createWheel(noteLabels);
-
-    block._exitWheel.colors = platformColor.exitWheelcolors;
-    block._exitWheel.slicePathFunction = slicePath().DonutSlice;
-    block._exitWheel.slicePathCustom = slicePath().DonutSliceCustomization();
-    block._exitWheel.slicePathCustom.minRadiusPercent = 0.0;
-    block._exitWheel.slicePathCustom.maxRadiusPercent = 0.2;
-    block._exitWheel.sliceSelectedPathCustom = block._exitWheel.slicePathCustom;
-    block._exitWheel.sliceInitPathCustom = block._exitWheel.slicePathCustom;
-    block._exitWheel.clickModeRotate = false;
-    block._exitWheel.initWheel(["×", " "]);
-    block._exitWheel.navItems[1].enabled = false;
-    block._exitWheel.navItems[0].sliceSelectedAttr.cursor = "pointer";
-    block._exitWheel.navItems[0].sliceHoverAttr.cursor = "pointer";
-    block._exitWheel.navItems[0].titleSelectedAttr.cursor = "pointer";
-    block._exitWheel.navItems[0].titleHoverAttr.cursor = "pointer";
-    block._exitWheel.createWheel();
-    configureExitWheel(block._exitWheel);
-
-    block._octavesWheel.colors = platformColor.octavesWheelcolors;
-    block._octavesWheel.slicePathFunction = slicePath().DonutSlice;
-    block._octavesWheel.slicePathCustom = slicePath().DonutSliceCustomization();
-    block._octavesWheel.slicePathCustom.minRadiusPercent = 0.8;
-    block._octavesWheel.slicePathCustom.maxRadiusPercent = 1.0;
-    block._octavesWheel.sliceSelectedPathCustom = block._octavesWheel.slicePathCustom;
-    block._octavesWheel.sliceInitPathCustom = block._octavesWheel.slicePathCustom;
-    const octaveLabels = [
-        "8",
-        "7",
-        "6",
-        "5",
-        "4",
-        "3",
-        "2",
-        "1",
-        null,
-        null,
-        null,
-        null,
-        null,
-        null
-    ];
-    block._octavesWheel.animatetime = 0; // 300;
-    block._octavesWheel.createWheel(octaveLabels);
-
-    // enable changing values while pie-menu is open
-    const labelElem = docById("labelDiv");
-    labelElem.replaceChildren(createNumberLabelInput(note));
-    labelElem.classList.add("hasKeyboard");
-
-    block.label = docById("numberLabel");
-    block.label.addEventListener("keypress", block._exitKeyPressed.bind(block));
-
-    // Position the widget above/below note block.
-    const x = block.container.x;
-    const y = block.container.y;
-
-    const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
-    const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
-
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-    const halfWheelSize = wheelSize / 2;
-
-    const selectorWidth = 150;
-    const left = Math.round(
-        (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
-    );
-    const top = Math.round(
-        (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
-    );
-    block.label.style.left = left + "px";
-    block.label.style.top = top + "px";
-
-    docById("wheelDiv").style.left =
-        Math.min(
-            Math.max(left - (300 - selectorWidth) / 2, 0),
-            block.blocks.turtles._canvas.width - 300
-        ) + "px";
-
-    if (top - 300 < 0) {
-        docById("wheelDiv").style.top = top + 40 + "px";
-    } else {
-        docById("wheelDiv").style.top = top - 300 + "px";
-    }
-
-    block.label.style.width =
-        (Math.round(selectorWidth * block.blocks.blockScale) * block.protoblock.scale) / 2 + "px";
-
-    block.label.style.fontSize =
-        Math.round((20 * block.blocks.blockScale * block.protoblock.scale) / 2) + "px";
-
-    // Navigate to a the current note value.
-    const i = noteValues.indexOf(note);
-
-    block._pitchWheel.navigateWheel(i);
-
-    // Use the octave associated with block block, if available.
-    const pitchOctave = block.blocks.findPitchOctave(block.connections[0]);
-
-    // Navigate to current octave
-    block._octavesWheel.navigateWheel(8 - pitchOctave);
-
-    // Set up event handlers
-    const that = block;
-
-    block.label.addEventListener("change", () => {
-        that._labelChanged(false, false);
-    });
-
-    /*
-     * Change selection and set value to notevalue
-     * @return{void}
-     * @private
-     */
-    const __selectionChanged = () => {
-        const label = that._pitchWheel.navItems[that._pitchWheel.selectedNavItemIndex].title;
-        const i = noteLabels.indexOf(label);
-        that.value = noteValues[i];
-        that.text.text = label;
-
-        // Make sure text is on top.
-        that.container.setChildIndex(that.text, that.container.children.length - 1);
-        that.updateCache();
-
-        // Set the octave of the pitch block if available
-        const octave = Number(
-            that._octavesWheel.navItems[that._octavesWheel.selectedNavItemIndex].title
-        );
-        that.blocks.setPitchOctave(that.connections[0], octave);
-    };
-
-    /*
-     * Preview pitch
-     * @return{void}
-     * @private
-     */
-    const __pitchPreview = () => {
-        const label = that._pitchWheel.navItems[that._pitchWheel.selectedNavItemIndex].title;
-        const i = noteLabels.indexOf(label);
-
-        /* We're using a default of C major ==> -7 to -1 should be one octave lower
-           than the reference, 0-6 in the same octave and 7 should be once octave higher
-        */
-        let deltaOctave;
-        let note;
-
-        // Use C major as of now; fix block to use current keySignature once that feature is in place
-        const keySignature =
-            block.activity.KeySignatureEnv[0] + " " + block.activity.KeySignatureEnv[1];
-        if (noteValues[i] >= 0) {
-            [note, deltaOctave] = nthDegreeToPitch(keySignature, noteValues[i]);
-        } else {
-            [note, deltaOctave] = nthDegreeToPitch(keySignature, 7 + noteValues[i]);
-        }
-
-        let octave = Number(
-            that._octavesWheel.navItems[that._octavesWheel.selectedNavItemIndex].title
-        );
-        octave += deltaOctave;
-        if (octave < 1) {
-            octave = 1;
-        } else if (octave > 8) {
-            octave = 8;
-        }
-
-        const tur = that.activity.turtles.ithTurtle(0);
-
-        if (!tur.singer.instrumentNames.includes(DEFAULTVOICE)) {
-            that.activity.logo.synth.createDefaultSynth(0);
-            that.activity.logo.synth.loadSynth(0, DEFAULTVOICE);
-        }
-
-        that.activity.logo.synth.setMasterVolume(PREVIEWVOLUME);
-        that.activity.logo.synth.setVolume(0, DEFAULTVOICE, PREVIEWVOLUME);
-
-        //Play sample note and prevent extra sounds from playing
-        if (!that._triggerLock) {
-            that._triggerLock = true;
-            that.activity.logo.synth.trigger(
-                0,
-                [note.replace(SHARP, "#").replace(FLAT, "b") + octave],
-                1 / 8,
-                DEFAULTVOICE,
-                null,
-                null
-            );
-        }
-
-        setTimeout(() => {
-            that._triggerLock = false;
-        }, 125); // 1/8 second in milliseconds
-
-        __selectionChanged();
-    };
-    // Set up handlers for pitch preview.
-    for (let i = 0; i < noteValues.length; i++) {
-        block._pitchWheel.navItems[i].navigateFunction = __pitchPreview;
-    }
-
-    for (let i = 0; i < 8; i++) {
-        block._octavesWheel.navItems[i].navigateFunction = __pitchPreview;
-    }
-
-    // Hide the widget when the exit button is clicked.
-    block._exitWheel.navItems[0].navigateFunction = () => {
-        that._piemenuExitTime = new Date().getTime();
-        hideWheelDiv();
-        that._pitchWheel.removeWheel();
-        that._exitWheel.removeWheel();
-        that._octavesWheel.removeWheel();
-    };
 };
 
 /**
@@ -1799,32 +1838,17 @@ const piemenuAccidentals = (block, accidentalLabels, accidentalValues, accidenta
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 300,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 350,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
+    positionWheelDiv(block, 300, desiredLeft, desiredTop);
 
-    // Navigate to a the current accidental value.
+    // Navigate to the current accidental value.
     let i = accidentalValues.indexOf(accidental);
     if (i === -1) {
         i = 2;
@@ -1961,8 +1985,9 @@ const piemenuNoteValue = (block, noteValue) => {
      * @private
      */
     const __selectionChanged = () => {
-        that.text.text = that._tabsWheel.navItems[that._tabsWheel.selectedNavItemIndex].title;
-        that.value = Number(that.text.text);
+        const newText = that._tabsWheel.navItems[that._tabsWheel.selectedNavItemIndex].title;
+        that.value = Number(newText);
+        that.text.text = newText;
 
         // Make sure text is on top.
         that.container.setChildIndex(that.text, that.container.children.length - 1);
@@ -1979,7 +2004,12 @@ const piemenuNoteValue = (block, noteValue) => {
         hideWheelDiv();
         that._noteValueWheel.removeWheel();
         that._exitWheel.removeWheel();
-        that.label.style.display = "none";
+        if (that.label) {
+            that.label.style.display = "none";
+        }
+        if (docById("labelDiv") && docById("labelDiv").classList) {
+            docById("labelDiv").classList.remove("hasKeyboard");
+        }
         if (that._check_meter_block !== null) {
             that.blocks.meter_block_changed(that._check_meter_block);
         }
@@ -1990,7 +2020,10 @@ const piemenuNoteValue = (block, noteValue) => {
     labelElem.classList.add("hasKeyboard");
     block.label = docById("numberLabel");
 
-    block.label.addEventListener("keypress", block._exitKeyPressed.bind(block));
+    block.label.addEventListener(
+        "keypress",
+        block._boundExitKeyPressed || block._exitKeyPressed.bind(block)
+    );
 
     block.label.addEventListener("change", () => {
         that._labelChanged(false, false);
@@ -2003,9 +2036,6 @@ const piemenuNoteValue = (block, noteValue) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-    const halfWheelSize = wheelSize / 2;
     const selectorWidth = 150;
     const left = Math.round(
         (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
@@ -2016,16 +2046,16 @@ const piemenuNoteValue = (block, noteValue) => {
     block.label.style.left = left + "px";
     block.label.style.top = top + "px";
 
-    docById("wheelDiv").style.left =
-        Math.min(
-            Math.max(left - (halfWheelSize - selectorWidth / 2), 0),
-            block.blocks.turtles._canvas.width - wheelSize
-        ) + "px";
-    if (top - wheelSize < 0) {
-        docById("wheelDiv").style.top = top + 40 + "px";
+    const bounds = getWheelSafeBounds(block);
+    let desiredTop;
+    if (top - 300 < bounds.safeTop) {
+        desiredTop = top + 40;
     } else {
-        docById("wheelDiv").style.top = top - wheelSize + "px";
+        desiredTop = top - 300;
     }
+    const desiredLeft = left - (300 - selectorWidth) / 2;
+
+    positionWheelDiv(block, 300, desiredLeft, desiredTop, bounds);
 
     block.label.style.width =
         (Math.round(selectorWidth * block.blocks.blockScale) * block.protoblock.scale) / 2 + "px";
@@ -2048,7 +2078,7 @@ const piemenuNoteValue = (block, noteValue) => {
         block._noteValueWheel.navItems[i].navigateFunction = __showHide;
     }
 
-    // Navigate to a the current noteValue value.
+    // Navigate to the current noteValue value.
     // Special case 1 to use power of 2.
     if (noteValue === 1) {
         block._noteValueWheel.navigateWheel(1);
@@ -2125,22 +2155,24 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
 
     block._numberWheel.keynavigateEnabled = true;
 
-    block._numberWheel.colors = platformColor.numberWheelcolors;
-    block._numberWheel.slicePathFunction = slicePath().DonutSlice;
-    block._numberWheel.slicePathCustom = slicePath().DonutSliceCustomization();
+    let minRadius, maxRadius;
     if (wheelValues.length > 16) {
-        block._numberWheel.slicePathCustom.minRadiusPercent = 0.6;
-        block._numberWheel.slicePathCustom.maxRadiusPercent = 1.0;
+        minRadius = 0.6;
+        maxRadius = 1.0;
     } else if (wheelValues.length > 10) {
-        block._numberWheel.slicePathCustom.minRadiusPercent = 0.5;
-        block._numberWheel.slicePathCustom.maxRadiusPercent = 0.9;
+        minRadius = 0.5;
+        maxRadius = 0.9;
     } else {
-        block._numberWheel.slicePathCustom.minRadiusPercent = 0.2;
-        block._numberWheel.slicePathCustom.maxRadiusPercent = 0.6;
+        minRadius = 0.2;
+        maxRadius = 0.6;
     }
-
-    block._numberWheel.sliceSelectedPathCustom = block._numberWheel.slicePathCustom;
-    block._numberWheel.sliceInitPathCustom = block._numberWheel.slicePathCustom;
+    configureWheel(block._numberWheel, {
+        colors: platformColor.numberWheelcolors,
+        minRadius,
+        maxRadius,
+        selectionPaths: true,
+        animatetime: 0
+    });
     if (
         block.blocks.blockList[block.connections[0]].name === "setbpm3" ||
         block.blocks.blockList[block.connections[0]].name === "setmasterbpm2"
@@ -2168,7 +2200,6 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
         block._numberWheel.navAngle = -90;
     }
 
-    block._numberWheel.animatetime = 0; // 300;
     block._numberWheel.createWheel(wheelLabels);
 
     if (block._numberWheel.navItems.length > 20) {
@@ -2218,7 +2249,12 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
         hideWheelDiv();
         that._numberWheel.removeWheel();
         that._exitWheel.removeWheel();
-        that.label.style.display = "none";
+        if (that.label) {
+            that.label.style.display = "none";
+        }
+        if (docById("labelDiv") && docById("labelDiv").classList) {
+            docById("labelDiv").classList.remove("hasKeyboard");
+        }
 
         if (that._check_meter_block !== null) {
             that.blocks.meter_block_changed(that._check_meter_block);
@@ -2226,11 +2262,18 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
     };
 
     const labelElem = docById("labelDiv");
-    labelElem.replaceChildren(createNumberLabelInput(selectedValue));
-    labelElem.classList.add("hasKeyboard");
+    if (labelElem && typeof labelElem.replaceChildren === "function") {
+        labelElem.replaceChildren(createNumberLabelInput(selectedValue));
+    }
+    if (labelElem && labelElem.classList) {
+        labelElem.classList.add("hasKeyboard");
+    }
     block.label = docById("numberLabel");
 
-    block.label.addEventListener("keypress", block._exitKeyPressed.bind(block));
+    block.label.addEventListener(
+        "keypress",
+        block._boundExitKeyPressed || block._exitKeyPressed.bind(block)
+    );
 
     block.label.addEventListener("change", () => {
         that._labelChanged(false, false);
@@ -2243,9 +2286,6 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-
     const selectorWidth = 150;
     const left = Math.round(
         (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
@@ -2256,20 +2296,19 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
     block.label.style.left = left + "px";
     block.label.style.top = top + "px";
 
-    docById("wheelDiv").style.left =
-        Math.min(
-            Math.max(left - (300 - selectorWidth) / 2, 0),
-            block.blocks.turtles._canvas.width - 300
-        ) + "px";
-    if (top - 300 < 0) {
-        docById("wheelDiv").style.top = top + 40 + "px";
+    const bounds = getWheelSafeBounds(block);
+    let desiredTop;
+    if (top - 300 < bounds.safeTop) {
+        desiredTop = top + 40;
     } else {
-        docById("wheelDiv").style.top = top - 300 + "px";
+        desiredTop = top - 300;
     }
+    const desiredLeft = left - (300 - selectorWidth) / 2;
+    positionWheelDiv(block, 300, desiredLeft, desiredTop, bounds);
 
     block.label.style.width =
         (Math.round(selectorWidth * block.blocks.blockScale) * block.protoblock.scale) / 2 + "px";
-    // Navigate to a the current number value.
+    // Navigate to the current number value.
     let i = wheelValues.indexOf(selectedValue);
     if (i === -1) {
         // Find the closest valid value from the wheelValues array
@@ -2292,7 +2331,9 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
         Math.round((20 * block.blocks.blockScale * block.protoblock.scale) / 2) + "px";
 
     block.label.style.display = "";
-    block.label.focus();
+    if (block.label && typeof block.label.focus === "function") {
+        block.label.focus();
+    }
     // Hide the widget when the selection is made.
     for (let i = 0; i < wheelLabels.length; i++) {
         block._numberWheel.navItems[i].navigateFunction = () => {
@@ -2426,7 +2467,11 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
     // Handler for pitchnumber preview. Block is to ensure that
     // only pitchnumber block's pie menu gets a sound preview
     if (
+        typeof block._usePieNumberC1 === "function" &&
         block._usePieNumberC1() &&
+        block.blocks &&
+        block.blocks.blockList &&
+        block.blocks.blockList[block.connections[0]] &&
         block.blocks.blockList[block.connections[0]].name === "pitchnumber"
     ) {
         for (let i = 0; i < wheelValues.length; i++) {
@@ -2435,7 +2480,14 @@ const piemenuNumber = (block, wheelValues, selectedValue) => {
     }
     // Handler for Hertz preview. Need to also ensure that
     // only hertz block gets a different sound preview
-    if (block._usePieNumberC1() && block.blocks.blockList[block.connections[0]].name === "hertz") {
+    if (
+        typeof block._usePieNumberC1 === "function" &&
+        block._usePieNumberC1() &&
+        block.blocks &&
+        block.blocks.blockList &&
+        block.blocks.blockList[block.connections[0]] &&
+        block.blocks.blockList[block.connections[0]].name === "hertz"
+    ) {
         for (let i = 0; i < wheelValues.length; i++) {
             block._numberWheel.navItems[i].navigateFunction = __hertzPreview;
         }
@@ -2566,15 +2618,27 @@ const piemenuColor = (block, wheelValues, selectedValue, mode) => {
         hideWheelDiv();
         that._numberWheel.removeWheel();
         that._exitWheel.removeWheel();
-        that.label.style.display = "none";
+        if (that.label) {
+            that.label.style.display = "none";
+        }
+        if (docById("labelDiv") && docById("labelDiv").classList) {
+            docById("labelDiv").classList.remove("hasKeyboard");
+        }
     };
 
     const labelElem = docById("labelDiv");
-    labelElem.replaceChildren(createNumberLabelInput(selectedValue));
-    labelElem.classList.add("hasKeyboard");
+    if (labelElem && typeof labelElem.replaceChildren === "function") {
+        labelElem.replaceChildren(createNumberLabelInput(selectedValue));
+    }
+    if (labelElem && labelElem.classList) {
+        labelElem.classList.add("hasKeyboard");
+    }
     block.label = docById("numberLabel");
 
-    block.label.addEventListener("keypress", block._exitKeyPressed.bind(block));
+    block.label.addEventListener(
+        "keypress",
+        block._boundExitKeyPressed || block._exitKeyPressed.bind(block)
+    );
 
     block.label.addEventListener("change", () => {
         that._labelChanged(false, false);
@@ -2587,9 +2651,6 @@ const piemenuColor = (block, wheelValues, selectedValue, mode) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-
     const selectorWidth = 150;
     const left = Math.round(
         (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
@@ -2600,21 +2661,20 @@ const piemenuColor = (block, wheelValues, selectedValue, mode) => {
     block.label.style.left = left + "px";
     block.label.style.top = top + "px";
 
-    docById("wheelDiv").style.left =
-        Math.min(
-            Math.max(left - (300 - selectorWidth) / 2, 0),
-            block.blocks.turtles._canvas.width - 300
-        ) + "px";
-    if (top - 300 < 0) {
-        docById("wheelDiv").style.top = top + 40 + "px";
+    const bounds = getWheelSafeBounds(block);
+    let desiredTop;
+    if (top - 300 < bounds.safeTop) {
+        desiredTop = top + 40;
     } else {
-        docById("wheelDiv").style.top = top - 300 + "px";
+        desiredTop = top - 300;
     }
+    const desiredLeft = left - (300 - selectorWidth) / 2;
+    positionWheelDiv(block, 300, desiredLeft, desiredTop, bounds);
 
     block.label.style.width =
         (Math.round(selectorWidth * block.blocks.blockScale) * block.protoblock.scale) / 2 + "px";
 
-    // Navigate to a the current number value.
+    // Navigate to the current number value.
     let i = wheelValues.indexOf(selectedValue);
     if (i === -1) {
         i = 0;
@@ -2626,7 +2686,9 @@ const piemenuColor = (block, wheelValues, selectedValue, mode) => {
     block.label.style.fontSize =
         Math.round((20 * block.blocks.blockScale * block.protoblock.scale) / 2) + "px";
     block.label.style.display = "";
-    block.label.focus();
+    if (block.label && typeof block.label.focus === "function") {
+        block.label.focus();
+    }
 
     // Hide the widget when the selection is made.
     for (let i = 0; i < wheelLabels.length; i++) {
@@ -2640,6 +2702,24 @@ const piemenuColor = (block, wheelValues, selectedValue, mode) => {
     block._exitWheel.navItems[0].navigateFunction = () => {
         __exitMenu();
     };
+};
+
+/**
+ * Calculates a proportional font size for basic / temperament pie menu slices
+ * to fit labels comfortably within slice arcs without clipping.
+ *
+ * @param {number} wheelRadius - The radius of the wheel in coordinate units.
+ * @param {number} sliceCount - The number of slices in the wheel.
+ * @param {number} labelLen - The character length of the label.
+ * @returns {string} Font CSS specification string.
+ */
+const getTemperamentSliceFont = (wheelRadius, sliceCount, labelLen) => {
+    const arcPx = (2 * Math.PI * 0.62 * wheelRadius) / Math.max(sliceCount, 1);
+    const size = Math.floor((arcPx * 1.15) / Math.max(labelLen * 0.42, 1));
+    const minSize = Math.round(0.062 * wheelRadius);
+    const maxSize = Math.round(0.1 * wheelRadius);
+    const clamped = Math.min(maxSize, Math.max(minSize, size));
+    return `bold ${clamped}px sans-serif`;
 };
 
 /**
@@ -2701,6 +2781,19 @@ const piemenuBasic = (block, menuLabels, menuValues, selectedValue, colors) => {
     }
     block._basicWheel.createWheel(labels);
 
+    if (block.name === "temperamentname" || labels.length >= 6) {
+        for (let j = 0; j < block._basicWheel.navItems.length; j++) {
+            const font = getTemperamentSliceFont(
+                block._basicWheel.wheelRadius,
+                labels.length,
+                labels[j] ? labels[j].length : 1
+            );
+            block._basicWheel.navItems[j].titleAttr.font = font;
+            block._basicWheel.navItems[j].titleHoverAttr.font = font;
+            block._basicWheel.navItems[j].titleSelectedAttr.font = font;
+        }
+    }
+
     block._exitWheel.colors = platformColor.exitWheelcolors;
     block._exitWheel.slicePathFunction = slicePath().DonutSlice;
     block._exitWheel.slicePathCustom = slicePath().DonutSliceCustomization();
@@ -2749,32 +2842,40 @@ const piemenuBasic = (block, menuLabels, menuValues, selectedValue, colors) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 300,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 350,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    let displaySize = 300;
+    let bounds = null;
+    if (block.name === "temperamentname") {
+        bounds = getWheelSafeBounds(block);
+        const availableW = Math.max(160, bounds.rightBound - bounds.safeLeft - 8);
+        const availableH = Math.max(160, bounds.bottomBound - bounds.safeTop - 8);
+        const maxAvailable = Math.min(availableW, availableH);
+        const screenWidth = typeof window !== "undefined" ? window.innerWidth : 1200;
+        if (screenWidth >= 1200) {
+            displaySize = Math.min(410, Math.floor(maxAvailable * 0.7));
+        } else if (screenWidth >= 768) {
+            displaySize = Math.min(360, Math.floor(maxAvailable * 0.7));
+        } else {
+            displaySize = Math.min(310, Math.floor(maxAvailable * 0.8));
+        }
+        displaySize = Math.min(displaySize, maxAvailable);
+        displaySize = Math.max(160, displaySize);
+    } else if (block.name === "outputtools" || block.name === "grid") {
+        displaySize = 400;
+    }
 
-    // Navigate to a the current selectedValue value.
+    const half = Math.round(displaySize / 2);
+    const blockCenterX = Math.round(
+        (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+    );
+    const blockCenterY = Math.round(
+        (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+    );
+    const desiredLeft = blockCenterX - half;
+    const desiredTop = blockCenterY - half;
+
+    positionWheelDiv(block, displaySize, desiredLeft, desiredTop, bounds);
+
+    // Navigate to the current selectedValue value.
     let i = menuValues.indexOf(selectedValue);
     if (i === -1) {
         i = 1;
@@ -2816,6 +2917,10 @@ const piemenuBoolean = (block, booleanLabels, booleanValues, boolean) => {
     // the boolean selector
     const wheelSize = getPieMenuSize(block);
     block._booleanWheel = new wheelnav("wheelDiv", null, wheelSize, wheelSize);
+    guardSelectedItemHover();
+    if (block._booleanWheel.raphael) {
+        outsideClickPapers.add(block._booleanWheel.raphael);
+    }
 
     const labels = [];
     for (let i = 0; i < booleanLabels.length; i++) {
@@ -2863,32 +2968,17 @@ const piemenuBoolean = (block, booleanLabels, booleanValues, boolean) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 300,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 350,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
+    positionWheelDiv(block, 300, desiredLeft, desiredTop);
 
-    // Navigate to a the current boolean value.
+    // Navigate to the current boolean value.
     let i = booleanValues.indexOf(boolean);
     if (i === -1) {
         i = 0;
@@ -2977,8 +3067,8 @@ const piemenuChords = (block, selectedChord) => {
     const that = block;
 
     const __selectionChanged = () => {
-        that.text.text = that._chordWheel.navItems[that._chordWheel.selectedNavItemIndex].title;
         that.value = CHORDNAMES[that._chordWheel.selectedNavItemIndex];
+        that.text.text = that._chordWheel.navItems[that._chordWheel.selectedNavItemIndex].title;
 
         // Make sure text is on top.
         that.container.setChildIndex(that.text, that.container.children.length - 1);
@@ -2998,32 +3088,18 @@ const piemenuChords = (block, selectedChord) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(400);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 300,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 350,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
 
-    // Navigate to a the current chord value.
+    positionWheelDiv(block, 400, desiredLeft, desiredTop);
+
+    // Navigate to the current chord value.
     let i = chordLabels.indexOf(selectedChord);
     if (i === -1) {
         i = 0;
@@ -3149,6 +3225,10 @@ const piemenuVoices = (block, voiceLabels, voiceValues, categories, voice, rotat
         that.updateCache();
     };
 
+    // A preview of an unloaded voice is deferred to give the synth time to
+    // load. Held here so the exit handler can cancel one that is still pending.
+    let voicePreviewTimeout = null;
+
     /*
      * Preview voice
      * @return{void}
@@ -3173,7 +3253,9 @@ const piemenuVoices = (block, voiceLabels, voiceValues, categories, voice, rotat
             timeout = 500;
         }
 
-        setTimeout(() => {
+        clearTimeout(voicePreviewTimeout);
+        voicePreviewTimeout = setTimeout(() => {
+            voicePreviewTimeout = null;
             Singer.setSynthVolume(that.activity.logo, 0, voice, DEFAULTVOLUME);
             that.activity.logo.synth.trigger(0, "G4", 1 / 4, voice, null, null, false);
             that.activity.logo.synth.start();
@@ -3189,30 +3271,16 @@ const piemenuVoices = (block, voiceLabels, voiceValues, categories, voice, rotat
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(400);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 400,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 450,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
+
+    positionWheelDiv(block, 400, desiredLeft, desiredTop);
 
     // navigate to a specific starting point
     let i = voiceValues.indexOf(voice);
@@ -3234,6 +3302,19 @@ const piemenuVoices = (block, voiceLabels, voiceValues, categories, voice, rotat
     block._exitWheel.navItems[0].navigateFunction = () => {
         that._piemenuExitTime = new Date().getTime();
         hideWheelDiv();
+        // A preview scheduled just before the menu closed would otherwise play
+        // into a dismissed menu.
+        clearTimeout(voicePreviewTimeout);
+        voicePreviewTimeout = null;
+        // Remove the wheels so wheelnav detaches the window keydown listener it
+        // installs for keynavigateEnabled. Without this the closed menu keeps
+        // responding to the arrow keys.
+        that._voiceWheel.removeWheel();
+        that._exitWheel.removeWheel();
+        // The pie menu covers the canvas, so the block never receives the
+        // mouseout that would normally clear this. Left set, the arrow keys
+        // move the block instead of doing nothing.
+        that.blocks.activeBlock = null;
     };
 };
 
@@ -3335,30 +3416,15 @@ const piemenuIntervals = (block, selectedInterval) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(400);
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 400,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 450,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
+    positionWheelDiv(block, 400, desiredLeft, desiredTop);
 
     let isInitialized = false;
     // Add function to each main menu for show/hide sub menus
@@ -3480,12 +3546,15 @@ const piemenuIntervals = (block, selectedInterval) => {
  *
  * @param {Object} block Block instance invoking the menu
  * @param {string} selectedMode Currently selected mode value
+ * @param {Function} [onSelect] Optional callback invoked with (modeName, label) when a mode is chosen
  * @returns {void}
  */
-const piemenuModes = (block, selectedMode) => {
+const piemenuModes = (block, selectedMode, onSelect) => {
     // pie menu for mode selection
 
     wheelnav.cssMode = true;
+    let isInitialized = false;
+    let isRebuilding = false;
 
     if (block.blocks.stageClick) {
         return;
@@ -3530,17 +3599,21 @@ const piemenuModes = (block, selectedMode) => {
         minRadius: 0.85,
         maxRadius: 1,
         clickModeRotate: false,
-        selectionPaths: true
+        selectionPaths: true,
+        navAngle: -90,
+        animatetime: 0
     });
     block._modeWheel.createWheel(modeWheelLabels);
 
     block._modeGroupWheel = new wheelnav("_modeGroupWheel", block._modeWheel.raphael);
     configureWheel(block._modeGroupWheel, {
         colors: platformColor.modeGroupWheelcolors,
-        minRadius: MODEPIEMENU_GROUP_RING.minRadius,
-        maxRadius: MODEPIEMENU_GROUP_RING.maxRadius,
+        minRadius: 0.15,
+        maxRadius: 0.3,
         titleFont: getModeGroupTitleFont(block._modeWheel.wheelRadius),
-        selectionPaths: true
+        selectionPaths: true,
+        navAngle: -90,
+        animatetime: 0
     });
 
     const xlabels = [];
@@ -3559,7 +3632,9 @@ const piemenuModes = (block, selectedMode) => {
         minRadius: 0.0,
         maxRadius: 0.15,
         clickModeRotate: false,
-        selectionPaths: true
+        selectionPaths: true,
+        navAngle: -90,
+        animatetime: 0
     });
     block._exitWheel.initWheel(["×", "▶"]);
     block._exitWheel.navItems[0].sliceSelectedAttr.cursor = "pointer";
@@ -3597,11 +3672,11 @@ const piemenuModes = (block, selectedMode) => {
             // Make sure text is on top.
             that.container.setChildIndex(that.text, that.container.children.length - 1);
             that.updateCache();
+            if (isInitialized && !isRebuilding && typeof onSelect === "function") {
+                onSelect(that.value, that.text.text);
+            }
         }
     };
-
-    // Expose on block for external interception (e.g. ModeWidget).
-    block.__selectionChanged = __selectionChanged;
 
     // Add function to each main menu for show/hide sub menus
     const __setupAction = (i, activeTabs) => {
@@ -3615,13 +3690,7 @@ const piemenuModes = (block, selectedMode) => {
                 }
             }
 
-            // Route through block so external callers (e.g. ModeWidget)
-            // can intercept mode selection.
-            if (typeof block.__selectionChanged === "function") {
-                block.__selectionChanged();
-            } else {
-                __selectionChanged();
-            }
+            __selectionChanged();
         };
     };
 
@@ -3632,9 +3701,11 @@ const piemenuModes = (block, selectedMode) => {
             that._modeNameWheel = new wheelnav("_modeNameWheel", that._modeWheel.raphael);
             configureWheel(that._modeNameWheel, {
                 colors: [],
-                minRadius: MODEPIEMENU_NAME_RING.minRadius,
-                maxRadius: MODEPIEMENU_NAME_RING.maxRadius,
-                selectionPaths: true
+                minRadius: 0.3,
+                maxRadius: 0.85,
+                selectionPaths: true,
+                navAngle: -90,
+                animatetime: 0
             });
             that._modeNameWheel.keynavigateEnabled = true;
             newWheel = true;
@@ -3656,7 +3727,7 @@ const piemenuModes = (block, selectedMode) => {
         if (newWheel) {
             that._modeNameWheel.createWheel(labels);
         } else {
-            updateModeWheelItems(that._modeNameWheel, labels, colors);
+            updateWheelItems(that._modeNameWheel, labels, colors);
         }
 
         // Size each label to fit its own slice arc; the 12 slots are fixed,
@@ -3820,32 +3891,16 @@ const piemenuModes = (block, selectedMode) => {
     const canvasLeft = block.activity.canvas.offsetLeft + 28 * block.blocks.blockScale;
     const canvasTop = block.activity.canvas.offsetTop + 6 * block.blocks.blockScale;
 
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(600);
+    const desiredLeft =
+        Math.round(
+            (x + block.activity.blocksContainer.x) * block.activity.getStageScale() + canvasLeft
+        ) - 200;
+    const desiredTop =
+        Math.round(
+            (y + block.activity.blocksContainer.y) * block.activity.getStageScale() + canvasTop
+        ) - 200;
 
-    // Block widget is large. Be sure it fits on the screen.
-    docById("wheelDiv").style.left =
-        Math.min(
-            block.blocks.turtles._canvas.width - 600,
-            Math.max(
-                0,
-                Math.round(
-                    (x + block.activity.blocksContainer.x) * block.activity.getStageScale() +
-                        canvasLeft
-                ) - 200
-            )
-        ) + "px";
-    docById("wheelDiv").style.top =
-        Math.min(
-            block.blocks.turtles._canvas.height - 650,
-            Math.max(
-                0,
-                Math.round(
-                    (y + block.activity.blocksContainer.y) * block.activity.getStageScale() +
-                        canvasTop
-                ) - 200
-            )
-        ) + "px";
+    positionWheelDiv(block, 600, desiredLeft, desiredTop);
 
     for (let i = 0; i < currentEDO; i++) {
         that._modeWheel.navItems[i].navigateFunction = __playNote;
@@ -3872,15 +3927,23 @@ const piemenuModes = (block, selectedMode) => {
     const __buildModeWheel = () => {
         const i = that._modeGroupWheel.selectedNavItemIndex;
         modeGroup = that._modeGroupWheel.navItems[i].title;
+        isRebuilding = true;
         __buildModeNameWheel(modeGroup);
+        isRebuilding = false;
     };
 
     for (let i = 0; i < block._modeGroupWheel.navItems.length; i++) {
         block._modeGroupWheel.navItems[i].navigateFunction = __buildModeWheel;
+    }
+
+    for (let i = 0; i < block._modeGroupWheel.navItems.length; i++) {
         if (block._modeGroupWheel.navItems[i].title === modeGroup) {
             block._modeGroupWheel.navigateWheel(i);
+            break;
         }
     }
+
+    isInitialized = true;
 
     block._exitWheel.navItems[0].navigateFunction = __exitMenu;
     block._exitWheel.navItems[1].navigateFunction = __prepScale;
@@ -4016,6 +4079,109 @@ const piemenuGrid = activity => {
     document.addEventListener("mousedown", clickOutsideHandler);
 };
 
+/** Sync setkey2 block with activity.KeySignatureEnv (create or update in place). */
+const syncKeySignatureBlocks = activity => {
+    const setKeyBlock =
+        Object.values(activity.blocks.blockList).find(b => b && b.name === "setkey2" && !b.trash) ||
+        null;
+
+    if (setKeyBlock === null) {
+        activity.blocks.findStacks();
+        const stacks = activity.blocks.stackList;
+        // Block ids are numbers; the default sort would put 10 before 9.
+        stacks.sort((a, b) => a - b);
+        for (const stackId of stacks) {
+            if (activity.blocks.blockList[stackId].name === "start") {
+                const bottomBlock = activity.blocks.blockList[stackId].connections[1];
+                let connectionsSetKey;
+                let movable;
+                if (activity.KeySignatureEnv[2]) {
+                    activity.blocks._makeNewBlockWithConnections(
+                        "movable",
+                        0,
+                        [stackId, null, null],
+                        null,
+                        null
+                    );
+                    movable = activity.logo.blocks.blockList.length - 1;
+                    activity.blocks._makeNewBlockWithConnections(
+                        "boolean",
+                        0,
+                        [movable],
+                        null,
+                        null
+                    );
+                    activity.blocks.blockList[movable].connections[1] =
+                        activity.blocks.blockList.length - 1;
+                    connectionsSetKey = [movable, null, null, bottomBlock];
+                } else {
+                    connectionsSetKey = [stackId, null, null, bottomBlock];
+                }
+
+                activity.blocks._makeNewBlockWithConnections(
+                    "setkey2",
+                    0,
+                    connectionsSetKey,
+                    null,
+                    null
+                );
+                const setKey = activity.blocks.blockList.length - 1;
+                // An empty start block has no first child to re-parent.
+                if (bottomBlock !== null) {
+                    activity.blocks.blockList[bottomBlock].connections[0] = setKey;
+                }
+
+                if (activity.KeySignatureEnv[2]) {
+                    activity.blocks.blockList[stackId].connections[1] = movable;
+                    activity.blocks.blockList[movable].connections[2] = setKey;
+                } else {
+                    activity.blocks.blockList[stackId].connections[1] = setKey;
+                }
+
+                activity.blocks.adjustExpandableClampBlock();
+
+                activity.blocks._makeNewBlockWithConnections("notename", 0, [setKey], null, null);
+                activity.blocks.blockList[setKey].connections[1] =
+                    activity.blocks.blockList.length - 1;
+                activity.blocks.blockList[activity.blocks.blockList.length - 1].value =
+                    activity.KeySignatureEnv[0];
+                activity.blocks._makeNewBlockWithConnections("modename", 0, [setKey], null, null);
+                activity.blocks.blockList[setKey].connections[2] =
+                    activity.blocks.blockList.length - 1;
+                activity.blocks.blockList[activity.blocks.blockList.length - 1].value =
+                    activity.KeySignatureEnv[1];
+                activity.textMsg(
+                    `${_("You have chosen key for your pitch preview.")} ${
+                        activity.KeySignatureEnv[0]
+                    } ${activity.KeySignatureEnv[1]}`
+                );
+                break;
+            }
+        }
+        return;
+    }
+
+    const conn1 = setKeyBlock.connections[1];
+    const conn2 = setKeyBlock.connections[2];
+    if (
+        conn1 !== null &&
+        activity.blocks.blockList[conn1] &&
+        activity.blocks.blockList[conn1].name === "notename"
+    ) {
+        activity.blocks.blockList[conn1].value = activity.KeySignatureEnv[0];
+        activity.blocks.updateBlockText(conn1);
+    }
+    if (
+        conn2 !== null &&
+        activity.blocks.blockList[conn2] &&
+        activity.blocks.blockList[conn2].name === "modename"
+    ) {
+        activity.blocks.blockList[conn2].value = activity.KeySignatureEnv[1];
+        activity.blocks.updateBlockText(conn2);
+    }
+    activity.refreshCanvas();
+};
+
 const piemenuKey = activity => {
     docById("chooseKeyDiv").style.display = "block";
     docById("movable").style.display = "block";
@@ -4076,7 +4242,15 @@ const piemenuKey = activity => {
     keyNameWheel2.createWheel(keys2);
 
     const modenameWheel = new wheelnav("modenameWheel", keyNameWheel.raphael);
-    const modes = ["major", "dorian", "phrygian", "lydian", "mixolydian", "minor", "locrian"];
+    // Mode list mirrors the mode-widget pie menu (all MODE_PIE_MENUS groups + custom).
+    const savedCustomModes = getSavedCustomModes();
+    const modes = [
+        ...new Set(
+            Object.entries(MODE_PIE_MENUS).flatMap(([grp, grpModes]) =>
+                grp === "custom" ? savedCustomModes.map(m => m.name) : grpModes
+            )
+        )
+    ].filter(m => m && m !== " ");
     modenameWheel.slicePathFunction = slicePath().DonutSlice;
     modenameWheel.slicePathCustom = slicePath().DonutSliceCustomization();
     modenameWheel.slicePathCustom.minRadiusPercent = 0.2;
@@ -4084,9 +4258,21 @@ const piemenuKey = activity => {
     modenameWheel.sliceSelectedPathCustom = modenameWheel.slicePathCustom;
     modenameWheel.sliceInitPathCustom = modenameWheel.slicePathCustom;
     modenameWheel.titleRotateAngle = 0;
-    modenameWheel.colors = platformColor.modeGroupWheelcolors;
+    modenameWheel.colors = getModeSliceColors(modes, {
+        emptyColor: platformColor.modePieMenusIfColorPush,
+        filledColor: platformColor.modePieMenusElseColorPush
+    });
     modenameWheel.animatetime = 0;
     modenameWheel.createWheel(modes);
+
+    // Fit each label to its slice arc; default font overflows on ~40 thin slices.
+    for (let i = 0; i < modenameWheel.navItems.length; i++) {
+        const font = getModeSliceFont(modenameWheel.wheelRadius, modes.length, modes[i].length);
+        ["titleAttr", "titleHoverAttr", "titleSelectedAttr"].forEach(
+            k => (modenameWheel.navItems[i][k].font = font)
+        );
+    }
+    modenameWheel.refreshWheel();
 
     const exitWheel = new wheelnav("exitWheel", keyNameWheel.raphael);
     exitWheel.slicePathFunction = slicePath().DonutSlice;
@@ -4104,109 +4290,46 @@ const piemenuKey = activity => {
 
     const x = event.clientX;
     const y = event.clientY;
+    const bounds = getWheelSafeBounds({ activity });
+    const chooseKeyDiv = docById("chooseKeyDiv");
+    const movableDiv = docById("movable");
+    const movableRect =
+        typeof movableDiv.getBoundingClientRect === "function"
+            ? movableDiv.getBoundingClientRect()
+            : null;
+    const movableHeight = movableDiv.offsetHeight || (movableRect && movableRect.height) || 0;
+    const availableHeight = bounds.bottomBound - bounds.safeTop - movableHeight - 8;
+    const wheelSize = Math.max(
+        0,
+        Math.min(350, bounds.rightBound - bounds.safeLeft - 8, availableHeight)
+    );
+    chooseKeyDiv.style.width = wheelSize + "px";
+    chooseKeyDiv.style.height = wheelSize + "px";
+    const maxLeft = Math.max(bounds.safeLeft, bounds.rightBound - wheelSize - 8);
+    const maxTop = Math.max(bounds.safeTop, bounds.bottomBound - wheelSize - movableHeight - 8);
+    const left = Math.min(maxLeft, Math.max(bounds.safeLeft, x - wheelSize / 2));
+    const top = Math.min(maxTop, Math.max(bounds.safeTop, y + 50));
 
-    docById("chooseKeyDiv").style.left = x - 175 + "px";
-    docById("chooseKeyDiv").style.top = y + 50 + "px";
-    docById("movable").style.left = x - 110 + "px";
-    docById("movable").style.top = y + 400 + "px";
+    chooseKeyDiv.style.left = left + "px";
+    chooseKeyDiv.style.top = top + "px";
 
-    const __generateSetKeyBlocks = () => {
-        // Find all setkey blocks in the code.
-        let isSetKeyBlockPresent = false;
-        const setKeyBlocks = [];
-        for (const i in activity.blocks.blockList) {
-            if (
-                activity.blocks.blockList[i].name === "setkey2" &&
-                !activity.blocks.blockList[i].trash
-            ) {
-                isSetKeyBlockPresent = true;
-                setKeyBlocks.push(i);
-            }
-        }
+    const movableWidth = movableDiv.offsetWidth || (movableRect && movableRect.width) || 0;
+    let marginLeft = parseFloat(movableDiv.style.marginLeft);
+    let marginRight = parseFloat(movableDiv.style.marginRight);
+    if (movableDiv.nodeType === 1 && typeof window.getComputedStyle === "function") {
+        const computedStyle = window.getComputedStyle(movableDiv);
+        const computedLeft = parseFloat(computedStyle.marginLeft);
+        const computedRight = parseFloat(computedStyle.marginRight);
+        if (!Number.isNaN(computedLeft)) marginLeft = computedLeft;
+        if (!Number.isNaN(computedRight)) marginRight = computedRight;
+    }
+    if (Number.isNaN(marginLeft)) marginLeft = 0;
+    if (Number.isNaN(marginRight)) marginRight = 0;
+    const movableOuter = marginLeft + movableWidth + marginRight;
+    const movableLeft = Math.min(left + 65, bounds.rightBound - 8 - movableOuter);
 
-        if (!isSetKeyBlockPresent) {
-            activity.blocks.findStacks();
-            const stacks = activity.blocks.stackList;
-            stacks.sort();
-            let connectionsSetKey;
-            let movable;
-            for (const stackId of stacks) {
-                if (activity.blocks.blockList[stackId].name === "start") {
-                    const bottomBlock = activity.blocks.blockList[stackId].connections[1];
-                    if (activity.KeySignatureEnv[2]) {
-                        activity.blocks._makeNewBlockWithConnections(
-                            "movable",
-                            0,
-                            [stackId, null, null],
-                            null,
-                            null
-                        );
-                        movable = activity.logo.blocks.blockList.length - 1;
-                        activity.blocks._makeNewBlockWithConnections(
-                            "boolean",
-                            0,
-                            [movable],
-                            null,
-                            null
-                        );
-                        activity.blocks.blockList[movable].connections[1] =
-                            activity.blocks.blockList.length - 1;
-                        connectionsSetKey = [movable, null, null, bottomBlock];
-                    } else {
-                        connectionsSetKey = [stackId, null, null, bottomBlock];
-                    }
-
-                    activity.blocks._makeNewBlockWithConnections(
-                        "setkey2",
-                        0,
-                        connectionsSetKey,
-                        null,
-                        null
-                    );
-
-                    const setKey = activity.blocks.blockList.length - 1;
-                    activity.blocks.blockList[bottomBlock].connections[0] = setKey;
-
-                    if (activity.KeySignatureEnv[2]) {
-                        activity.blocks.blockList[stackId].connections[1] = movable;
-                        activity.blocks.blockList[movable].connections[2] = setKey;
-                    } else {
-                        activity.blocks.blockList[stackId].connections[1] = setKey;
-                    }
-
-                    activity.blocks.adjustExpandableClampBlock();
-
-                    activity.blocks._makeNewBlockWithConnections(
-                        "notename",
-                        0,
-                        [setKey],
-                        null,
-                        null
-                    );
-                    activity.blocks.blockList[setKey].connections[1] =
-                        activity.blocks.blockList.length - 1;
-                    activity.blocks.blockList[activity.blocks.blockList.length - 1].value =
-                        activity.KeySignatureEnv[0];
-                    activity.blocks._makeNewBlockWithConnections(
-                        "modename",
-                        0,
-                        [setKey],
-                        null,
-                        null
-                    );
-                    activity.blocks.blockList[setKey].connections[2] =
-                        activity.blocks.blockList.length - 1;
-                    activity.blocks.blockList[activity.blocks.blockList.length - 1].value =
-                        activity.KeySignatureEnv[1];
-                    activity.textMsg(
-                        `${_("You have chosen key for your pitch preview.")} ${
-                            activity.KeySignatureEnv[0]
-                        } ${activity.KeySignatureEnv[1]}`
-                    );
-                }
-            }
-        }
-    };
+    movableDiv.style.left = movableLeft + "px";
+    movableDiv.style.top = top + wheelSize + "px";
 
     const __exitMenu = () => {
         docById("chooseKeyDiv").style.display = "none";
@@ -4221,7 +4344,7 @@ const piemenuKey = activity => {
         keyNameWheel2.removeWheel();
         modenameWheel.removeWheel();
         activity.storage.KeySignatureEnv = activity.KeySignatureEnv;
-        __generateSetKeyBlocks();
+        syncKeySignatureBlocks(activity);
     };
 
     exitWheel.navItems[0].navigateFunction = __exitMenu;
@@ -4442,18 +4565,15 @@ const piemenuDissectNumber = widget => {
     const canvasLeft = widget.activity.canvas.offsetLeft + 28;
     const canvasTop = widget.activity.canvas.offsetTop + 6;
 
-    // Position the wheel
-    docById("wheelDiv").style.position = "absolute";
-    setWheelSize(300);
-
     const left = Math.round(buttonRect.left - canvasLeft);
     const top = Math.round(buttonRect.top - canvasTop);
 
     // Position to the left of the button as shown in user image
     // left - 300 (wheel size) - 10px padding
     // top + half button height - 150 (half wheel size) for vertical centering
-    docById("wheelDiv").style.left = Math.max(0, left - 300 - 10) + "px";
-    docById("wheelDiv").style.top = Math.max(0, top + buttonRect.height / 2 - 150) + "px";
+    const desiredLeft = left - 300 - 10;
+    const desiredTop = top + buttonRect.height / 2 - 150;
+    positionWheelDiv(widget, 300, desiredLeft, desiredTop);
 
     // Navigate to current value
     const currentIndex = wheelValues.indexOf(currentValue);
@@ -4502,13 +4622,28 @@ const piemenuDissectNumber = widget => {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         piemenuPitches,
+        piemenuAccidentals,
+        piemenuCustomNotes,
+        piemenuChords,
+        piemenuNoteValue,
         piemenuIntervals,
         piemenuKey,
         piemenuNumber,
+        piemenuColor,
+        piemenuBoolean,
         piemenuModes,
+        piemenuVoices,
+        piemenuBasic,
+        piemenuDissectNumber,
+        getTemperamentSliceFont,
+        getWheelSafeBounds,
+        positionWheelDiv,
         handleEscapeKey,
         dismissActivePieMenu,
         showWheelDiv,
-        hideWheelDiv
+        hideWheelDiv,
+        handleWheelResize,
+        debouncedSetWheelSize,
+        syncKeySignatureBlocks
     };
 }

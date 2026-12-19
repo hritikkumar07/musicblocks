@@ -12,7 +12,7 @@
 /*
    global
 
-   platformColor, docById, slicePath, wheelnav, HelpWidget, _
+   platformColor, docById, slicePath, wheelnav, HelpWidget, _, _THIS_IS_MUSIC_BLOCKS_
 */
 
 /* exported piemenuBlockContext */
@@ -59,6 +59,21 @@ const piemenuBlockContext = block => {
 
     docById("contextWheelDiv").style.display = "";
 
+    // The long-press release can land on a wheel item because the wheel opens
+    // under the pointer. Stop only that menu event before wheelnav can select
+    // an item; releases elsewhere still reach the rest of the application.
+    if (window._contextWheelIgnoreNextMouseUp) {
+        const contextWheel = docById("contextWheelDiv");
+        const ignoreLongPressRelease = event => {
+            window._contextWheelIgnoreNextMouseUp = false;
+            document.removeEventListener("mouseup", ignoreLongPressRelease, true);
+            if (contextWheel.contains(event.target)) {
+                event.stopPropagation();
+            }
+        };
+        document.addEventListener("mouseup", ignoreLongPressRelease, true);
+    }
+
     const labels = [
         "imgsrc:header-icons/copy-button.svg",
         "imgsrc:header-icons/extract-button.svg",
@@ -73,6 +88,26 @@ const piemenuBlockContext = block => {
         )
     ) {
         labels.push("imgsrc:header-icons/save-blocks-button.svg");
+    }
+
+    // Mute and Solo the mouse of a Start block.
+    const mouse =
+        typeof _THIS_IS_MUSIC_BLOCKS_ !== "undefined" &&
+        _THIS_IS_MUSIC_BLOCKS_ &&
+        ["start", "drum"].includes(block.name) &&
+        block.value !== null &&
+        block.value !== undefined
+            ? block.activity.turtles.getTurtle(block.value)
+            : null;
+    let muteButton = null;
+    let soloButton = null;
+    if (mouse) {
+        labels.push(
+            mouse.muted ? "imgsrc:header-icons/volume-up.svg" : "imgsrc:header-icons/volume-off.svg"
+        );
+        muteButton = labels.length - 1;
+        labels.push("imgsrc:header-icons/headphones.svg");
+        soloButton = labels.length - 1;
     }
 
     const message = block.blocks.blockList[block.blocks.activeBlock].protoblock.helpString;
@@ -111,6 +146,40 @@ const piemenuBlockContext = block => {
         wheel.navItems[helpButton].setTooltip(_("Help"));
     }
 
+    const setWheelItemAriaLabel = (wheelItem, label) => {
+        if (!wheelItem) return;
+        const applyAriaLabel = el => {
+            if (el && el.node && typeof el.node.setAttribute === "function") {
+                el.node.setAttribute("aria-label", label);
+            }
+        };
+        applyAriaLabel(wheelItem.navSlice);
+        applyAriaLabel(wheelItem.navTitle);
+        applyAriaLabel(wheelItem.navClickableSlice);
+        if (wheelItem.navItem && typeof wheelItem.navItem.forEach === "function") {
+            wheelItem.navItem.forEach(applyAriaLabel);
+        }
+    };
+
+    if (mouse) {
+        //.TRANS: play this mouse silently, or hear it again
+        const muteLabel = mouse.muted ? _("Unmute") : _("Mute");
+        wheel.navItems[muteButton].setTooltip(muteLabel);
+        setWheelItemAriaLabel(wheel.navItems[muteButton], muteLabel);
+        //.TRANS: hear only this mouse, or hear all the mice again
+        const soloLabel = block.activity.turtles.isSoloed(mouse) ? _("Unsolo") : _("Solo");
+        wheel.navItems[soloButton].setTooltip(soloLabel);
+        setWheelItemAriaLabel(wheel.navItems[soloButton], soloLabel);
+        wheel.navItems[muteButton].navigateFunction = () => {
+            block.activity.turtles.setMuted(mouse, !mouse.muted);
+            docById("contextWheelDiv").style.display = "none";
+        };
+        wheel.navItems[soloButton].navigateFunction = () => {
+            block.activity.turtles.toggleSolo(mouse);
+            docById("contextWheelDiv").style.display = "none";
+        };
+    }
+
     wheel.navItems[0].selected = false;
 
     const stackPasting = function () {
@@ -139,6 +208,7 @@ const piemenuBlockContext = block => {
             );
         } else {
             stackPasting();
+            docById("contextWheelDiv").style.display = "none";
         }
     };
 
@@ -172,6 +242,17 @@ const piemenuBlockContext = block => {
 
     window._contextWheelClickHandler = event => {
         const wheelElement = document.getElementById("contextWheelDiv");
+        if (window._contextWheelIgnoreNextClick) {
+            const clickedInsideWheel =
+                event.target &&
+                typeof wheelElement.contains === "function" &&
+                wheelElement.contains(event.target);
+            window._contextWheelIgnoreNextClick = false;
+            if (!clickedInsideWheel) {
+                return;
+            }
+        }
+
         const displayStyle = window.getComputedStyle(wheelElement).display;
         if (displayStyle === "block") {
             wheelElement.style.display = "none";

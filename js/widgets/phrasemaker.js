@@ -19,7 +19,7 @@
    noteIsSolfege, isCustomTemperament, i18nSolfege, getNote, DEFAULTDRUM, last,
    DRUMS, SHARP, FLAT, PREVIEWVOLUME, DEFAULTVOLUME, noteToFrequency,
    LCD, calcNoteValueToDisplay, NOTESYMBOLS,
-   EIGHTHNOTEWIDTH, docBySelector, getTemperament, normalizeNoteAccidentals, parseNoteString
+   EIGHTHNOTEWIDTH, docBySelector, getTemperament, normalizeNoteAccidentals, parseNoteString, announceToScreenReader
 */
 
 /*
@@ -276,6 +276,13 @@ class PhraseMaker {
          * @type {boolean}
          */
         this.lyricsON = false;
+
+        /**
+         * Array of lyrics input elements for cleanup.
+         * @type {HTMLInputElement[]}
+         * @private
+         */
+        this._lyricsInputs = [];
     }
 
     /**
@@ -405,6 +412,8 @@ class PhraseMaker {
                 cell.textContent = "";
                 const img = document.createElement("img");
                 img.src = `images/8_bellset_key_${BELLSETIDX[noteName]}.svg`;
+                img.title = this._("bell") + " " + noteName;
+                img.alt = this._("bell") + " " + noteName;
                 img.setAttribute("width", cell.style.width);
                 img.setAttribute("vertical-align", "middle");
                 cell.appendChild(img);
@@ -412,6 +421,8 @@ class PhraseMaker {
                 cell.textContent = "";
                 const img = document.createElement("img");
                 img.src = "images/8_bellset_key_8.svg";
+                img.title = this._("bell") + " C";
+                img.alt = this._("bell") + " C";
                 img.setAttribute("width", cell.style.width);
                 img.setAttribute("vertical-align", "middle");
                 cell.appendChild(img);
@@ -565,9 +576,11 @@ class PhraseMaker {
      * Initializes the PhraseMaker matrix widget.
      * This method sets up the PhraseMaker matrix in the DOM (Document Object Model) and initializes its functionality.
      * @param {Activity} activity - The activity instance associated with the PhraseMaker widget.
-     * @param {number} [turtleIndex=0] - Index of the turtle that triggered this widget.
+     * @param {number} [turtleIndex] - Index of the turtle that triggered this widget. Left out
+     * when the widget rebuilds itself (sort, add row, ...), which keeps the turtle it has; turtle
+     * 0 if it has none.
      */
-    init(activity, turtleIndex = 0) {
+    init(activity, turtleIndex) {
         // Initializes the matrix. First removes the previous matrix
         // and then make another one in DOM (document object model)
         let tempTable;
@@ -577,7 +590,13 @@ class PhraseMaker {
 
         // Read the meter from the turtle that triggered this widget so that
         // bar-line separators reflect the correct time signature.
-        const turtle = activity.turtles.ithTurtle(turtleIndex);
+        // Graphics rows draw with this turtle when played. Not turtle 0: after a project is
+        // loaded, turtle 0 is a hidden turtle of the old project.
+        const turtle =
+            turtleIndex === undefined && this._turtle
+                ? this._turtle
+                : activity.turtles.ithTurtle(turtleIndex === undefined ? 0 : turtleIndex);
+        this._turtle = turtle;
         const beatsPerMeasure = turtle.singer.beatsPerMeasure || 4;
         const noteValuePerBeat = turtle.singer.noteValuePerBeat || 4;
 
@@ -596,11 +615,12 @@ class PhraseMaker {
         const iconSize = PhraseMaker.ICONSIZE * this._cellScale;
 
         const widgetWindow = window.widgetWindows.windowFor(this, "phrase maker");
+        if (this.isInitial) {
+            announceToScreenReader(_("Phrase Maker opened"));
+        }
         this.widgetWindow = widgetWindow;
         widgetWindow.clear();
         widgetWindow.show();
-
-        console.debug("notes " + this.rowLabels + " octave " + this.rowArgs);
 
         this._notesToPlay = [];
         this._matrixHasTuplets = false;
@@ -609,17 +629,7 @@ class PhraseMaker {
         // Add the buttons to the top row.
 
         widgetWindow.onclose = () => {
-            this._rowOffset = [];
-            for (let i = 0; i < this._rowMap.length; i++) {
-                this._rowMap[i] = i;
-            }
-
-            this.activity.logo.synth.stopSound(0, this._instrumentName);
-            this.activity.logo.synth.stop();
-            this._stopOrCloseClicked = true;
-            this.activity.hideMsgs();
-            this.docById("wheelDivptm").style.display = "none";
-            widgetWindow.destroy();
+            this.handleClose();
         };
 
         this._playButton = widgetWindow.addButton(
@@ -676,7 +686,7 @@ class PhraseMaker {
         widgetWindow.addButton("erase-button.svg", PhraseMaker.ICONSIZE, this._("Clear")).onclick =
             this._clear.bind(this);
 
-        if (!localStorage.beginnerMode) {
+        if (!this.activity.beginnerMode) {
             widgetWindow.addButton(
                 "export-button.svg",
                 PhraseMaker.ICONSIZE,
@@ -693,6 +703,7 @@ class PhraseMaker {
 
         const ptmTable = document.createElement("table");
         ptmTable.setAttribute("cellpadding", "0px");
+        ptmTable.classList?.add("pm-matrix-table");
         widgetWindow.getWidgetBody().append(ptmTable);
 
         let ptmTableRow, drumName, cellColor;
@@ -733,8 +744,8 @@ class PhraseMaker {
             // Depending on the row, we choose a different background color.
             if (this.rowLabels[i] === "print") break;
             else if (
-                PhraseMakerUtils.MATRIXGRAPHICS.indexOf(this.rowLabels[i]) !== -1 ||
-                PhraseMakerUtils.MATRIXGRAPHICS2.indexOf(this.rowLabels[i]) !== -1
+                PhraseMakerUtils.MATRIXGRAPHICS.includes(this.rowLabels[i]) ||
+                PhraseMakerUtils.MATRIXGRAPHICS2.includes(this.rowLabels[i])
             ) {
                 cellColor = this.platformColor.graphicsLabelBackground;
             } else {
@@ -786,6 +797,8 @@ class PhraseMaker {
                 cell.textContent = "\u00A0\u00A0";
                 const img = document.createElement("img");
                 img.src = "images/synth2.svg";
+                img.title = this._(this.rowLabels[i]);
+                img.alt = this._(this.rowLabels[i]);
                 img.setAttribute("height", iconSize);
                 img.setAttribute("width", iconSize);
                 img.setAttribute("vertical-align", "middle");
@@ -795,6 +808,8 @@ class PhraseMaker {
                 cell.textContent = "\u00A0\u00A0";
                 const img = document.createElement("img");
                 img.src = "images/mouse.svg";
+                img.title = this._(this.rowLabels[i]);
+                img.alt = this._(this.rowLabels[i]);
                 img.setAttribute("height", iconSize);
                 img.setAttribute("width", iconSize);
                 img.setAttribute("vertical-align", "middle");
@@ -804,6 +819,8 @@ class PhraseMaker {
                 cell.textContent = "\u00A0\u00A0";
                 const img = document.createElement("img");
                 img.src = "images/mouse.svg";
+                img.title = this._(this.rowLabels[i]);
+                img.alt = this._(this.rowLabels[i]);
                 img.setAttribute("height", iconSize);
                 img.setAttribute("width", iconSize);
                 img.setAttribute("vertical-align", "middle");
@@ -831,12 +848,21 @@ class PhraseMaker {
                 if (noteName in BELLSETIDX && this.rowArgs[i] === 4) {
                     const img = document.createElement("img");
                     img.src = `images/8_bellset_key_${BELLSETIDX[noteName]}.svg`;
+                    img.title = this._("bell") + " " + noteName;
+                    img.alt = this._("bell") + " " + noteName;
                     img.setAttribute("width", cell.style.width);
                     img.setAttribute("vertical-align", "middle");
                     cell.appendChild(img);
                 } else if (["C", "do"].includes(noteName) && this.rowArgs[i] === 5) {
                     const img = document.createElement("img");
                     img.src = "images/8_bellset_key_8.svg";
+                    const displayNote =
+                        this._deps.noteIsSolfege(noteName) &&
+                        !this._deps.isCustomTemperament(this.activity.logo.synth.inTemperament)
+                            ? this._deps.i18nSolfege(noteName)
+                            : noteName;
+                    img.title = this._("bell") + " " + displayNote;
+                    img.alt = this._("bell") + " " + displayNote;
                     img.setAttribute("width", cell.style.width);
                     img.setAttribute("vertical-align", "middle");
                     cell.appendChild(img);
@@ -1038,17 +1064,13 @@ class PhraseMaker {
         if (this.lyricsON) {
             const lyricsRow = ptmTable.insertRow();
             lyricsRow.setAttribute("id", "lyricRow");
-            lyricsRow.style.position = "sticky";
+            lyricsRow.classList.add("pm-lyrics-row");
 
             // Label Icon
             cell = lyricsRow.insertCell();
             cell.setAttribute("colspan", "1");
-            cell.className = "headcol";
-            cell.style.position = "sticky";
-            cell.style.left = "1.2px";
-            cell.style.zIndex = "1";
+            cell.className = "headcol pm-lyrics-label";
             cell.style.backgroundColor = this.platformColor.lyricsLabelBackground;
-            cell.style.textAlign = "center";
             cell.textContent = "";
             const penImg = document.createElement("img");
             penImg.src = "images/pen.svg";
@@ -1060,13 +1082,9 @@ class PhraseMaker {
             // Label Cell (Fixed like "note value")
             cell = lyricsRow.insertCell();
             cell.setAttribute("colspan", "1");
-            cell.className = "headcol";
-            cell.style.position = "sticky";
-            cell.style.left = "1.2px";
-            cell.style.zIndex = "1";
+            cell.className = "headcol pm-lyrics-label";
             cell.style.backgroundColor = this.platformColor.lyricsLabelBackground;
-            cell.style.textAlign = "center";
-            cell.textContent = "Lyrics";
+            cell.textContent = this._("Lyrics");
 
             // Nested Table for Input Fields
             tempTable = document.createElement("table");
@@ -1084,39 +1102,26 @@ class PhraseMaker {
             for (let i = 0; i < this.activity.logo.tupletRhythms.length; i++) {
                 const noteValue = this.activity.logo.tupletRhythms[i][2];
                 const inputCell = inputRow.insertCell();
+                inputCell.classList.add("pm-lyrics-cell");
                 inputCell.style.height = Math.floor(MATRIXSOLFEHEIGHT * this._cellScale) + 1 + "px";
                 inputCell.style.width = this._noteWidth(noteValue) + "px";
                 inputCell.style.minWidth = inputCell.style.width;
                 inputCell.style.maxWidth = inputCell.style.width;
                 inputCell.style.backgroundColor = this.platformColor.lyricsInputBackground;
-                inputCell.style.fontFamily = "sans-serif";
-                inputCell.style.cursor = "default";
-                inputCell.style.borderSpacing = "1px 1px";
-                inputCell.style.borderCollapse = "collapse";
-                inputCell.style.boxSizing = "border-box";
-                inputCell.style.padding = "0";
-                inputCell.style.borderRadius = "6px";
-                inputCell.style.border = "none";
                 inputCell.setAttribute("alt", i + "__" + "graphicsblocks2");
 
                 const lyricsInput = document.createElement("input");
                 lyricsInput.type = "text";
                 lyricsInput.value = this._lyrics[i];
+                lyricsInput.classList.add("pm-lyrics-input");
 
                 lyricsInput.style.height = inputCell.style.height;
-                lyricsInput.style.width = "100%";
                 lyricsInput.style.minWidth = inputCell.style.minWidth;
                 lyricsInput.style.maxWidth = inputCell.style.maxWidth;
-                lyricsInput.style.fontSize = "inherit";
-                lyricsInput.style.fontFamily = "sans-serif";
-                lyricsInput.style.cursor = "default";
-                lyricsInput.style.boxSizing = "border-box";
-                lyricsInput.style.padding = "0";
-                lyricsInput.style.border = "none";
-                lyricsInput.style.borderRadius = "6px";
                 lyricsInput.style.backgroundColor = this.platformColor.lyricsInputBackground;
 
                 inputCell.appendChild(lyricsInput);
+                this._lyricsInputs.push(lyricsInput);
                 inputCell.addEventListener("mouseover", event => {
                     event.target.style.backgroundColor = this.platformColor.selectorSelected;
                 });
@@ -1178,7 +1183,11 @@ class PhraseMaker {
         ptmTableRow.insertCell().append(tempTable);
 
         if (this._blockMap[this.blockNo] === undefined) {
-            this._blockMap[this.blockNo] = [];
+            // The cells saved with the project, until the matrix is opened in this session.
+            const savedCells = this.activity.blocks.blockList?.[this.blockNo]?.matrixCells;
+            this._blockMap[this.blockNo] = Array.isArray(savedCells)
+                ? savedCells.map(cell => [cell[0], [cell[1][0], cell[1][1]], cell[2]])
+                : [];
         }
         this._lookForNoteBlocksOrRepeat();
 
@@ -1216,6 +1225,78 @@ class PhraseMaker {
                 item.titleHoverAttr.cursor = "pointer";
             }
         }
+    }
+
+    /**
+     * Handles cleanup and state reset when PhraseMaker widget window is closed.
+     */
+    handleClose() {
+        this._rowOffset = [];
+        for (let i = 0; i < this._rowMap.length; i++) {
+            this._rowMap[i] = i;
+        }
+
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        const frame =
+            this.widgetWindow &&
+            (typeof this.widgetWindow.getWidgetFrame === "function"
+                ? this.widgetWindow.getWidgetFrame()
+                : this.widgetWindow._frame);
+        const activeInPhraseMaker = Boolean(
+            active &&
+            ((Array.isArray(this._lyricsInputs) && this._lyricsInputs.includes(active)) ||
+                (frame && typeof frame.contains === "function" && frame.contains(active)))
+        );
+        const externalEditableActive = Boolean(
+            active &&
+            !activeInPhraseMaker &&
+            (typeof window !== "undefined" &&
+            window.widgetWindows &&
+            typeof window.widgetWindows.isEditableElement === "function"
+                ? window.widgetWindows.isEditableElement(active)
+                : active.tagName === "INPUT" ||
+                  active.tagName === "TEXTAREA" ||
+                  active.isContentEditable)
+        );
+        const otherWindowLocksInput = Boolean(
+            typeof window !== "undefined" &&
+            window.widgetWindows &&
+            typeof window.widgetWindows.hasActiveInputLock === "function" &&
+            window.widgetWindows.hasActiveInputLock(this.widgetWindow)
+        );
+
+        // Clean up lyrics input event listeners
+        if (this._lyricsInputs && this._lyricsInputs.length > 0) {
+            this._lyricsInputs.forEach(input => {
+                // Remove event listeners by cloning and replacing (since we can't easily
+                // remove anonymous listeners, we rely on widget destruction to clean up DOM)
+                // The inputs are in the widget body which gets destroyed
+            });
+            this._lyricsInputs = [];
+        }
+
+        if (this.activity && !externalEditableActive && !otherWindowLocksInput) {
+            this.activity.isInputON = false;
+        }
+
+        if (this.activity && this.activity.logo && this.activity.logo.synth) {
+            this.activity.logo.synth.stopSound(0, this._instrumentName);
+            this.activity.logo.synth.stop();
+        }
+        this._stopOrCloseClicked = true;
+        this.playingNow = false;
+        PhraseMakerAudio.clearPlaybackTimers(this);
+        if (this.activity && typeof this.activity.hideMsgs === "function") {
+            this.activity.hideMsgs();
+        }
+        const wheelDiv = this.docById("wheelDivptm");
+        if (wheelDiv && wheelDiv.style) {
+            wheelDiv.style.display = "none";
+        }
+        if (this.widgetWindow && typeof this.widgetWindow.destroy === "function") {
+            this.widgetWindow.destroy();
+        }
+        announceToScreenReader(_("Phrase Maker closed"));
     }
 
     _setupWheelDiv(size, left, top) {
@@ -1375,7 +1456,6 @@ class PhraseMaker {
                     rArg = 0;
                     break;
                 default:
-                    console.debug(label + " not found");
                     break;
             }
 
@@ -1517,8 +1597,66 @@ class PhraseMaker {
      * @param {number} blockIndex - The index of the block.
      * @param {object} blk - The block object.
      */
+    /**
+     * Safely reads an argument block's value from a connection slot, returning
+     * a fallback when the argument block is detached or missing.
+     * @param {Object} block - The parent block object from blockList.
+     * @param {number} connIndex - Connection slot index (e.g. 1 or 2).
+     * @param {*} [fallback=0] - Value to use if the connection is empty.
+     * @returns {*} The argument value or fallback.
+     */
+    _getBlockArgValue(block, connIndex, fallback = 0) {
+        const argIdx = block && block.connections ? block.connections[connIndex] : null;
+        const argBlock =
+            argIdx !== null && argIdx !== undefined ? this.activity.blocks.blockList[argIdx] : null;
+        if (argBlock && argBlock.value !== undefined && argBlock.value !== null) {
+            return argBlock.value;
+        }
+        return fallback !== undefined ? fallback : 0;
+    }
+
+    /**
+     * Safely updates an argument block's text, numeric value, and cache when
+     * the connection slot is populated; no-ops if detached.
+     * @param {Object} block - The parent block object from blockList.
+     * @param {number} connIndex - Connection slot index (e.g. 1 or 2).
+     * @param {string} rawValue - The new string value selected in the wheel.
+     */
+    _updateBlockArgValue(block, connIndex, rawValue) {
+        const argIdx = block && block.connections ? block.connections[connIndex] : null;
+        const argBlock =
+            argIdx !== null && argIdx !== undefined ? this.activity.blocks.blockList[argIdx] : null;
+        if (!argBlock) return;
+        argBlock.text.text = rawValue;
+        argBlock.value = parseInt(rawValue, 10);
+
+        const z = argBlock.container.children.length - 1;
+        argBlock.container.setChildIndex(argBlock.text, z);
+        argBlock.updateCache();
+    }
+
+    /**
+     * Resolves a block index and its block object from either an explicit block
+     * id or `this.columnBlocksMap[blockIndex][0]`, returning null if missing.
+     * @param {number} blockIndex - Row index in the matrix.
+     * @param {number|null} blk - Optional explicit block id.
+     * @returns {{ thisBlock: (number|null), block: (Object|null) }}
+     */
+    _resolveBlock(blockIndex, blk) {
+        const rowBlocks = this.columnBlocksMap && this.columnBlocksMap[blockIndex];
+        const thisBlock = blk !== null && blk !== undefined ? blk : rowBlocks && rowBlocks[0];
+        if (thisBlock === null || thisBlock === undefined) {
+            return { thisBlock: null, block: null };
+        }
+        const block = this.activity.blocks.blockList[thisBlock] || null;
+        return { thisBlock, block };
+    }
+
     _createMatrixGraphics2PieSubmenu(blockIndex, blk) {
         // A wheel for modifying 2-arg graphics blocks
+        let { thisBlock, block } = this._resolveBlock(blockIndex, blk);
+        if (!block) return;
+
         this.docById("wheelDivptm").textContent = "";
         this.docById("wheelDivptm").style.display = "";
         const arcRadiusLabel = ["10", "20", "30", "40", "50", "60", "70", "80", "90", "100"];
@@ -1599,18 +1737,12 @@ class PhraseMaker {
             )
         );
 
-        let thisBlock = this.columnBlocksMap[blockIndex][0];
-        if (blk !== null) {
-            thisBlock = blk;
-        }
-
-        const blockLabel = this.activity.blocks.blockList[thisBlock].name;
-        const xblockLabelValue =
-            this.activity.blocks.blockList[this.activity.blocks.blockList[thisBlock].connections[1]]
-                .value;
-        const yblockLabelValue =
-            this.activity.blocks.blockList[this.activity.blocks.blockList[thisBlock].connections[2]]
-                .value;
+        const blockLabel = block.name;
+        const fallbackArgs = Array.isArray(this.rowArgs[blockIndex])
+            ? this.rowArgs[blockIndex]
+            : [0, 0];
+        const xblockLabelValue = this._getBlockArgValue(block, 1, fallbackArgs[0]);
+        const yblockLabelValue = this._getBlockArgValue(block, 2, fallbackArgs[1]);
 
         if (blockLabel === "arc") {
             this._blockLabelsWheel2.createWheel(arcAngleLabel);
@@ -1672,7 +1804,6 @@ class PhraseMaker {
 
         let __selectionChanged = async updatingArgs => {
             const thisBlockName = _blockNames[this._blockLabelsWheel.selectedNavItemIndex];
-            let argBlock, z;
             if (updatingArgs === undefined) {
                 // Creating a new block and removing the old one.
                 const newBlock = this.activity.blocks.blockList.length;
@@ -1689,27 +1820,9 @@ class PhraseMaker {
                 this._createMatrixGraphics2PieSubmenu(blockIndex, newBlock);
             } else {
                 // Just updating a block arg value
-                argBlock = this.activity.blocks.blockList[thisBlock].connections[1];
-                this.activity.blocks.blockList[argBlock].text.text = this.xblockValue[0];
-                this.activity.blocks.blockList[argBlock].value = parseInt(this.xblockValue[0], 10);
-
-                z = this.activity.blocks.blockList[argBlock].container.children.length - 1;
-                this.activity.blocks.blockList[argBlock].container.setChildIndex(
-                    this.activity.blocks.blockList[argBlock].text,
-                    z
-                );
-                this.activity.blocks.blockList[argBlock].updateCache();
-
-                argBlock = this.activity.blocks.blockList[thisBlock].connections[2];
-                this.activity.blocks.blockList[argBlock].text.text = this.yblockValue[0];
-                this.activity.blocks.blockList[argBlock].value = parseInt(this.yblockValue[0], 10);
-
-                z = this.activity.blocks.blockList[argBlock].container.children.length - 1;
-                this.activity.blocks.blockList[argBlock].container.setChildIndex(
-                    this.activity.blocks.blockList[argBlock].text,
-                    z
-                );
-                this.activity.blocks.blockList[argBlock].updateCache();
+                const currentBlock = this.activity.blocks.blockList[thisBlock];
+                this._updateBlockArgValue(currentBlock, 1, this.xblockValue[0]);
+                this._updateBlockArgValue(currentBlock, 2, this.yblockValue[0]);
             }
 
             // Update the stored values for this node.
@@ -1725,6 +1838,8 @@ class PhraseMaker {
                 cell.textContent = "\u00A0\u00A0";
                 const img = document.createElement("img");
                 img.src = "images/mouse.svg";
+                img.title = this._(this.rowLabels[blockIndex]);
+                img.alt = this._(this.rowLabels[blockIndex]);
                 img.setAttribute("height", iconSize);
                 img.setAttribute("width", iconSize);
                 img.setAttribute("vertical-align", "middle");
@@ -1772,6 +1887,9 @@ class PhraseMaker {
      */
     _createMatrixGraphicsPieSubmenu(blockIndex, condition, blk) {
         // A wheel for modifying 1-arg blocks (graphics and hertz)
+        let { thisBlock, block } = this._resolveBlock(blockIndex, blk);
+        if (!block) return;
+
         this.docById("wheelDivptm").textContent = "";
         this.docById("wheelDivptm").style.display = "";
         let valueLabel,
@@ -1801,7 +1919,7 @@ class PhraseMaker {
             leftRightLabel = ["15", "30", "45", "60", "90", "180"];
             setHeadingLabel = ["0", "45", "90", "135", "180", "225", "270", "315"];
             setPenSizeLabel = ["1", "5", "10", "25", "50"];
-            setLabel = ["0", "10", "20", "30", "40", "5n0", "60", "70", "80", "90", "100"];
+            setLabel = ["0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"];
         }
 
         this._pitchWheel = new this.wheelnav("wheelDivptm", null, 800, 800);
@@ -1887,15 +2005,8 @@ class PhraseMaker {
             )
         );
 
-        let thisBlock = this.columnBlocksMap[blockIndex][0];
-        if (blk !== null) {
-            thisBlock = blk;
-        }
-
-        let blockLabel = this.activity.blocks.blockList[thisBlock].name;
-        const blockLabelValue =
-            this.activity.blocks.blockList[this.activity.blocks.blockList[thisBlock].connections[1]]
-                .value;
+        let blockLabel = block.name;
+        const blockLabelValue = this._getBlockArgValue(block, 1, this.rowArgs[blockIndex]);
 
         if (condition === "graphicsblocks") {
             if (blockLabel === "forward" || blockLabel === "back") {
@@ -1967,7 +2078,7 @@ class PhraseMaker {
 
         let __selectionChanged = async updatingArgs => {
             let thisBlockName = "hertz";
-            let label, newBlock, argBlock, z;
+            let label, newBlock;
             if (condition === "graphicsblocks") {
                 label =
                     this._blockLabelsWheel.navItems[this._blockLabelsWheel.selectedNavItemIndex]
@@ -1997,16 +2108,8 @@ class PhraseMaker {
                 this._createMatrixGraphicsPieSubmenu(blockIndex, condition, newBlock);
             } else {
                 // Just updating a block arg value
-                argBlock = this.activity.blocks.blockList[thisBlock].connections[1];
-                this.activity.blocks.blockList[argBlock].text.text = this.blockValue;
-                this.activity.blocks.blockList[argBlock].value = parseInt(this.blockValue, 10);
-
-                z = this.activity.blocks.blockList[argBlock].container.children.length - 1;
-                this.activity.blocks.blockList[argBlock].container.setChildIndex(
-                    this.activity.blocks.blockList[argBlock].text,
-                    z
-                );
-                this.activity.blocks.blockList[argBlock].updateCache();
+                const currentBlock = this.activity.blocks.blockList[thisBlock];
+                this._updateBlockArgValue(currentBlock, 1, this.blockValue);
             }
 
             // Update the stored values for this node.
@@ -2020,6 +2123,8 @@ class PhraseMaker {
                 cell.textContent = "\u00A0\u00A0";
                 const img = document.createElement("img");
                 img.src = "images/synth2.svg";
+                img.title = this._(this.rowLabels[blockIndex]);
+                img.alt = this._(this.rowLabels[blockIndex]);
                 img.setAttribute("height", iconSize);
                 img.setAttribute("width", iconSize);
                 img.setAttribute("vertical-align", "middle");
@@ -2029,6 +2134,8 @@ class PhraseMaker {
                 cell.textContent = "\u00A0\u00A0";
                 const img = document.createElement("img");
                 img.src = "images/mouse.svg";
+                img.title = this._(this.rowLabels[blockIndex]);
+                img.alt = this._(this.rowLabels[blockIndex]);
                 img.setAttribute("height", iconSize);
                 img.setAttribute("width", iconSize);
                 img.setAttribute("vertical-align", "middle");
@@ -2289,7 +2396,7 @@ class PhraseMaker {
                     for (let i = 0; i < accidentals.length; i++) {
                         if (noteValue.includes(accidentals[i])) {
                             accidentalsValue = i;
-                            noteValue = noteValue.substr(0, noteValue.indexOf(accidentals[i]));
+                            noteValue = noteValue.slice(0, noteValue.indexOf(accidentals[i]));
                             break;
                         }
                     }
@@ -2587,33 +2694,40 @@ class PhraseMaker {
     }
 
     /**
-     * Removes a pitch block and updates connections, adjusting docks, and refreshing the canvas.
-     * @param {string} blockNo - The ID of the pitch block to be removed.
-     */
-    _removePitchBlock(blockNo) {
-        const c0 = this.activity.blocks.blockList[blockNo].connections[0];
-        const c1 = this._deps.last(this.activity.blocks.blockList[blockNo].connections);
-        this.activity.blocks.blockList[c0].connections[
-            this.activity.blocks.blockList[c0].connections.length - 1
-        ] = c1;
-        this.activity.blocks.blockList[c1].connections[0] = c0;
-
-        this.activity.blocks.blockList[blockNo].connections[
-            this.activity.blocks.blockList[blockNo].connections.length - 1
-        ] = null;
-        this.activity.blocks.sendStackToTrash(this.activity.blocks.blockList[blockNo]);
-        this.activity.blocks.adjustDocks(this.blockNo, true);
-        this.activity.blocks.clampBlocksToCheck.push([this.blockNo, 0]);
-        this.activity.refreshCanvas();
-    }
-
-    /**
      * Generates a data URI from the provided file content.
      * @param {string} file - The file content to be converted into a data URI.
      * @returns {string} The data URI representing the file content.
      */
     _generateDataURI(file) {
         return PhraseMakerUtils.generateDataURI(file);
+    }
+
+    /**
+     * The frequency a pitch or Hertz row plays at, in the current temperament. D♯ and E♭, the
+     * same pitch in 12 EDO, are two different ones in 19 or 31 EDO and in meantone.
+     * @param {number} i - The row index.
+     * @returns {number} The frequency in Hertz.
+     */
+    _rowFrequency(i) {
+        if (PhraseMakerUtils.MATRIXSYNTHS.includes(this.rowLabels[i])) {
+            return Number(this.rowArgs[i]);
+        }
+
+        const synth = this.activity.logo.synth;
+        const keySignature = this.activity.turtles.ithTurtle(0).singer.keySignature;
+        if (!this._deps.isCustomTemperament(synth.inTemperament)) {
+            return this._deps.noteToFrequency(
+                this._noteStored[i],
+                keySignature,
+                synth.inTemperament
+            );
+        }
+
+        const hertz = synth.getCustomFrequency(this._noteStored[i], synth.inTemperament);
+        // A name the custom temperament doesn't have is placed where 12 EDO puts it.
+        return Number.isFinite(hertz)
+            ? hertz
+            : this._deps.noteToFrequency(this._noteStored[i], keySignature);
     }
 
     /**
@@ -2662,10 +2776,7 @@ class PhraseMaker {
             }
 
             // We want to sort based on frequency, so we convert all notes to frequency.
-            const frequencyKey = this._deps.noteToFrequency(
-                this.rowLabels[i] + this.rowArgs[i],
-                this.activity.turtles.ithTurtle(0).singer.keySignature
-            );
+            const frequencyKey = this._rowFrequency(i);
             if (!uniqueFrequencies.has(frequencyKey)) {
                 sortableList.push([
                     frequencyKey,
@@ -2727,7 +2838,7 @@ class PhraseMaker {
                     this._noteStored[i]
                 ]);
             } else if (PhraseMakerUtils.MATRIXGRAPHICS2.includes(this.rowLabels[i])) {
-                gi = PhraseMakerUtils.MATRIXGRAPHICS.indexOf(this.rowLabels[i]) + 200;
+                gi = PhraseMakerUtils.MATRIXGRAPHICS2.indexOf(this.rowLabels[i]) + 200;
                 sortableList.push([
                     -gi,
                     this.rowLabels[i],
@@ -2755,12 +2866,10 @@ class PhraseMaker {
             this._rowMapper.push(sortedList[i][3]);
         }
         const newColumnBlockMap = [];
-        const oldColumnBlockMap = this.columnBlocksMap;
         for (let i = 0; i < this._rowMapper.length; i++) {
             newColumnBlockMap.push(this.columnBlocksMap[this._rowMapper[i]]);
         }
         this.columnBlocksMap = newColumnBlockMap;
-        let lastObj = 0;
         let obj;
         for (let i = 0; i < sortedList.length; i++) {
             obj = sortedList[i];
@@ -2770,35 +2879,13 @@ class PhraseMaker {
 
             if (i === 0) {
                 this._sortedRowMap.push(0);
-            } else if (i > 0 && obj[1] !== "hertz" && obj[1] === this._deps.last(this.rowLabels)) {
-                console.debug("skipping " + obj[1] + " " + this._deps.last(this.rowLabels));
-                this._sortedRowMap.push(this._deps.last(this._sortedRowMap));
-                if (oldColumnBlockMap[sortedList[lastObj][3]] !== undefined) {
-                    setTimeout(
-                        this._removePitchBlock(oldColumnBlockMap[sortedList[lastObj][3]][0]),
-                        500
-                    );
-                    this.columnBlocksMap = this.columnBlocksMap.filter(ele => {
-                        return ele[0] !== oldColumnBlockMap[sortedList[lastObj][3]][0];
-                    });
-                    lastObj = i;
-                }
-                // skip duplicates
-                for (let j = this._rowMap[i]; j < this._rowMap.length; j++) {
-                    this._rowOffset[j] -= 1;
-                }
-
-                this._rowMap[i] = this._rowMap[i - 1];
-                continue;
             } else {
-                console.debug("pushing " + obj[1] + " " + this._deps.last(this.rowLabels));
                 this._sortedRowMap.push(this._deps.last(this._sortedRowMap) + 1);
-                lastObj = i;
                 this.stylePhraseMaker();
             }
 
             this.rowLabels.push(obj[1]);
-            this.rowArgs.push(Number(obj[2]));
+            this.rowArgs.push(Array.isArray(obj[2]) ? obj[2] : Number(obj[2]));
         }
 
         this._matrixHasTuplets = false; // Force regeneration of tuplet rows.
@@ -2839,18 +2926,22 @@ class PhraseMaker {
      */
     _export() {
         const exportWindow = window.open("");
-        const exportDocument = exportWindow.document;
-        if (exportDocument === undefined) {
-            console.debug("Could not create export window");
+        if (!exportWindow) {
+            this.activity.errorMsg(
+                this._(
+                    "Could not open export window. This is often caused by a browser pop-up blocker — check your settings and try again."
+                )
+            );
             return;
         }
+        const exportDocument = exportWindow.document;
 
         const title = exportDocument.createElement("title");
-        title.textContent = "Music Matrix";
+        title.textContent = this._("Music Matrix");
         exportDocument.head.appendChild(title);
 
         const w = exportDocument.createElement("H3");
-        w.textContent = "Music Matrix";
+        w.textContent = this._("Music Matrix");
 
         exportDocument.body.appendChild(w);
 
@@ -3020,7 +3111,7 @@ class PhraseMaker {
         downloadLink.style.cssText =
             "background: #C374E9; border-radius: 5%; padding: 0.3em; text-decoration: none; margin: 0.5em; color: white;";
         downloadLink.setAttribute("download", "");
-        downloadLink.textContent = "Download Matrix";
+        downloadLink.textContent = this._("Download Matrix");
         exportDocument.body.appendChild(downloadLink);
         exportDocument.getElementById("downloadb1").download = "MusicMatrix";
         exportDocument.getElementById("downloadb1").href = this._generateDataURI(uriData);
@@ -3041,7 +3132,7 @@ class PhraseMaker {
             newNote = this._deps.SOLFEGECONVERSIONTABLE[note[0]];
         } else {
             octave = note[2];
-            newNote = this._deps.SOLFEGECONVERSIONTABLE[note.substr(0, 2)];
+            newNote = this._deps.SOLFEGECONVERSIONTABLE[note.slice(0, 2)];
         }
         this.rowLabels[index] = newNote;
         this.rowArgs[index] = octave;
@@ -3205,7 +3296,10 @@ class PhraseMaker {
             // Add the notes to the matrix a la addNote.
             for (let j = 0; j < this.rowLabels.length; j++) {
                 // Depending on the row, we choose a different background color.
-                if (PhraseMakerUtils.MATRIXGRAPHICS.indexOf(this.rowLabels[j]) !== -1) {
+                if (
+                    PhraseMakerUtils.MATRIXGRAPHICS.includes(this.rowLabels[j]) ||
+                    PhraseMakerUtils.MATRIXGRAPHICS2.includes(this.rowLabels[j])
+                ) {
                     cellColor = this.platformColor.graphicsBackground;
                 } else {
                     drumName = this._deps.getDrumName(this.rowLabels[j]);
@@ -3342,8 +3436,8 @@ class PhraseMaker {
             for (let i = 0; i < rowCount; i++) {
                 // Depending on the row, we choose a different background color.
                 if (
-                    PhraseMakerUtils.MATRIXGRAPHICS.indexOf(this.rowLabels[i]) !== -1 ||
-                    PhraseMakerUtils.MATRIXGRAPHICS2.indexOf(this.rowLabels[i]) !== -1
+                    PhraseMakerUtils.MATRIXGRAPHICS.includes(this.rowLabels[i]) ||
+                    PhraseMakerUtils.MATRIXGRAPHICS2.includes(this.rowLabels[i])
                 ) {
                     cellColor = this.platformColor.graphicsBackground;
                 } else {
@@ -3812,14 +3906,16 @@ class PhraseMaker {
      * @private
      */
     async _tieNotes(mouseDownCell, mouseUpCell) {
-        let downCellId = null;
-        let upCellId = null;
-        if (mouseDownCell.id < mouseUpCell.id) {
-            downCellId = mouseDownCell.id;
-            upCellId = mouseUpCell.id;
-        } else {
-            downCellId = mouseUpCell.id;
-            upCellId = mouseDownCell.id;
+        const parsedDownId = parseInt(mouseDownCell?.id, 10);
+        const parsedUpId = parseInt(mouseUpCell?.id, 10);
+        if (Number.isNaN(parsedDownId) || Number.isNaN(parsedUpId)) {
+            return;
+        }
+        const downCellId = Math.min(parsedDownId, parsedUpId);
+        const upCellId = Math.max(parsedDownId, parsedUpId);
+        const rhythms = this.activity?.logo?.tupletRhythms;
+        if (!Array.isArray(rhythms) || downCellId < 0 || upCellId >= rhythms.length) {
+            return;
         }
 
         this._blockMapHelper = [];
@@ -3828,30 +3924,24 @@ class PhraseMaker {
             this._blockMapHelper.push([this._colBlocks[i], [i]]);
         }
         let j = i;
-        for (let i = downCellId; i <= upCellId; i++) {
-            this._blockMapHelper.push([this._colBlocks[i], [j]]);
+        for (let k = downCellId; k <= upCellId; k++) {
+            this._blockMapHelper.push([this._colBlocks[k], [j]]);
         }
         j++;
-        for (let i = parseInt(upCellId, 10) + 1; i < this.activity.logo.tupletRhythms.length; i++) {
-            this._blockMapHelper.push([this._colBlocks[i], [j]]);
+        for (let k = upCellId + 1; k < rhythms.length; k++) {
+            this._blockMapHelper.push([this._colBlocks[k], [j]]);
             j++;
         }
 
         let newNote = 0;
-        for (let i = downCellId; i <= upCellId; i++) {
-            newNote = newNote + 1 / parseFloat(this.activity.logo.tupletRhythms[i][2]);
+        for (let k = downCellId; k <= upCellId; k++) {
+            newNote = newNote + 1 / parseFloat(rhythms[k][2]);
         }
 
-        this.activity.logo.tupletRhythms = this.activity.logo.tupletRhythms
+        this.activity.logo.tupletRhythms = rhythms
             .slice(0, downCellId)
-            .concat([
-                [
-                    this.activity.logo.tupletRhythms[downCellId][0],
-                    this.activity.logo.tupletRhythms[downCellId][1],
-                    1 / newNote
-                ]
-            ])
-            .concat(this.activity.logo.tupletRhythms.slice(parseInt(upCellId, 10) + 1));
+            .concat([[rhythms[downCellId][0], rhythms[downCellId][1], 1 / newNote]])
+            .concat(rhythms.slice(upCellId + 1));
 
         await this._readjustNotesBlocks();
         this._syncMarkedBlocks();
@@ -3889,12 +3979,23 @@ class PhraseMaker {
         noteToDivide = parseInt(noteToDivide, 10);
         oldTupletValue = parseInt(oldTupletValue, 10);
         newTupletValue = parseInt(newTupletValue, 10);
+        if (
+            !this.activity ||
+            !this.activity.logo ||
+            !Array.isArray(this.activity.logo.tupletRhythms) ||
+            isNaN(noteToDivide) ||
+            noteToDivide < 0 ||
+            noteToDivide >= this.activity.logo.tupletRhythms.length ||
+            !this.activity.logo.tupletRhythms[noteToDivide]
+        ) {
+            return;
+        }
         this._blockMapHelper = [];
 
         let k = 0;
         let l;
         if (oldTupletValue < newTupletValue) {
-            for (let i = 0; i <= this.activity.logo.tupletRhythms.length; i++) {
+            for (let i = 0; i < this.activity.logo.tupletRhythms.length; i++) {
                 if (i === noteToDivide) {
                     break;
                 }
@@ -3930,7 +4031,7 @@ class PhraseMaker {
             }
         } else {
             k = 0;
-            for (let i = 0; i <= this.activity.logo.tupletRhythms.length; i++) {
+            for (let i = 0; i < this.activity.logo.tupletRhythms.length; i++) {
                 if (i === noteToDivide) {
                     break;
                 }
@@ -4266,18 +4367,19 @@ class PhraseMaker {
             }
 
             const __mouseDownHandler = event => {
-                this._mouseDownCell = event.target;
+                this._mouseDownCell = event.currentTarget || event.target;
             };
 
             const __mouseUpHandler = event => {
-                this._mouseUpCell = event.target;
+                const targetCell = event.currentTarget || event.target;
+                this._mouseUpCell = targetCell;
                 if (this._mouseDownCell && this._mouseDownCell !== this._mouseUpCell) {
                     this._tieNotes(this._mouseDownCell, this._mouseUpCell);
                 } else if (this._mouseDownCell) {
-                    const nodes = Array.prototype.slice.call(event.target.parentElement.children);
+                    const nodes = Array.prototype.slice.call(targetCell.parentElement.children);
                     this._createpiesubmenu(
-                        nodes.indexOf(event.target),
-                        event.target.getAttribute("alt"),
+                        nodes.indexOf(targetCell),
+                        targetCell.getAttribute("alt"),
                         "rhythmnote"
                     );
                 }
@@ -4580,8 +4682,8 @@ class PhraseMaker {
             graphicsBlock = false;
             graphicNote = note.split(": ");
             if (
-                PhraseMakerUtils.MATRIXGRAPHICS.indexOf(graphicNote[0]) !== -1 &&
-                PhraseMakerUtils.MATRIXGRAPHICS2.indexOf(graphicNote[0]) !== -1
+                PhraseMakerUtils.MATRIXGRAPHICS.includes(graphicNote[0]) ||
+                PhraseMakerUtils.MATRIXGRAPHICS2.includes(graphicNote[0])
             ) {
                 graphicsBlock = true;
             }
@@ -4628,8 +4730,6 @@ class PhraseMaker {
                             null
                         );
                     }
-                } else {
-                    console.debug("Cannot parse note object: " + obj);
                 }
             }
         } else if (PhraseMakerUtils.MATRIXSYNTHS.includes(obj[0])) {
@@ -4977,14 +5077,17 @@ class PhraseMaker {
                                     0,
                                     [previousBlock, thisBlock + 1, thisBlock + 2, lastConnection]
                                 ]);
+                                // A double sharp or flat (31 EDO) keeps its second
+                                // sign, and the octave follows however many signs.
                                 newStack.push([
                                     thisBlock + 1,
                                     [
                                         "solfege",
                                         {
-                                            value: this._deps.SOLFEGECONVERSIONTABLE[
-                                                note[0][j][0] + "♯"
-                                            ]
+                                            value:
+                                                this._deps.SOLFEGECONVERSIONTABLE[
+                                                    note[0][j][0] + "♯"
+                                                ] + parseNoteString(note[0][j])[0].slice(2)
                                         }
                                     ],
                                     0,
@@ -4993,7 +5096,7 @@ class PhraseMaker {
                                 ]);
                                 newStack.push([
                                     thisBlock + 2,
-                                    ["number", { value: note[0][j][2] }],
+                                    ["number", { value: parseNoteString(note[0][j])[1] }],
                                     0,
                                     0,
                                     [thisBlock]
@@ -5043,14 +5146,17 @@ class PhraseMaker {
                                     0,
                                     [previousBlock, thisBlock + 1, thisBlock + 2, lastConnection]
                                 ]);
+                                // A double sharp or flat (31 EDO) keeps its second
+                                // sign, and the octave follows however many signs.
                                 newStack.push([
                                     thisBlock + 1,
                                     [
                                         "solfege",
                                         {
-                                            value: this._deps.SOLFEGECONVERSIONTABLE[
-                                                note[0][j][0] + "♭"
-                                            ]
+                                            value:
+                                                this._deps.SOLFEGECONVERSIONTABLE[
+                                                    note[0][j][0] + "♭"
+                                                ] + parseNoteString(note[0][j])[0].slice(2)
                                         }
                                     ],
                                     0,
@@ -5059,7 +5165,7 @@ class PhraseMaker {
                                 ]);
                                 newStack.push([
                                     thisBlock + 2,
-                                    ["number", { value: note[0][j][2] }],
+                                    ["number", { value: parseNoteString(note[0][j])[1] }],
                                     0,
                                     0,
                                     [thisBlock]

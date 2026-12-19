@@ -79,10 +79,39 @@ describe("Notation Class", () => {
             expect(notation.notationDrumStaging).toEqual(drumStaging);
         });
 
-        it("should correctly set and get notationMarkup", () => {
-            const markup = { turtle1: ["markup1", "markup2"] };
-            notation.notationMarkup = markup;
-            expect(notation.notationMarkup).toEqual(markup);
+        it("should queue markup for the next note using notationMarkup", () => {
+            const turtle = "turtle1";
+            notation.notationMarkup(turtle, 440.25);
+            notation.notationMarkup(turtle, "adagio");
+            expect(notation._markup[turtle]).toEqual([440.25, "adagio"]);
+            // Nothing is staged until the next note arrives.
+            expect(notation._notationStaging[turtle]).toEqual([]);
+        });
+
+        it("should initialize the markup queue for an unseen turtle", () => {
+            notation.notationMarkup("turtle2", 220.5);
+            expect(notation._markup["turtle2"]).toEqual([220.5]);
+        });
+
+        it("should attach queued markup after the note staged by doUpdateNotation", () => {
+            const turtle = "turtle1";
+            notation.notationMarkup(turtle, 440.25);
+            notation.doUpdateNotation(["A4"], 4, turtle, false, "");
+            const staging = notation._notationStaging[turtle];
+            expect(Array.isArray(staging[0])).toBe(true);
+            expect(staging[0][0]).toEqual(["A4"]);
+            expect(staging.slice(1)).toEqual(["markup", 440.25]);
+            expect(notation._markup[turtle]).toEqual([]);
+        });
+
+        it("should drop queued markup when a new run starts its staging", () => {
+            const turtle = "turtle1";
+            // The last run was stopped before the note of this text was staged.
+            notation.notationMarkup(turtle, "left over");
+            notation.notationStaging = { [turtle]: [] };
+            notation.doUpdateNotation(["A4"], 4, turtle, false, "");
+            expect(notation.notationStaging[turtle]).toHaveLength(1);
+            expect(notation.notationStaging[turtle][0][0]).toEqual(["A4"]);
         });
 
         it("should correctly return pickupPOW2 and pickupPoint", () => {
@@ -92,6 +121,21 @@ describe("Notation Class", () => {
     });
 
     describe("Notation Utility Methods", () => {
+        it("stages staccato on the last part of a note written as several", () => {
+            const turtle = "turtle1";
+            notation.activity.turtles.ithTurtle().singer.staccato = [1 / 32];
+
+            notation.doUpdateNotation(["A4"], 2, turtle, -1, "", true);
+            notation.doUpdateNotation(["A4"], 8, turtle, -1, "");
+            notation.doUpdateNotation(["B4"], 4, turtle, -1, "");
+
+            expect(notation._notationStaging[turtle].map(entry => entry[6])).toEqual([
+                false,
+                true,
+                true
+            ]);
+        });
+
         it("should update notation correctly with doUpdateNotation", () => {
             const note = "C4";
             const duration = 4;
@@ -111,20 +155,58 @@ describe("Notation Class", () => {
             const insideChord = false;
             const drum = ["kick"];
             notation.doUpdateNotation(note, duration, turtle, insideChord, drum);
+            expect(notation._notationStaging[turtle][0][7]).toEqual(["kick"]);
             expect(notation._notationDrumStaging[turtle]).toContainEqual(
                 expect.arrayContaining([["drums"], expect.any(Number), expect.any(Number)])
             );
         });
 
-        it("should update notation with noise correctly", () => {
-            const note = "C4";
-            const duration = 4;
-            const turtle = "turtle1";
-            const insideChord = false;
-            const drum = ["noise1"];
-            notation.doUpdateNotation(note, duration, turtle, insideChord, drum);
-            expect(notation._notationDrumStaging[turtle].length).toBe(0);
+        it("should stage every drum in a note", () => {
+            getDrumSymbol.mockReturnValueOnce("bd").mockReturnValueOnce("sn");
+            notation.doUpdateNotation(["R"], 4, "turtle1", false, ["kick drum", "snare drum"]);
+            expect(notation._notationStaging.turtle1[0][7]).toEqual(["kick drum", "snare drum"]);
+            expect(notation._notationDrumStaging.turtle1[0][0]).toEqual(["bd", "sn"]);
         });
+
+        it("should write drums that share a symbol once on the drum line", () => {
+            getDrumSymbol.mockReturnValueOnce("bd").mockReturnValueOnce("bd");
+            notation.doUpdateNotation(["R"], 4, "turtle1", false, ["kick drum", "bass drum"]);
+            expect(notation._notationDrumStaging.turtle1[0][0]).toEqual(["bd"]);
+        });
+
+        it("should write each symbol once when only some drums share one", () => {
+            getDrumSymbol
+                .mockReturnValueOnce("bd")
+                .mockReturnValueOnce("bd")
+                .mockReturnValueOnce("sn");
+            notation.doUpdateNotation(["R"], 4, "turtle1", false, [
+                "kick drum",
+                "bass drum",
+                "snare drum"
+            ]);
+            expect(notation._notationDrumStaging.turtle1[0][0]).toEqual(["bd", "sn"]);
+        });
+
+        it("should keep the drum when a note also holds noise", () => {
+            notation.doUpdateNotation(["R"], 4, "turtle1", false, ["noise1", "snare drum"]);
+            expect(notation._notationStaging.turtle1[0][7]).toEqual(["snare drum"]);
+        });
+
+        it.each(["noise1", "noise2", "noise3"])(
+            "should stage a rest on the drum line when note uses %s",
+            noiseName => {
+                const note = "C4";
+                const duration = 4;
+                const turtle = "turtle1";
+                const insideChord = false;
+                const drum = [noiseName];
+                notation.doUpdateNotation(note, duration, turtle, insideChord, drum);
+                const lastStaged = notation._notationStaging[turtle].slice(-1)[0];
+                const lastDrumStaged = notation._notationDrumStaging[turtle].slice(-1)[0];
+                expect(lastStaged[7]).toBeNull();
+                expect(lastDrumStaged[0]).toEqual(["R"]);
+            }
+        );
 
         it("should handle object notes with markup", () => {
             const note = { 0: "C4", 1: "D4" };
@@ -187,12 +269,38 @@ describe("Notation Class", () => {
             expect(notation._notationStaging[turtle]).toContain("voice four");
 
             notation._notationStaging[turtle] = [];
-            notation.notationVoices(turtle, 5);
+            notation.notationVoices(turtle, 0);
             expect(notation._notationStaging[turtle]).toContain("one voice");
+        });
 
-            notation._notationStaging[turtle] = [];
-            notation.notationVoices(turtle, 6);
-            expect(notation._notationStaging[turtle]).toContain("one voice");
+        it("should add the voices to the drum staging too", () => {
+            const turtle = "turtle1";
+            for (const arg of [1, 2, 3, 4, 0]) {
+                notation.notationVoices(turtle, arg);
+            }
+
+            const markers = ["voice one", "voice two", "voice three", "voice four", "one voice"];
+            expect(notation._notationStaging[turtle]).toEqual(markers);
+            expect(notation._notationDrumStaging[turtle]).toEqual(markers);
+        });
+
+        it("should end the voices once when notes are nested more than four deep", () => {
+            const turtle = "turtle1";
+            for (const depth of [6, 5, 4, 3, 2, 1, 0]) {
+                notation.notationVoices(turtle, depth);
+            }
+
+            const markers = [
+                "voice four",
+                "voice four",
+                "voice four",
+                "voice three",
+                "voice two",
+                "voice one",
+                "one voice"
+            ];
+            expect(notation._notationStaging[turtle]).toEqual(markers);
+            expect(notation._notationDrumStaging[turtle]).toEqual(markers);
         });
 
         it("should set key using notationKey", () => {
@@ -209,6 +317,17 @@ describe("Notation Class", () => {
             const value = 4;
             notation.notationMeter(turtle, count, value);
             expect(notation._notationStaging[turtle]).toEqual(["meter", count, value]);
+        });
+
+        it("should move the meter before a staged pickup", () => {
+            const turtle = "turtle1";
+            // convertFactor is mocked to return 4, so this stages "pickup", 4.
+            notation.notationPickup(turtle, 0.25);
+            expect(notation._notationStaging[turtle]).toEqual(["pickup", 4]);
+            notation.notationMeter(turtle, 3, 4);
+            // Lilypond prefers meter to be before partials.
+            expect(notation._notationStaging[turtle]).toEqual(["meter", 3, 4, "pickup", 4]);
+            expect(notation._pickupPoint[turtle]).toBeNull();
         });
 
         it("should handle notationSwing", () => {
@@ -237,9 +356,13 @@ describe("Notation Class", () => {
         it("should add harmonics notation", () => {
             const turtle = "turtle1";
             notation.__notationHarmonic(turtle);
-            // In the source code, this pushes to this._notationStaging (without the turtle index)
-            // So let's test just the side effect
             expect(notation._pickupPoint[turtle]).toBeNull();
+            expect(notation._notationStaging[turtle]).toContain("harmonic");
+
+            const turtle2 = "turtle2";
+            notation.__notationHarmonic(turtle2);
+            expect(notation._pickupPoint[turtle2]).toBeNull();
+            expect(notation._notationStaging[turtle2]).toContain("harmonic");
         });
 
         it("should begin harmonics", () => {
@@ -310,10 +433,30 @@ describe("Notation Class", () => {
             expect(notation._notationStaging[turtle]).toEqual(["end slur"]);
         });
 
+        it("should begin a repeat on both the note and drum staging", () => {
+            const turtle = "turtle1";
+            notation.notationBeginRepeat(turtle);
+            expect(notation._notationStaging[turtle]).toEqual(["begin repeat"]);
+            expect(notation._notationDrumStaging[turtle]).toEqual(["begin repeat"]);
+        });
+
         it("should insert tie", () => {
             const turtle = "turtle1";
             notation.notationInsertTie(turtle);
             expect(notation._notationStaging[turtle]).toEqual(["tie"]);
+        });
+
+        it.each([
+            ["ties a drum", ["snare drum"], true],
+            ["doesn't tie the rest of a note without a drum", [], false],
+            ["doesn't tie the rest of a noise", ["noise1"], false]
+        ])("%s on the drum staff", (_name, drum, isTied) => {
+            const turtle = "turtle1";
+            notation.doUpdateNotation(["C4"], 2, turtle, false, drum);
+            notation.notationInsertDrumTie(turtle);
+            notation.doUpdateNotation(["C4"], 8, turtle, false, drum, true);
+            expect(notation._notationDrumStaging[turtle].indexOf("tie")).toBe(isTied ? 1 : -1);
+            expect(notation._notationDrumStaging[turtle]).toHaveLength(isTied ? 3 : 2);
         });
 
         it("should remove tie", () => {
@@ -324,20 +467,6 @@ describe("Notation Class", () => {
             notation.notationRemoveTie(turtle);
             expect(notation._notationStaging[turtle].length).toBe(initialLength - 1);
             expect(notation._pickupPoint[turtle]).toBeNull();
-        });
-    });
-
-    describe("Static Methods", () => {
-        it("should handle notation markup via static method", () => {
-            // Mock the static property that the method uses
-            const originalMarkup = Notation._markup;
-            Notation._markup = { turtle1: [] };
-
-            Notation.notationMarkup("turtle1", "staccato");
-            expect(Notation._markup["turtle1"]).toContain("staccato");
-
-            // Restore the original
-            Notation._markup = originalMarkup;
         });
     });
 

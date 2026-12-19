@@ -140,6 +140,8 @@ const createMockActivity = () => {
                             chorusRate: [],
                             delayTime: [],
                             chorusDepth: [],
+                            vibratoIntensity: [],
+                            vibratoRate: [],
                             instrumentNames: [],
                             voices: []
                         }
@@ -172,6 +174,8 @@ const createMockLogo = (opts = {}) => {
             phaserParams: [],
             chorusEffect: [],
             chorusParams: [],
+            vibratoEffect: [],
+            vibratoParams: [],
             instrumentName: "testInstrument",
             synthVals: undefined
         },
@@ -372,7 +376,7 @@ describe("setupToneBlocks", () => {
             expect(logo.timbre.distortionParams).toContain(0.5 * 100);
             expect(
                 global.instrumentsEffects[turtle][logo.timbre.instrumentName].distortionAmount
-            ).toEqual(40);
+            ).toEqual(0.5);
             expect(ret).toEqual([1, 1]);
         });
     });
@@ -399,7 +403,23 @@ describe("setupToneBlocks", () => {
             ).toEqual(10);
             expect(
                 global.instrumentsEffects[turtle][logo.timbre.instrumentName].tremoloDepth
-            ).toEqual(50);
+            ).toEqual(0.7);
+            expect(ret).toEqual([99, 1]);
+        });
+
+        it("should not update timbre tremolo state when effect is rejected", () => {
+            const tremolo = getBlock("tremolo");
+            const turtle = 0;
+            logo.inTimbre = true;
+            Singer.ToneActions.doTremolo.mockImplementationOnce(() => {
+                logo.stopTurtle = true;
+            });
+            const ret = tremolo.flow([0, 50, 99], logo, turtle, "tremoloBlk");
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].tremoloActive
+            ).toBeUndefined();
+            expect(logo.timbre.tremoloEffect).toEqual([]);
+            expect(logo.timbre.tremoloParams).toEqual([]);
             expect(ret).toEqual([99, 1]);
         });
     });
@@ -431,6 +451,22 @@ describe("setupToneBlocks", () => {
             expect(logo.timbre.phaserParams).toContain(392);
             expect(ret).toEqual([88, 1]);
         });
+
+        it("should not update timbre phaser state when effect is rejected", () => {
+            const phaser = getBlock("phaser");
+            const turtle = 0;
+            logo.inTimbre = true;
+            Singer.ToneActions.doPhaser.mockImplementationOnce(() => {
+                logo.stopTurtle = true;
+            });
+            const ret = phaser.flow([0, 3, 392, 88], logo, turtle, "phaserBlk");
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].phaserActive
+            ).toBeUndefined();
+            expect(logo.timbre.phaserEffect).toEqual([]);
+            expect(logo.timbre.phaserParams).toEqual([]);
+            expect(ret).toEqual([88, 1]);
+        });
     });
 
     describe("ChorusBlock", () => {
@@ -458,6 +494,25 @@ describe("setupToneBlocks", () => {
             expect(logo.timbre.chorusParams).toContain(1.5);
             expect(logo.timbre.chorusParams).toContain(3.5);
             expect(logo.timbre.chorusParams).toContain(0.7 * 100);
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].chorusDepth
+            ).toEqual(0.7);
+            expect(ret).toEqual([77, 1]);
+        });
+
+        it("should not update timbre chorus state when effect is rejected", () => {
+            const chorus = getBlock("chorus");
+            const turtle = 0;
+            logo.inTimbre = true;
+            Singer.ToneActions.doChorus.mockImplementationOnce(() => {
+                logo.stopTurtle = true;
+            });
+            const ret = chorus.flow([0, 3.5, 70, 77], logo, turtle, "chorusBlk");
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].chorusActive
+            ).toBeUndefined();
+            expect(logo.timbre.chorusEffect).toEqual([]);
+            expect(logo.timbre.chorusParams).toEqual([]);
             expect(ret).toEqual([77, 1]);
         });
     });
@@ -468,6 +523,36 @@ describe("setupToneBlocks", () => {
             const args = [5, 1 / 16, 33];
             const ret = vibrato.flow(args, logo, 0, "vibratoBlk");
             expect(Singer.ToneActions.doVibrato).toHaveBeenCalledWith(5, 1 / 16, 0, "vibratoBlk");
+            expect(ret).toEqual([33, 1]);
+        });
+
+        it("should call doVibrato and update vibrato effect if in timbre", () => {
+            const vibrato = getBlock("vibrato");
+            const args = [5, 1 / 16, 33];
+            const turtle = 0;
+            const tur = activity.turtles.ithTurtle(turtle);
+            tur.singer.vibratoIntensity = [0.05];
+            tur.singer.vibratoRate = [16];
+            logo.inTimbre = true;
+            const ret = vibrato.flow(args, logo, turtle, "vibratoBlk");
+            expect(Singer.ToneActions.doVibrato).toHaveBeenCalledWith(
+                5,
+                1 / 16,
+                turtle,
+                "vibratoBlk"
+            );
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].vibratoActive
+            ).toBe(true);
+            expect(logo.timbre.vibratoEffect).toContain("vibratoBlk");
+            expect(logo.timbre.vibratoParams).toContain(0.05 * 100);
+            expect(logo.timbre.vibratoParams).toContain(16);
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].vibratoIntensity
+            ).toEqual(0.05);
+            expect(
+                global.instrumentsEffects[turtle][logo.timbre.instrumentName].vibratoRate
+            ).toEqual(16);
             expect(ret).toEqual([33, 1]);
         });
     });
@@ -510,6 +595,19 @@ describe("setupToneBlocks", () => {
             logo.inStatusMatrix = true;
             synthName.arg(logo, 0, "synthNameBlk");
             expect(logo.statusFields).toContainEqual(["synthNameBlk", "synthname"]);
+        });
+        it("should handle detached synthname block in status matrix without throwing", () => {
+            activity.blocks.blockList["synthNameBlkDetached"] = { connections: [null] };
+            const synthName = getBlock("synthname");
+            logo.inStatusMatrix = true;
+            const turtle = 0;
+            const tur = activity.turtles.ithTurtle(turtle);
+            tur.singer.instrumentNames = ["first", "second"];
+            let retVal;
+            expect(() => {
+                retVal = synthName.arg(logo, turtle, "synthNameBlkDetached");
+            }).not.toThrow();
+            expect(retVal).toEqual("second");
         });
         it("should return last instrument name otherwise", () => {
             const synthName = getBlock("synthname");
@@ -640,6 +738,20 @@ describe("setupToneBlocks", () => {
             logo.inStatusMatrix = true;
             customSample.arg(logo, 0, "csBlk3");
             expect(logo.statusFields).toContainEqual(["csBlk3", "customsample"]);
+            logo.inStatusMatrix = false;
+        });
+        it("should handle detached customsample block in status matrix without throwing", () => {
+            const customSample = getBlock("customsample");
+            activity.blocks.blockList.csBlkDetached = {
+                connections: [null, null, null, null],
+                value: ["name", "data", "do", 4]
+            };
+            logo.inStatusMatrix = true;
+            let ret;
+            expect(() => {
+                ret = customSample.arg(logo, 0, "csBlkDetached");
+            }).not.toThrow();
+            expect(ret).toEqual(["name", "data", "do", 4]);
             logo.inStatusMatrix = false;
         });
     });

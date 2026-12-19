@@ -12,12 +12,22 @@
 /*
    global
 
-   LeftBlock, FlowBlock, NOINPUTERRORMSG, getTargetTurtle, Turtle, isSafeUrl
+   LeftBlock, FlowBlock, NOINPUTERRORMSG, getTargetTurtle, Turtle, isSafeUrl, isUnsafeObjectKey,
+   i18next
  */
 
 /* exported setupProgramBlocks */
 
 function setupProgramBlocks(activity) {
+    /**
+     * Determines whether a dictionary key is a built-in turtle status property, in any language.
+     *
+     * @param {string} key - The dictionary key to check.
+     * @returns {boolean} True if the key represents a turtle status property, false otherwise.
+     */
+    function isTurtleStatusKey(key) {
+        return Turtle.DictActions.IsTurtleKey(key);
+    }
     /**
      * Represents a block that loads the heap from a web page in the logo programming language.
      * @extends {FlowBlock}
@@ -78,8 +88,15 @@ function setupProgramBlocks(activity) {
             }
 
             const url = args[1];
-            const name = args[0];
-            const oldHeap = name in logo.turtleHeaps ? logo.turtleHeaps[name] : [];
+            const name = String(args[0]);
+            if (isUnsafeObjectKey(name)) {
+                activity.errorMsg(_("The heap name is reserved."), blk);
+                return;
+            }
+
+            const oldHeap = Object.prototype.hasOwnProperty.call(logo.turtleHeaps, name)
+                ? logo.turtleHeaps[name]
+                : [];
 
             // Use async fetch to avoid blocking the UI
             if (!isSafeUrl(url)) {
@@ -90,25 +107,22 @@ function setupProgramBlocks(activity) {
             fetch(url)
                 .then(response => {
                     if (!response.ok) {
-                        console.debug("fetched the wrong page or network error...");
                         activity.errorMsg(_("404: Page not found"), blk);
                         throw new Error("Network response was not ok");
                     }
                     return response.text();
                 })
                 .then(responseText => {
-                    console.debug(responseText);
                     try {
                         const data = JSON.parse(responseText);
                         logo.turtleHeaps[name] = data;
                     } catch (e) {
-                        console.debug(e);
                         activity.errorMsg(`${_("Error parsing JSON data:")} ${e}`, blk);
                         logo.turtleHeaps[name] = oldHeap;
                     }
                 })
                 .catch(error => {
-                    console.debug("Fetch error:", error);
+                    console.error("Fetch error:", error);
                     logo.turtleHeaps[name] = oldHeap;
                 });
         }
@@ -172,10 +186,14 @@ function setupProgramBlocks(activity) {
                 return;
             }
 
-            const name = args[0];
+            const name = String(args[0]);
             const url = args[1];
+            if (isUnsafeObjectKey(name)) {
+                activity.errorMsg(_("The heap name is reserved."), blk);
+                return;
+            }
 
-            if (name in logo.turtleHeaps) {
+            if (Object.prototype.hasOwnProperty.call(logo.turtleHeaps, name)) {
                 const data = JSON.stringify(logo.turtleHeaps[name]);
                 if (!isSafeUrl(url)) {
                     activity.errorMsg(_("Invalid URL"), blk);
@@ -420,6 +438,10 @@ function setupProgramBlocks(activity) {
             }
 
             const a = args[0];
+            if (isUnsafeObjectKey(a)) {
+                activity.errorMsg(_("The dictionary name is reserved."), blk);
+                return;
+            }
             // Not sure this can happen.
             if (!(turtle in logo.turtleDicts)) {
                 logo.turtleDicts[turtle] = {};
@@ -432,16 +454,33 @@ function setupProgramBlocks(activity) {
                 } else {
                     try {
                         const d = JSON.parse(activity.blocks.blockList[c].value[1]);
+                        if (typeof d !== "object" || d === null || Array.isArray(d)) {
+                            throw new Error("not an object");
+                        }
                         // Is the dictionary the same as a turtle name?
                         const target = getTargetTurtle(activity.turtles, a);
                         if (target !== null) {
                             // Copy any internal entries now.
                             const k = Object.keys(d);
                             for (let i = 0; i < k.length; i++) {
-                                Turtle.DictActions.setDictValue(target, turtle, k[i], d[k[i]]);
+                                if (isUnsafeObjectKey(k[i])) {
+                                    continue;
+                                }
+                                Turtle.DictActions.SetDictValue(target, turtle, k[i], d[k[i]]);
+                                if (!isTurtleStatusKey(k[i])) {
+                                    if (
+                                        !Object.prototype.hasOwnProperty.call(
+                                            logo.turtleDicts[turtle],
+                                            target
+                                        )
+                                    ) {
+                                        logo.turtleDicts[turtle][target] = {};
+                                    }
+                                    logo.turtleDicts[turtle][target][k[i]] = d[k[i]];
+                                }
                             }
-                        } else if (!(a in logo.turtleDicts[turtle])) {
-                            logo.turtleDicts[turtle][a] = {};
+                        } else {
+                            logo.turtleDicts[turtle][a] = d;
                         }
                     } catch (e) {
                         activity.errorMsg(
@@ -526,6 +565,10 @@ function setupProgramBlocks(activity) {
             }
 
             const a = args[0];
+            if (isUnsafeObjectKey(a)) {
+                activity.errorMsg(_("The dictionary name is reserved."), blk);
+                return;
+            }
             // Not sure this can happen.
             if (!(turtle in logo.turtleDicts)) {
                 logo.turtleDicts[turtle] = {};
@@ -535,16 +578,33 @@ function setupProgramBlocks(activity) {
             if (c !== null) {
                 try {
                     const d = JSON.parse(activity.blocks.blockList[c].value);
+                    if (typeof d !== "object" || d === null || Array.isArray(d)) {
+                        throw new Error("not an object");
+                    }
                     // Is the dictionary the same as a turtle name?
                     const target = getTargetTurtle(activity.turtles, a);
                     if (target !== null) {
                         // Copy any internal entries now.
                         const k = Object.keys(d);
                         for (let i = 0; i < k.length; i++) {
-                            Turtle.DictActions.setDictValue(target, turtle, k[i], d[k[i]]);
+                            if (isUnsafeObjectKey(k[i])) {
+                                continue;
+                            }
+                            Turtle.DictActions.SetDictValue(target, turtle, k[i], d[k[i]]);
+                            if (!isTurtleStatusKey(k[i])) {
+                                if (
+                                    !Object.prototype.hasOwnProperty.call(
+                                        logo.turtleDicts[turtle],
+                                        target
+                                    )
+                                ) {
+                                    logo.turtleDicts[turtle][target] = {};
+                                }
+                                logo.turtleDicts[turtle][target][k[i]] = d[k[i]];
+                            }
                         }
-                    } else if (!(a in logo.turtleDicts[turtle])) {
-                        logo.turtleDicts[turtle][a] = {};
+                    } else {
+                        logo.turtleDicts[turtle][a] = d;
                     }
                 } catch (e) {
                     activity.errorMsg(
@@ -704,9 +764,14 @@ function setupProgramBlocks(activity) {
             // Is the dictionary the same as a turtle name?
             const target = getTargetTurtle(activity.turtles, a);
             if (target === null) {
+                const dictData =
+                    Object.prototype.hasOwnProperty.call(logo.turtleDicts[turtle], a) &&
+                    logo.turtleDicts[turtle][a] !== undefined
+                        ? logo.turtleDicts[turtle][a]
+                        : {};
                 activity.save.download(
                     "json",
-                    "data:text/json;charset-utf-8," + JSON.stringify(logo.turtleDicts[turtle][a]),
+                    "data:text/json;charset-utf-8," + JSON.stringify(dictData),
                     args[1]
                 );
             } else {
@@ -768,15 +833,60 @@ function setupProgramBlocks(activity) {
          * @param {number} blk - The block identifier.
          */
         flow(args, logo, turtle, blk) {
-            if (args.length < 1) {
+            if (!args || args.length < 1 || args[0] === null || args[0] === undefined) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
 
+            if (!activity.blocks || !activity.blocks.palettes || !activity.blocks.palettes.dict) {
+                return;
+            }
+
+            let input;
+            try {
+                input = String(args[0]).trim();
+            } catch {
+                return;
+            }
+            if (input === "") {
+                return;
+            }
+
+            const locale =
+                typeof i18next !== "undefined" && typeof i18next.language === "string"
+                    ? i18next.language.replace(/_/g, "-")
+                    : typeof window !== "undefined" &&
+                        window.i18next &&
+                        typeof window.i18next.language === "string"
+                      ? window.i18next.language.replace(/_/g, "-")
+                      : undefined;
+            const target = input.toLowerCase();
+            const targetLocale = input.toLocaleLowerCase(locale);
+
             for (const p in activity.blocks.palettes.dict) {
-                if (_(activity.blocks.palettes.dict[p].name) === args[0].toLowerCase()) {
+                const palette = activity.blocks.palettes.dict[p];
+                if (!palette) {
+                    continue;
+                }
+                const paletteName = palette.name || p;
+                const localizedName = typeof _ === "function" ? _(paletteName) : paletteName;
+
+                const matches = value =>
+                    typeof value === "string" &&
+                    (value.toLowerCase() === target ||
+                        value.toLocaleLowerCase(locale) === targetLocale);
+
+                const matchLocalized = matches(localizedName);
+                const matchRaw = matches(paletteName);
+                const matchKey = matches(p);
+
+                if (matchLocalized || matchRaw || matchKey) {
                     activity.blocks.palettes.hide();
-                    activity.blocks.palettes.dict[p].show();
+                    if (typeof palette.show === "function") {
+                        palette.show();
+                    } else if (typeof activity.blocks.palettes.dict[p].show === "function") {
+                        activity.blocks.palettes.dict[p].show();
+                    }
                     activity.blocks.palettes.show();
                     return;
                 }
@@ -832,7 +942,12 @@ function setupProgramBlocks(activity) {
                 return;
             }
 
-            if (args[0] < 0 || args[0] > activity.blocks.blockList.length - 1) {
+            // An empty slot arrives as null, which slips past the range check.
+            if (
+                !Number.isInteger(args[0]) ||
+                args[0] < 0 ||
+                args[0] > activity.blocks.blockList.length - 1
+            ) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
@@ -909,7 +1024,11 @@ function setupProgramBlocks(activity) {
                 return;
             }
 
-            if (args[0] < 0 || args[0] > activity.blocks.blockList.length - 1) {
+            if (
+                !Number.isInteger(args[0]) ||
+                args[0] < 0 ||
+                args[0] > activity.blocks.blockList.length - 1
+            ) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
@@ -985,14 +1104,39 @@ function setupProgramBlocks(activity) {
 
             if (typeof args[0] === "string") {
                 // Look for a block with logo name
+                let staticMatch = -1;
                 for (let i = 0; i < activity.blocks.blockList.length; i++) {
-                    if (
-                        activity.blocks.blockList[i].protoblock.staticLabels.length > 0 &&
-                        activity.blocks.blockList[i].protoblock.staticLabels[0] === args[0]
-                    ) {
-                        args[0] = i;
-                        return;
+                    const candidate = activity.blocks.blockList[i];
+                    if (!candidate || candidate.trash) {
+                        continue;
                     }
+
+                    let matchesName;
+
+                    if (candidate.name === "action") {
+                        matchesName =
+                            logo.actions &&
+                            Object.prototype.hasOwnProperty.call(logo.actions, args[0]) &&
+                            candidate.connections[2] === logo.actions[args[0]];
+                    } else {
+                        matchesName =
+                            candidate.protoblock.staticLabels.length > 0 &&
+                            candidate.protoblock.staticLabels[0] === args[0];
+                    }
+
+                    if (matchesName) {
+                        if (candidate.name === "action") {
+                            args[0] = i;
+                            break;
+                        }
+                        if (staticMatch === -1) {
+                            staticMatch = i;
+                        }
+                    }
+                }
+
+                if (typeof args[0] === "string" && staticMatch !== -1) {
+                    args[0] = staticMatch;
                 }
             }
 
@@ -1000,7 +1144,11 @@ function setupProgramBlocks(activity) {
                 args[0] = -1;
             }
 
-            if (args[0] < 0 || args[0] > activity.blocks.blockList.length - 1) {
+            if (
+                !Number.isInteger(args[0]) ||
+                args[0] < 0 ||
+                args[0] > activity.blocks.blockList.length - 1
+            ) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
@@ -1008,8 +1156,6 @@ function setupProgramBlocks(activity) {
             if (activity.blocks.blockList[args[0]].name === "start") {
                 const thisTurtle = activity.blocks.blockList[args[0]].value;
                 const tur = activity.turtles.ithTurtle(thisTurtle);
-
-                console.debug("run start " + thisTurtle);
 
                 logo.initTurtle(thisTurtle);
                 tur.queue = [];
@@ -1068,25 +1214,29 @@ function setupProgramBlocks(activity) {
          */
         flow(args, logo, turtle, blk) {
             if (args.length < 3) {
-                console.debug(args.length + " < 3");
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
 
-            if (args[0] < 0 || args[0] > activity.blocks.blockList.length - 1) {
-                console.debug(args[0] + " > " + activity.blocks.blockList.length - 1);
+            if (
+                !Number.isInteger(args[0]) ||
+                args[0] < 0 ||
+                args[0] > activity.blocks.blockList.length - 1
+            ) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
 
             if (args[0] === args[2]) {
-                console.debug(args[0] + " == " + args[2]);
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
 
-            if (args[2] < 0 || args[2] > activity.blocks.blockList.length - 1) {
-                console.debug(args[2] + " > " + activity.blocks.blockList.length - 1);
+            if (
+                !Number.isInteger(args[2]) ||
+                args[2] < 0 ||
+                args[2] > activity.blocks.blockList.length - 1
+            ) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
@@ -1098,35 +1248,136 @@ function setupProgramBlocks(activity) {
                 args[1] < 1 ||
                 args[1] > activity.blocks.blockList[args[0]].connections.length - 1
             ) {
-                console.debug(args[1] + " out of bounds");
                 activity.errorMsg(NOINPUTERRORMSG, blk);
                 return;
             }
 
-            // Make sure there is not another block already connected.
-            const c = activity.blocks.blockList[args[0]].connections[args[1]];
-            if (c !== null) {
-                if (activity.blocks.blockList[c].name === "hidden") {
-                    // Dock to the hidden block.
-                    args[0] = c;
-                    args[1] = 1;
-                } else {
-                    // Or disconnect the old connection.
-                    for (let i = 0; i < activity.blocks.blockList[c].connections.length; i++) {
-                        if (activity.blocks.blockList[c].connections[i] === args[0]) {
-                            activity.blocks.blockList[c].connections[i] = null;
-                            return;
-                        }
+            const hasDescendantTarget = (rootIdx, targets) => {
+                const stack = [rootIdx];
+                const visited = new Set();
+                while (stack.length > 0) {
+                    const currentIdx = stack.pop();
+                    if (visited.has(currentIdx)) {
+                        continue;
                     }
-
-                    activity.blocks.blockList[args[0]].connections[args[1]] = null;
+                    visited.add(currentIdx);
+                    const current = activity.blocks.blockList[currentIdx];
+                    if (!current || !Array.isArray(current.connections)) {
+                        continue;
+                    }
+                    // Scan child docks only (index >= 1); index 0 is the parent back-pointer.
+                    for (let i = 1; i < current.connections.length; i++) {
+                        const childIdx = current.connections[i];
+                        if (!Number.isInteger(childIdx)) {
+                            continue;
+                        }
+                        if (targets.has(childIdx)) {
+                            return true;
+                        }
+                        stack.push(childIdx);
+                    }
                 }
+                return false;
+            };
+
+            const clearConnection = (ownerIdx, targetIdx) => {
+                const owner = activity.blocks.blockList[ownerIdx];
+                if (!owner || !Array.isArray(owner.connections)) {
+                    return;
+                }
+                for (let i = 0; i < owner.connections.length; i++) {
+                    if (owner.connections[i] === targetIdx) {
+                        owner.connections[i] = null;
+                        break;
+                    }
+                }
+            };
+
+            // Reject replacing with an ancestor (or the target itself after hidden-block lookup).
+            const c = activity.blocks.blockList[args[0]].connections[args[1]];
+            const targets = new Set([args[0]]);
+            const hasHiddenTarget =
+                c !== null &&
+                activity.blocks.blockList[c] &&
+                activity.blocks.blockList[c].name === "hidden";
+            if (hasHiddenTarget) {
+                targets.add(c);
+            }
+            if (targets.has(args[2]) || hasDescendantTarget(args[2], targets)) {
+                activity.errorMsg(_("Cannot connect a block to its own ancestor."), blk);
+                return;
+            }
+
+            // Redirect to the hidden block first so any block already after it is disconnected.
+            if (hasHiddenTarget) {
+                args[0] = c;
+                args[1] = 1;
+            }
+
+            const occupant = activity.blocks.blockList[args[0]].connections[args[1]];
+            if (Number.isInteger(occupant)) {
+                clearConnection(occupant, args[0]);
+                activity.blocks.blockList[args[0]].connections[args[1]] = null;
+            }
+
+            // Disconnect the incoming block from its previous parent and record any enclosing clamp.
+            const prevParent = activity.blocks.blockList[args[2]].connections[0];
+            const hasClampHelpers =
+                typeof activity.blocks.insideExpandableBlock === "function" &&
+                Array.isArray(activity.blocks.clampBlocksToCheck) &&
+                typeof activity.blocks.adjustExpandableClampBlock === "function";
+            const prevClamp =
+                Number.isInteger(prevParent) && hasClampHelpers
+                    ? activity.blocks.insideExpandableBlock(args[2])
+                    : null;
+            if (Number.isInteger(prevParent)) {
+                clearConnection(prevParent, args[2]);
             }
 
             activity.blocks.blockList[args[0]].connections[args[1]] = args[2];
             activity.blocks.blockList[args[2]].connections[0] = args[0];
 
-            activity.blocks.adjustDocks(args[0], true);
+            const targetClamp = hasClampHelpers
+                ? activity.blocks.insideExpandableBlock(args[2])
+                : null;
+            if (Number.isInteger(prevClamp) || Number.isInteger(targetClamp)) {
+                const queuedClamps = new Set();
+                const queueEnclosingClamps = startClamp => {
+                    for (
+                        let clamp = startClamp;
+                        Number.isInteger(clamp);
+                        clamp = activity.blocks.insideExpandableBlock(clamp)
+                    ) {
+                        if (queuedClamps.has(clamp)) {
+                            continue;
+                        }
+                        queuedClamps.add(clamp);
+                        activity.blocks.clampBlocksToCheck.push([clamp, 0]);
+                        const clampBlock = activity.blocks.blockList[clamp];
+                        if (clampBlock && clampBlock.name === "ifthenelse") {
+                            activity.blocks.clampBlocksToCheck.push([clamp, 1]);
+                        }
+                    }
+                };
+
+                queueEnclosingClamps(prevClamp);
+                queueEnclosingClamps(targetClamp);
+                activity.blocks.adjustExpandableClampBlock();
+            }
+
+            const resolveDockRoot = blockIdx => {
+                if (typeof activity.blocks.findTopBlock !== "function") {
+                    return blockIdx;
+                }
+                const topIdx = activity.blocks.findTopBlock(blockIdx);
+                return Number.isInteger(topIdx) ? topIdx : blockIdx;
+            };
+
+            if (Number.isInteger(prevParent) && prevParent !== args[0]) {
+                activity.blocks.adjustDocks(resolveDockRoot(prevParent), true);
+            }
+
+            activity.blocks.adjustDocks(resolveDockRoot(args[0]), true);
         }
     }
 
@@ -1340,8 +1591,6 @@ function setupProgramBlocks(activity) {
                 const protoName = obj[2];
                 if (protoblk === null) {
                     activity.errorMsg(`${_("Cannot find block")} ${name}`, blk);
-
-                    console.debug("Cannot find block " + name);
                     return 0;
                 } else {
                     const newBlock = [[0, protoName, x, y, [null]]];
@@ -1397,8 +1646,6 @@ function setupProgramBlocks(activity) {
                     }
 
                     activity.blocks.loadNewBlocks(newBlock);
-
-                    console.debug("BLOCKNUMBER " + blockNumber);
                     return blockNumber;
                 }
             }

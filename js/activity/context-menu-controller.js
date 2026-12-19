@@ -12,7 +12,7 @@
 /* global _, wheelnav, slicePath, platformColor, base64Encode, GOHOMEFADEDBUTTON,
    SHOWBLOCKSBUTTON, COLLAPSEBLOCKSBUTTON, SMALLERBUTTON, BIGGERBUTTON, CARTESIANBUTTON,
    SELECTBUTTON, CLEARBUTTON, COLLAPSEBUTTON, EXPANDBUTTON, piemenuGrid, LEADING,
-   _THIS_IS_MUSIC_BLOCKS_, makeKeyboardAccessible */
+   _THIS_IS_MUSIC_BLOCKS_, makeKeyboardAccessible, WRAP */
 
 /* exported setupContextMenuController, ContextMenuController */
 
@@ -85,7 +85,6 @@ class ContextMenuController {
             event => {
                 event.preventDefault();
                 event.stopPropagation();
-                if (activity.beginnerMode) return;
                 if (activity.searchUI.isHelpfulSearchWidgetOn) {
                     this._hideHelpfulSearchWidget();
                 }
@@ -202,6 +201,17 @@ class ContextMenuController {
 
         const removeButtonContainer = document.getElementById("buttoncontainerBOTTOM");
         if (removeButtonContainer) {
+            // Materialize keeps a tooltip's node in <body>, not inside the
+            // button it belongs to, so removing the container below orphans
+            // the nodes of the buttons it holds. An orphan that happened to be
+            // visible at that moment has no element left to fire mouseleave
+            // on, so it stays on screen at its old coordinates until the page
+            // is reloaded -- e.g. hovering Home and then zooming (which fires
+            // resize, which rebuilds these buttons) leaves a stray
+            // "Home [HOME]" tooltip floating over the canvas. "remove" is the
+            // only teardown Materialize recognises; the rebuilt buttons are
+            // re-initialised at the end of this function.
+            window.jQuery("#buttoncontainerBOTTOM .tooltipped").tooltip("remove");
             removeButtonContainer.parentNode.removeChild(removeButtonContainer);
         }
 
@@ -215,6 +225,9 @@ class ContextMenuController {
             `${_("Home")} [${_("Home").toUpperCase()}]`,
             activity.findBlocks
         );
+        if (activity.workspaceLayoutController) {
+            activity.workspaceLayoutController.refreshHomeIndicators();
+        }
         activity.boundary.hide();
 
         if (!activity.helpfulWheelItems.find(ele => ele.label === "Home [HOME]"))
@@ -349,6 +362,14 @@ class ContextMenuController {
                 fn: piemenuGrid
             });
 
+        if (!activity.helpfulWheelItems.find(ele => ele.label === "Clean"))
+            activity.helpfulWheelItems.push({
+                label: "Clean",
+                icon: "imgsrc:data:image/svg+xml;base64," + window.btoa(base64Encode(CLEARBUTTON)),
+                display: true,
+                fn: activity.findBlocks
+            });
+
         if (!activity.helpfulWheelItems.find(ele => ele.label === "Select"))
             activity.helpfulWheelItems.push({
                 label: "Select",
@@ -377,7 +398,7 @@ class ContextMenuController {
             activity.helpfulWheelItems.push({
                 label: "Clear",
                 icon: "imgsrc:data:image/svg+xml;base64," + window.btoa(base64Encode(CLEARBUTTON)),
-                display: true,
+                display: false,
                 fn: () => activity._allClear(false)
             });
 
@@ -413,13 +434,42 @@ class ContextMenuController {
                 display: false,
                 fn: activity.turtles.expand
             });
-        if (!activity.helpfulWheelItems.find(ele => ele.label === "Close"))
-            activity.helpfulWheelItems.push({
-                label: "Close",
-                icon: "imgsrc:header-icons/cancel-button.svg",
-                display: true,
-                fn: this._hideHelpfulSearchWidget.bind(this)
+
+        this.syncToggleItems();
+
+        // Initialize tooltips after all bottom-toolbar buttons have been appended.
+        if (!(activity.toolbar && activity.toolbar.tooltipsDisabled)) {
+            window.jQuery("#buttoncontainerBOTTOM .tooltipped").tooltip({
+                html: true,
+                delay: 100
             });
+        }
+    }
+
+    /**
+     * setupPaletteMenu runs on every resize and rebuilds the items with default flags, so the
+     * on/off pairs are set from the current state (else a collapsed canvas offers Collapse).
+     */
+    syncToggleItems() {
+        const activity = this.activity;
+        const collapsed = Boolean(activity.turtles.isShrunk?.());
+        const wrap = typeof WRAP === "undefined" ? true : WRAP;
+        const scrolling = Boolean(activity.scrollBlockContainer);
+        const display = {
+            "Collapse": !collapsed,
+            "Expand": collapsed,
+            "Grid": !collapsed,
+            "Turtle Wrap Off": wrap,
+            "Turtle Wrap On": !wrap,
+            "Enable horizontal scrolling": !activity.beginnerMode && !scrolling,
+            "Disable horizontal scrolling": scrolling
+        };
+
+        for (const item of activity.helpfulWheelItems) {
+            if (Object.prototype.hasOwnProperty.call(display, item.label)) {
+                item.display = display[item.label];
+            }
+        }
     }
 
     /*
@@ -482,8 +532,7 @@ class ContextMenuController {
         makeKeyboardAccessible(container, label);
         if (typeof container.addEventListener === "function") {
             container.addEventListener("keydown", event => {
-                const isEscape =
-                    event.key === "Escape" || event.key === "Esc" || event.keyCode === 27;
+                const isEscape = event.key === "Escape" || event.key === "Esc";
                 if (!isEscape) return;
 
                 event.preventDefault();
@@ -498,10 +547,6 @@ class ContextMenuController {
                 container.blur?.();
             });
         }
-        window.jQuery(".tooltipped").tooltip({
-            html: true,
-            delay: 100
-        });
 
         container.onmouseover = () => {
             if (!activity.loading) {
@@ -592,22 +637,23 @@ class ContextMenuController {
     _showHideAuxMenu(resize) {
         const activity = this.activity;
         const cellsize = 55;
+        const auxToolbar = document.getElementById("aux-toolbar");
         let dy;
 
         // function to increase or decrease the "top" property of the top-right corner buttons
 
         const topRightButtons = document.querySelectorAll("#buttoncontainerTOP .tooltipped");
-        const gridElement = document.getElementById("Grid");
-        const btnY = gridElement ? gridElement.getBoundingClientRect().top : 70 + LEADING + 6;
 
         this.changeTopButtonsPosition = value => {
             topRightButtons.forEach(child => {
+                const btnY = Number.parseFloat(child.style.top) || 70 + LEADING + 6;
                 child.style.top = `${btnY + value}px`;
             });
         };
 
         if (!resize && activity.toolbarHeight === 0) {
-            dy = cellsize + LEADING + 5;
+            auxToolbar.style.display = "block";
+            dy = auxToolbar.offsetHeight || cellsize + LEADING + 5;
 
             activity.toolbarHeight = dy;
             activity.palettes.deltaY(dy);
@@ -643,7 +689,30 @@ class ContextMenuController {
             activity.bassBitmap.y -= dy;
         }
 
+        const gridShift = activity.toolbarHeight === 0 ? -dy : dy;
+        for (const bitmaps of [
+            activity.grandSharpBitmap,
+            activity.grandFlatBitmap,
+            activity.trebleSharpBitmap,
+            activity.trebleFlatBitmap,
+            activity.sopranoSharpBitmap,
+            activity.sopranoFlatBitmap,
+            activity.altoSharpBitmap,
+            activity.altoFlatBitmap,
+            activity.tenorSharpBitmap,
+            activity.tenorFlatBitmap,
+            activity.bassSharpBitmap,
+            activity.bassFlatBitmap
+        ]) {
+            for (const bitmap of bitmaps) {
+                bitmap.y += gridShift;
+            }
+        }
+
         activity.refreshCanvas();
+        if (activity.toolbar && typeof activity.toolbar.syncToolbarHeight === "function") {
+            activity.toolbar.syncToolbarHeight();
+        }
     }
 
     /*

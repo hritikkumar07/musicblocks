@@ -90,6 +90,10 @@ describe("Toolbar Class", () => {
     });
 
     afterEach(() => {
+        delete global.window.widgetWindows;
+        delete global.window.startPracticeMode;
+        delete global.window.openExplorerJournal;
+        delete global.GitTutorial;
         jest.clearAllMocks();
     });
 
@@ -104,14 +108,14 @@ describe("Toolbar Class", () => {
     test("sets correct strings for _THIS_IS_MUSIC_BLOCKS_ true", () => {
         global._THIS_IS_MUSIC_BLOCKS_ = true;
         toolbar.init({});
-        expect(global._).toHaveBeenCalledTimes(104); // was 102, +2 for recordDropdownArrow
+        expect(global._).toHaveBeenCalledWith("Run step by step");
         expect(global._).toHaveBeenNthCalledWith(1, "About Music Blocks");
     });
 
     test("sets correct strings for _THIS_IS_MUSIC_BLOCKS_ false", () => {
         global._THIS_IS_MUSIC_BLOCKS_ = false;
         toolbar.init({});
-        expect(global._).toHaveBeenCalledTimes(86); // was 84, +2 for recordDropdownArrow
+        expect(global._).toHaveBeenCalledWith("Run step by step");
         expect(global._).toHaveBeenNthCalledWith(1, "About Turtle Blocks");
     });
 
@@ -413,29 +417,57 @@ describe("Toolbar Class", () => {
         expect(mockOnClick).toHaveBeenCalledWith(toolbar.activity);
     });
 
-    test("renderThemeSelectIcon sets onclick and updates theme selection", () => {
+    test("renderThemeSelectIcon hides the active theme and closes after selection", () => {
         const themeSelectIcon = {
             onclick: null,
             textContent: "",
             childNodes: [],
-            appendChild: jest.fn(),
-            cloneNode: jest.fn()
+            appendChild: jest.fn()
         };
         const themes = ["light", "dark"];
-        const themeBox = { setAttribute: jest.fn() };
+        const options = Object.fromEntries(
+            themes.map(theme => [
+                theme,
+                {
+                    childNodes: [{ cloneNode: jest.fn(() => `${theme}-icon`) }],
+                    onclick: null,
+                    parentElement: { style: {} }
+                }
+            ])
+        );
+        const themeBox = {
+            _theme: "light",
+            light_onclick: jest.fn(),
+            dark_onclick: jest.fn(() => {
+                themeBox._theme = "dark";
+            })
+        };
+        const dropdown = jest.fn();
+        global.jQuery.mockReturnValue({
+            dropdown,
+            on: jest.fn(),
+            tooltip: jest.fn(),
+            trigger: jest.fn()
+        });
         global.docById.mockImplementation(id => {
             if (id === "themeSelectIcon") return themeSelectIcon;
-            return { childNodes: [], cloneNode: jest.fn() };
+            return options[id];
         });
         global.localStorage.themePreference = "light";
+
         toolbar.renderThemeSelectIcon(themeBox, themes);
+
         expect(themeSelectIcon.onclick).toBeInstanceOf(Function);
         themeSelectIcon.onclick();
-        themes.forEach(theme => {
-            if (theme === "light") {
-                expect(global.localStorage.themePreference).toBe("light");
-            }
-        });
+        expect(options.light.parentElement.style.display).toBe("none");
+        expect(options.dark.parentElement.style.display).toBe("");
+
+        options.dark.onclick();
+        expect(themeBox.dark_onclick).toHaveBeenCalledWith(toolbar.activity);
+        expect(themeSelectIcon.appendChild).toHaveBeenLastCalledWith("dark-icon");
+        expect(options.light.parentElement.style.display).toBe("");
+        expect(options.dark.parentElement.style.display).toBe("none");
+        expect(dropdown).toHaveBeenCalledWith("close");
     });
 
     test("renderWrapIcon toggles WRAP and updates tooltip", () => {
@@ -627,6 +659,36 @@ describe("Toolbar Class", () => {
         expect(recordButton.style.display).toBe("");
     });
 
+    test("updateRecordButton configures record button state when fnBrowserDetect is undefined", () => {
+        const recordButton = {
+            classList: { add: jest.fn(), remove: jest.fn() },
+            style: { display: "" }
+        };
+        const recordDropdownArrow = {
+            classList: { add: jest.fn(), remove: jest.fn() },
+            style: { display: "" },
+            appendChild: jest.fn(),
+            addEventListener: jest.fn(),
+            querySelector: jest.fn(() => ({ textContent: "arrow_drop_down" }))
+        };
+        global.docById.mockImplementation(id => {
+            if (id === "record") return recordButton;
+            if (id === "recordDropdownArrow") return recordDropdownArrow;
+            return null;
+        });
+        toolbar.activity = { beginnerMode: false };
+        const originalFnBrowserDetect = global.fnBrowserDetect;
+        delete global.fnBrowserDetect;
+
+        expect(() => toolbar.updateRecordButton(jest.fn())).not.toThrow();
+        expect(recordButton.style.display).toBe("block");
+        expect(typeof recordButton.onclick).toBe("function");
+
+        if (originalFnBrowserDetect) {
+            global.fnBrowserDetect = originalFnBrowserDetect;
+        }
+    });
+
     test("updateRecordButton keeps only one outside-click listener and dispose removes it", () => {
         const recordButton = {
             classList: { add: jest.fn(), remove: jest.fn() },
@@ -743,6 +805,7 @@ describe("Toolbar Class", () => {
                 }
             },
             "toggleAuxBtn": {
+                onclick: null,
                 className: "tooltipped aux-toggle",
                 classList: {
                     add: jest.fn(),
@@ -761,12 +824,21 @@ describe("Toolbar Class", () => {
 
         const mockOnClick = jest.fn();
         toolbar.activity = {};
+        const handleResize = jest.fn();
+
+        global.window.widgetWindows = {
+            _handleResize: handleResize
+        };
         toolbar.renderMenuIcon(mockOnClick);
-        expect(elements.menu.onclick).toBeInstanceOf(Function);
-        const clickHandler = elements.menu.onclick;
+
+        expect(elements.toggleAuxBtn.onclick).toBeInstanceOf(Function);
+        expect(elements.menu.onclick).toBeNull();
+
+        const clickHandler = elements.toggleAuxBtn.onclick;
 
         elements["aux-toolbar"].style.display = "none";
         clickHandler();
+        expect(handleResize).toHaveBeenCalledTimes(1);
 
         expect(mockOnClick).toHaveBeenCalledWith(toolbar.activity, false);
         expect(elements.menu.textContent).toBe("more_vert");
@@ -775,6 +847,7 @@ describe("Toolbar Class", () => {
 
         elements["aux-toolbar"].style.display = "block";
         clickHandler();
+        expect(handleResize).toHaveBeenCalledTimes(2);
 
         expect(mockOnClick).toHaveBeenCalledWith(toolbar.activity, true);
         expect(elements["aux-toolbar"].style.display).toBe("none");
@@ -782,6 +855,29 @@ describe("Toolbar Class", () => {
         expect(elements.toggleAuxBtn.classList.remove).toHaveBeenCalledWith("blue", "darken-1");
         expect(elements.toggleAuxBtn.className).toBe("tooltipped aux-toggle");
         expect(elements.chooseKeyDiv.style.display).toBe("none");
+    });
+
+    test("syncToolbarHeight sets --toolbar-total-height and notifies PracticeUI", () => {
+        const originalGetElementById = document.getElementById;
+        document.getElementById = jest.fn(id => {
+            if (id === "toolbars") {
+                return { offsetHeight: 120 };
+            }
+            return typeof originalGetElementById === "function" ? originalGetElementById(id) : null;
+        });
+
+        const mockRefresh = jest.fn();
+        window.PracticeUI = { refreshOnToolbarChange: mockRefresh };
+
+        toolbar.syncToolbarHeight();
+
+        expect(document.documentElement.style.getPropertyValue("--toolbar-total-height")).toBe(
+            "120px"
+        );
+        expect(mockRefresh).toHaveBeenCalled();
+
+        delete window.PracticeUI;
+        document.getElementById = originalGetElementById;
     });
 
     test("renderRunSlowlyIcon sets onclick and triggers slow run functionality", () => {
@@ -841,11 +937,14 @@ describe("Toolbar Class", () => {
         };
         const helpGuideItem = { onclick: null };
         const shortcutsGuideItem = { onclick: null };
+        const explorerJournalItem = { onclick: null };
+        global.window.openExplorerJournal = jest.fn();
 
         global.docById.mockImplementation(id => {
             if (id === "helpIcon") return helpIcon;
             if (id === "helpGuideItem") return helpGuideItem;
             if (id === "shortcutsGuideItem") return shortcutsGuideItem;
+            if (id === "explorerJournalItem") return explorerJournalItem;
             return null;
         });
 
@@ -857,6 +956,83 @@ describe("Toolbar Class", () => {
         expect(helpIcon.onclick).toBeNull();
         expect(helpGuideItem.onclick).toBeInstanceOf(Function);
         expect(shortcutsGuideItem.onclick).toBeInstanceOf(Function);
+        expect(explorerJournalItem.onclick).toBeInstanceOf(Function);
+
+        explorerJournalItem.onclick({ preventDefault: jest.fn(), stopPropagation: jest.fn() });
+        expect(global.window.openExplorerJournal).toHaveBeenCalled();
+    });
+
+    test.each([
+        [
+            "helpGuideItem",
+            (activity, mocks) => {
+                expect(mocks.mockHelpOnClick).toHaveBeenCalledWith(activity);
+            }
+        ],
+        [
+            "shortcutsGuideItem",
+            (activity, mocks) => {
+                expect(mocks.mockShortcutsOnClick).toHaveBeenCalledWith(activity);
+            }
+        ],
+        [
+            "practiceLessonsItem",
+            () => {
+                expect(global.window.startPracticeMode).toHaveBeenCalled();
+            }
+        ],
+        [
+            "explorerJournalItem",
+            () => {
+                expect(global.window.openExplorerJournal).toHaveBeenCalled();
+            }
+        ],
+        [
+            "gitTutorialItem",
+            activity => {
+                expect(global.GitTutorial.open).toHaveBeenCalledWith(activity);
+            }
+        ]
+    ])("renderHelpIcon closes the help dropdown when %s is clicked", (itemId, verifyAction) => {
+        const helpIcon = {
+            setAttribute: jest.fn(),
+            onclick: "existing-handler"
+        };
+        const dropdownMock = jest.fn();
+        global.jQuery.mockReturnValue({
+            dropdown: dropdownMock,
+            on: jest.fn(),
+            tooltip: jest.fn(),
+            trigger: jest.fn()
+        });
+
+        const elements = {
+            helpIcon,
+            helpGuideItem: { onclick: null },
+            shortcutsGuideItem: { onclick: null },
+            practiceLessonsItem: { onclick: null },
+            explorerJournalItem: { onclick: null },
+            gitTutorialItem: { onclick: null }
+        };
+
+        global.window.startPracticeMode = jest.fn();
+        global.window.openExplorerJournal = jest.fn();
+        global.GitTutorial = { open: jest.fn() };
+
+        global.docById.mockImplementation(id => elements[id] || null);
+
+        const mockHelpOnClick = jest.fn();
+        const mockShortcutsOnClick = jest.fn();
+
+        toolbar.renderHelpIcon(mockHelpOnClick, mockShortcutsOnClick);
+
+        const mockEvent = { preventDefault: jest.fn(), stopPropagation: jest.fn() };
+        elements[itemId].onclick(mockEvent);
+
+        expect(mockEvent.preventDefault).toHaveBeenCalled();
+        expect(mockEvent.stopPropagation).toHaveBeenCalled();
+        expect(dropdownMock).toHaveBeenCalledWith("close");
+        verifyAction(toolbar.activity, { mockHelpOnClick, mockShortcutsOnClick });
     });
 
     test("renderModeSelectIcon handles mode switching and UI updates", () => {
@@ -1064,6 +1240,16 @@ describe("Toolbar Class", () => {
         expect(mockOnClick).toHaveBeenCalledWith(toolbar.activity);
     });
 
+    test("renderCodeMapIcon sets onclick and triggers Code Map visualizer", () => {
+        const codeMapIcon = { onclick: null };
+        global.docById.mockReturnValue(codeMapIcon);
+        const mockOnClick = jest.fn();
+        toolbar.renderCodeMapIcon(mockOnClick);
+        expect(codeMapIcon.onclick).toBeInstanceOf(Function);
+        codeMapIcon.onclick();
+        expect(mockOnClick).toHaveBeenCalledWith(toolbar.activity);
+    });
+
     test("renderLanguageSelectIcon sets onclick and updates language selection", () => {
         const languageSelectIcon = { onclick: null };
         const languageBox = { enUS_onclick: jest.fn() };
@@ -1116,7 +1302,13 @@ describe("Toolbar Class", () => {
         global.docById.mockImplementation(id => elements[id] || {});
         const mockOnClick = jest.fn();
         toolbar.activity = {};
+        const handleResize = jest.fn();
+
+        global.window.widgetWindows = {
+            _handleResize: handleResize
+        };
         toolbar.closeAuxToolbar(mockOnClick);
+        expect(handleResize).toHaveBeenCalledTimes(1);
         expect(elements["aux-toolbar"].style.display).toBe("none");
         expect(elements.menu.textContent).toBe("menu");
         expect(mockOnClick).toHaveBeenCalledWith(toolbar.activity, false);

@@ -8,7 +8,7 @@
  * (at your option) any later version.
  */
 
-const { doUseCamera, doStopVideoCam, CameraManager } = require("../utils.js");
+const { doUseCamera, doStopVideoCam, CameraManager } = require("../camera-utils.js");
 
 /**
  * Builds a minimal fake <video>/<canvas> pair and wires document.querySelector
@@ -103,6 +103,25 @@ describe("CameraManager lifecycle", () => {
         expect(second).toBe(first);
         expect(CameraManager.intervalId).toBe(first);
         expect(intervalSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test("a reused interval draws for the latest camera caller", () => {
+        let tick;
+        intervalSpy.mockImplementation(callback => {
+            tick = callback;
+            return fakeId++;
+        });
+        const firstDraw = jest.fn();
+        const secondDraw = jest.fn();
+
+        const firstId = CameraManager.startCapture(firstDraw, 100);
+        const secondId = CameraManager.startCapture(secondDraw, 100);
+        tick();
+
+        expect(secondId).toBe(firstId);
+        expect(intervalSpy).toHaveBeenCalledTimes(1);
+        expect(firstDraw).not.toHaveBeenCalled();
+        expect(secondDraw).toHaveBeenCalledTimes(1);
     });
 
     test("startCapture called rapidly and repeatedly (simulating a forever loop) never prevents the interval from firing", () => {
@@ -273,6 +292,29 @@ describe("doUseCamera", () => {
         expect(setCameraID.mock.calls[1][0]).toBe(firstId);
     });
 
+    test("Video capture switches the drawing target when another turtle calls it", async () => {
+        let tick;
+        window.setInterval.mockImplementation(callback => {
+            tick = callback;
+            return 42;
+        });
+        const first = { doShowImage: jest.fn() };
+        const second = { doShowImage: jest.fn() };
+        const turtles = { getTurtle: jest.fn(name => (name === "first" ? first : second)) };
+
+        doUseCamera([10], turtles, "first", true, null, setCameraID, errorMsg);
+        await Promise.resolve();
+        dom.video.fireCanplay();
+        tick();
+        expect(first.doShowImage).toHaveBeenCalledTimes(1);
+
+        doUseCamera([20], turtles, "second", true, null, setCameraID, errorMsg);
+        tick();
+        expect(first.doShowImage).toHaveBeenCalledTimes(1);
+        expect(second.doShowImage).toHaveBeenCalledWith(20, "data:image/png;base64,FAKE");
+        expect(window.setInterval).toHaveBeenCalledTimes(1);
+    });
+
     test("browser without getUserMedia support reports an error and does not throw", () => {
         navigator.mediaDevices = undefined;
         expect(() =>
@@ -314,6 +356,190 @@ describe("doStopVideoCam", () => {
         expect(CameraManager.isSetup).toBe(false);
     });
 
+    test("releases the webcam tracks even when cameraID is null (still-photo path)", () => {
+        const track = { stop: jest.fn() };
+        const video = {
+            pause: jest.fn(),
+            srcObject: { getTracks: () => [track] }
+        };
+        document.querySelector = jest.fn(() => video);
+        const setCameraID = jest.fn();
+
+        doStopVideoCam(null, setCameraID);
+
+        expect(window.clearInterval).not.toHaveBeenCalled();
+        expect(track.stop).toHaveBeenCalledTimes(1);
+        expect(video.srcObject).toBeNull();
+        expect(setCameraID).toHaveBeenCalledWith(null);
+    });
+
+    test("still photo via doUseCamera leaves cameraID null, and Stop still stops the tracks", async () => {
+        const { video } = makeDom();
+        const track = { stop: jest.fn() };
+        const stream = { getTracks: () => [track] };
+        Object.defineProperty(global.navigator, "mediaDevices", {
+            configurable: true,
+            value: { getUserMedia: jest.fn(() => Promise.resolve(stream)) }
+        });
+        CameraManager.reset();
+        const { turtles } = makeTurtles();
+        const setCameraID = jest.fn();
+
+        doUseCamera(["x"], turtles, 0, false, null, setCameraID, jest.fn());
+        await Promise.resolve();
+        await Promise.resolve();
+        video.fireCanplay();
+
+        // Still photo never registers a camera ID...
+        expect(setCameraID).not.toHaveBeenCalled();
+
+        // ...so Stop is called with a null ID and must still release the stream.
+        doStopVideoCam(null, setCameraID);
+        expect(track.stop).toHaveBeenCalledTimes(1);
+        expect(video.srcObject).toBeNull();
+    });
+
+    test("video mode: Stop before canplay releases the tracks and capture never starts", async () => {
+        const { video } = makeDom();
+        const track = { stop: jest.fn() };
+        const stream = { getTracks: () => [track] };
+        Object.defineProperty(global.navigator, "mediaDevices", {
+            configurable: true,
+            value: { getUserMedia: jest.fn(() => Promise.resolve(stream)) }
+        });
+        CameraManager.reset();
+        const { turtles } = makeTurtles();
+        const setCameraID = jest.fn();
+
+        doUseCamera(["x"], turtles, 0, true, null, setCameraID, jest.fn());
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Stop arrives after the stream is attached but before canplay fires.
+        doStopVideoCam(null, setCameraID);
+        expect(track.stop).toHaveBeenCalledTimes(1);
+        expect(video.srcObject).toBeNull();
+
+        setCameraID.mockClear();
+        video.fireCanplay();
+
+        // The canplay handler was removed by Stop, so capture must not start.
+        expect(setCameraID).not.toHaveBeenCalledWith(expect.any(Number));
+        expect(CameraManager.intervalId).toBeNull();
+    });
+
+    describe("still-photo idle release", () => {
+        const setupCamera = async (isVideo = false) => {
+            const { video } = makeDom();
+            const track = { stop: jest.fn() };
+            const stream = { getTracks: () => [track] };
+            Object.defineProperty(global.navigator, "mediaDevices", {
+                configurable: true,
+                value: { getUserMedia: jest.fn(() => Promise.resolve(stream)) }
+            });
+            CameraManager.reset();
+            const { turtles, doShowImage } = makeTurtles();
+            const setCameraID = jest.fn();
+            doUseCamera(["x"], turtles, 0, isVideo, null, setCameraID, jest.fn());
+            await Promise.resolve();
+            await Promise.resolve();
+            video.fireCanplay();
+            return { video, track, turtles, setCameraID, doShowImage };
+        };
+
+        beforeEach(() => jest.useFakeTimers());
+        afterEach(() => {
+            CameraManager.reset();
+            jest.useRealTimers();
+        });
+
+        test("releases the webcam by itself once the photo has been taken and the camera is idle", async () => {
+            const { video, track } = await setupCamera();
+
+            expect(track.stop).not.toHaveBeenCalled();
+            jest.advanceTimersByTime(2000);
+
+            expect(track.stop).toHaveBeenCalledTimes(1);
+            expect(video.srcObject).toBeNull();
+        });
+
+        test("a further Camera call inside the idle window keeps the stream open", async () => {
+            const { track, turtles, setCameraID } = await setupCamera();
+
+            jest.advanceTimersByTime(1500);
+            doUseCamera(["x"], turtles, 0, false, null, setCameraID, jest.fn());
+            jest.advanceTimersByTime(1500);
+
+            // 3s since the first photo, but the second call restarted the idle timer.
+            expect(track.stop).not.toHaveBeenCalled();
+            jest.advanceTimersByTime(600);
+            expect(track.stop).toHaveBeenCalledTimes(1);
+        });
+
+        test("starting Video before the still-photo deadline cancels the idle release", async () => {
+            const { track, turtles, setCameraID, doShowImage } = await setupCamera(false);
+
+            jest.advanceTimersByTime(1000);
+            doUseCamera(["x"], turtles, 0, true, null, setCameraID, jest.fn());
+            expect(CameraManager.idleTimer).toBeNull();
+
+            // Run well past the original 2000 ms deadline of the still photo.
+            jest.advanceTimersByTime(2000);
+            expect(track.stop).not.toHaveBeenCalled();
+
+            // Video frames keep being drawn.
+            const framesBefore = doShowImage.mock.calls.length;
+            jest.advanceTimersByTime(500);
+            expect(doShowImage.mock.calls.length).toBeGreaterThan(framesBefore);
+        });
+
+        test("a still photo taken while Video is running does not release the stream", async () => {
+            const { track, turtles, setCameraID, doShowImage } = await setupCamera(true);
+            expect(CameraManager.intervalId).not.toBeNull();
+
+            // Take a still photo while the video capture interval is active.
+            doUseCamera(["x"], turtles, 0, false, null, setCameraID, jest.fn());
+            expect(CameraManager.idleTimer).not.toBeNull();
+
+            // Run past the photo's 2000 ms release deadline: the intervalId
+            // guard must keep the stream open.
+            jest.advanceTimersByTime(2500);
+            expect(track.stop).not.toHaveBeenCalled();
+            expect(CameraManager.intervalId).not.toBeNull();
+
+            // Video frames continue.
+            const framesBefore = doShowImage.mock.calls.length;
+            jest.advanceTimersByTime(500);
+            expect(doShowImage.mock.calls.length).toBeGreaterThan(framesBefore);
+        });
+
+        test("Stop cancels the pending idle release so it cannot fire twice", async () => {
+            const { track, setCameraID } = await setupCamera();
+
+            doStopVideoCam(null, setCameraID);
+            expect(track.stop).toHaveBeenCalledTimes(1);
+
+            jest.advanceTimersByTime(5000);
+            expect(track.stop).toHaveBeenCalledTimes(1);
+            expect(CameraManager.idleTimer).toBeNull();
+        });
+
+        test("no release is scheduled while the camera permission is still pending", () => {
+            makeDom();
+            Object.defineProperty(global.navigator, "mediaDevices", {
+                configurable: true,
+                value: { getUserMedia: jest.fn(() => new Promise(() => {})) }
+            });
+            CameraManager.reset();
+            const { turtles } = makeTurtles();
+
+            doUseCamera(["x"], turtles, 0, false, null, jest.fn(), jest.fn());
+            jest.advanceTimersByTime(10000);
+
+            expect(CameraManager.idleTimer).toBeNull();
+        });
+    });
+
     test("a Stop followed by a fresh Camera+Show run behaves like a first run again", async () => {
         const dom = makeDom();
         const turtlesCtx = makeTurtles();
@@ -345,5 +571,57 @@ describe("doStopVideoCam", () => {
         await Promise.resolve();
         dom.video.fireCanplay();
         expect(turtlesCtx.doShowImage).toHaveBeenCalledTimes(2);
+    });
+    test("stale getUserMedia requests do not clear _pendingRequest of newer requests", async () => {
+        CameraManager.isSetup = false;
+        CameraManager._pendingRequest = false;
+        const dom = makeDom();
+        const turtlesCtx = makeTurtles();
+        let resolveFirst;
+        let resolveSecond;
+        const firstPromise = new Promise(r => {
+            resolveFirst = r;
+        });
+        const secondPromise = new Promise(r => {
+            resolveSecond = r;
+        });
+
+        const track1 = { stop: jest.fn() };
+        const track2 = { stop: jest.fn() };
+
+        let requestCount = 0;
+        navigator.mediaDevices.getUserMedia = jest.fn(() => {
+            requestCount++;
+            return requestCount === 1 ? firstPromise : secondPromise;
+        });
+
+        doUseCamera(["t"], turtlesCtx.turtles, "t", false, null, jest.fn(), jest.fn());
+        expect(CameraManager._pendingRequest).toBe(true);
+        expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+
+        document.querySelector = jest.fn(() => ({ pause: jest.fn(), srcObject: null }));
+        doStopVideoCam(null, jest.fn());
+
+        document.querySelector = jest.fn(selector => {
+            if (selector === "#camVideo") return dom.video;
+            if (selector === "#camCanvas") return dom.canvas;
+            return null;
+        });
+        doUseCamera(["t"], turtlesCtx.turtles, "t", false, null, jest.fn(), jest.fn());
+        expect(CameraManager._pendingRequest).toBe(true);
+        expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2);
+
+        resolveFirst({ getTracks: () => [track1] });
+        await firstPromise;
+
+        expect(CameraManager._pendingRequest).toBe(true);
+        expect(track1.stop).toHaveBeenCalled();
+        expect(dom.video.srcObject).toBeNull();
+
+        const secondStream = { getTracks: () => [track2] };
+        resolveSecond(secondStream);
+        await secondPromise;
+        expect(CameraManager._pendingRequest).toBe(false);
+        expect(dom.video.srcObject).toBe(secondStream);
     });
 });

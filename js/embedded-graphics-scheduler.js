@@ -60,13 +60,21 @@ class EmbeddedGraphicsScheduler {
 
         if (tur.singer.embeddedGraphics[blk].length === 0) return;
 
-        // If the previous note's graphics are not complete, add a
-        // slight delay before drawing any new graphics.
-        if (!tur.embeddedGraphicsFinished) {
+        // If an earlier note's graphics are still in flight, add a slight
+        // delay before drawing any new graphics. schedule() is async and
+        // callers do not await it, so consecutive notes routinely overlap;
+        // a counter (rather than a boolean) ensures a call that finishes
+        // early cannot mark a still-running later call as done.
+        if (tur.embeddedGraphicsPending > 0) {
             delay += 0.1;
         }
 
-        tur.embeddedGraphicsFinished = false;
+        // Remember which generation this call belongs to, so that if a
+        // turtle/run reset happens before this call finishes, its eventual
+        // completion does not decrement a count that has moved on to a
+        // different generation of work (see #8639 follow-up).
+        const generation = tur.embeddedGraphicsGeneration;
+        tur.embeddedGraphicsPending += 1;
 
         const suppressOutput = tur.singer.suppressOutput;
 
@@ -140,7 +148,7 @@ class EmbeddedGraphicsScheduler {
                     break;
 
                 case "clear":
-                    this._clear(tur, suppressOutput);
+                    this._clear(tur, suppressOutput, waitTime);
                     break;
 
                 case "fill":
@@ -221,9 +229,29 @@ class EmbeddedGraphicsScheduler {
             }
         }
 
-        // Mark the end time of this note's graphics operations.
+        // Mark the end time of this note's graphics operations. Only
+        // decrement this call's own share of the count, rather than setting
+        // it back to zero outright, since another call may still be pending.
         await logo.deps.utils.delayExecution(beatValue * 1000);
-        tur.embeddedGraphicsFinished = true;
+        if (tur.embeddedGraphicsGeneration === generation) {
+            tur.embeddedGraphicsPending -= 1;
+        }
+        // else: a turtle/run reset happened while this call was pending.
+        // The count already belongs to a new generation of work that this
+        // stale call knows nothing about, so leave it alone.
+    }
+
+    /**
+     * Returns a guard that cancels a graphics step once the run stops or
+     * the turtle is stopped on its own.
+     *
+     * @param {Object} tur - The turtle drawing the step.
+     * @returns {Function}
+     */
+    _stopped(tur) {
+        const logo = this._logo;
+        const run = tur.runGeneration;
+        return () => logo.stopTurtle || tur.runGeneration !== run;
     }
 
     _pen(tur, suppressOutput, turtle, name, b, timeout) {
@@ -261,7 +289,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.doSetValue(arg);
                     break;
                 case "settranslucency":
-                    tur.painter.doSetPenAlpha(arg);
+                    tur.painter.doSetTranslucency(arg);
                     break;
                 case "setgrey":
                     tur.painter.doSetChroma(arg);
@@ -278,12 +306,12 @@ class EmbeddedGraphicsScheduler {
             logo._timerManager.setGuardedTimeout(
                 () => _penSwitch(name),
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
 
-    _clear(tur, suppressOutput) {
+    _clear(tur, suppressOutput, timeout) {
         const logo = this._logo;
         if (suppressOutput) {
             const savedPenState = tur.painter.penState;
@@ -293,11 +321,16 @@ class EmbeddedGraphicsScheduler {
             tur.painter.penState = savedPenState;
             logo.svgBackground = true;
         } else {
-            tur.painter.penState = false;
-            tur.painter.doSetHeading(0);
-            tur.painter.doSetXY(0, 0);
-            tur.painter.penState = true;
-            // tur.painter.doClear(true, true, true);
+            // Same as the Clear block outside a note, in turn with the
+            // note's other graphics.
+            logo._timerManager.setGuardedTimeout(
+                () => {
+                    logo.svgBackground = true;
+                    tur.painter.doClear(true, true, true);
+                },
+                timeout,
+                this._stopped(tur)
+            );
         }
     }
 
@@ -318,7 +351,7 @@ class EmbeddedGraphicsScheduler {
                 logo._timerManager.setGuardedTimeout(
                     () => tur.painter.doRight(deltaArg),
                     deltaTime,
-                    () => logo.stopTurtle
+                    this._stopped(tur)
                 );
             }
         }
@@ -348,7 +381,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.doSetHeading(arg);
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -369,21 +402,21 @@ class EmbeddedGraphicsScheduler {
                 const deltaArg = arg / (NOTEDIV / tur.singer.dispatchFactor);
                 if (t === 0) {
                     logo._timerManager.setGuardedTimeout(
-                        () => tur.painter.doForward(deltaArg, "first"),
+                        () => tur.painter.doForward(deltaArg, "first", arg),
                         deltaTime,
-                        () => logo.stopTurtle
+                        this._stopped(tur)
                     );
                 } else if (t === Math.ceil(NOTEDIV / tur.singer.dispatchFactor) - 1) {
                     logo._timerManager.setGuardedTimeout(
-                        () => tur.painter.doForward(deltaArg, "last"),
+                        () => tur.painter.doForward(deltaArg, "last", arg),
                         deltaTime,
-                        () => logo.stopTurtle
+                        this._stopped(tur)
                     );
                 } else {
                     logo._timerManager.setGuardedTimeout(
-                        () => tur.painter.doForward(deltaArg, "middle"),
+                        () => tur.painter.doForward(deltaArg, "middle", arg),
                         deltaTime,
-                        () => logo.stopTurtle
+                        this._stopped(tur)
                     );
                 }
             }
@@ -428,7 +461,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.doScrollXY(arg1, arg2);
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -474,7 +507,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.doSetXY(arg1, arg2);
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -499,7 +532,7 @@ class EmbeddedGraphicsScheduler {
         logo._timerManager.setGuardedTimeout(
             () => logo.processShow(turtle, null, arg1, arg2),
             timeout,
-            () => logo.stopTurtle
+            this._stopped(logo.turtles.ithTurtle(turtle))
         );
     }
 
@@ -514,9 +547,15 @@ class EmbeddedGraphicsScheduler {
             logo.receivedArg
         );
         logo._timerManager.setGuardedTimeout(
-            () => logo.processSpeak(arg),
+            () => {
+                // A muted mouse is not heard, so it does not speak either. Check
+                // when the speech is due, in case the mouse was muted meanwhile.
+                if (!logo.turtles.ithTurtle(turtle)?.muted) {
+                    logo.processSpeak(arg);
+                }
+            },
             timeout,
-            () => logo.stopTurtle
+            this._stopped(logo.turtles.ithTurtle(turtle))
         );
     }
 
@@ -530,11 +569,11 @@ class EmbeddedGraphicsScheduler {
             b,
             logo.receivedArg
         );
-        if (arg === undefined) return;
+        if (arg === undefined || arg === null) return;
         logo._timerManager.setGuardedTimeout(
             () => logo.deps.textMsg(arg.toString()),
             timeout,
-            () => logo.stopTurtle
+            this._stopped(logo.turtles.ithTurtle(turtle))
         );
     }
 
@@ -566,7 +605,7 @@ class EmbeddedGraphicsScheduler {
                 logo._timerManager.setGuardedTimeout(
                     () => tur.painter.doArc(deltaArg, arg2),
                     deltaTime,
-                    () => logo.stopTurtle
+                    this._stopped(tur)
                 );
             }
         }
@@ -612,7 +651,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.cp1y = arg2;
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -657,7 +696,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.cp2y = arg2;
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -703,7 +742,7 @@ class EmbeddedGraphicsScheduler {
                     tur.painter.doBezier(arg1, arg2);
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -733,7 +772,7 @@ class EmbeddedGraphicsScheduler {
                     }
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }
@@ -760,7 +799,7 @@ class EmbeddedGraphicsScheduler {
                     }
                 },
                 timeout,
-                () => logo.stopTurtle
+                this._stopped(tur)
             );
         }
     }

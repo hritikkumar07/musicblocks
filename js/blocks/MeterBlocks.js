@@ -20,6 +20,27 @@
 
 function setupMeterBlocks(activity) {
     /**
+     * The beats per minute a set BPM block gives the Tempo widget: the evaluated argument, so an
+     * expression such as 60 x 2 gives 120, or the label of the block in the BPM slot when the
+     * argument isn't a finite number (the widget treats an empty label as 30).
+     * @param {*} bpm - The block's evaluated BPM argument.
+     * @param {number} bpmBlock - The block in the BPM slot.
+     * @returns {number|string}
+     */
+    const _tempoWidgetBPM = (bpm, bpmBlock) =>
+        Number.isFinite(bpm) ? bpm : activity.blocks.blockList[bpmBlock].text.text;
+
+    /**
+     * The beat value a set BPM block gives the Tempo widget, so the widget can convert its BPM
+     * to quarter notes like running the block does: the evaluated argument, or 1/4 when it isn't
+     * a positive number.
+     * @param {*} beatValue - The block's evaluated beat value argument.
+     * @returns {number}
+     */
+    const _tempoWidgetBeatValue = beatValue =>
+        Number.isFinite(beatValue) && beatValue > 0 ? beatValue : 0.25;
+
+    /**
      * Represents a block that provides the current musical meter (time signature).
      * @class
      * @extends ValueBlock
@@ -762,8 +783,8 @@ function setupMeterBlocks(activity) {
          * @param {boolean} isflow - Indicates if the block is part of a flow.
          */
         flow(args, logo, turtle, blk, receivedArg, actionArgs, isflow) {
-            if (!(args[0] in logo.actions)) {
-                activity.errorMsg(NOACTIONERRORMSG, blk, args[1]);
+            if (!Object.prototype.hasOwnProperty.call(logo.actions, args[0])) {
+                activity.errorMsg(NOACTIONERRORMSG, blk, args[0]);
             } else {
                 Singer.MeterActions.onWeakBeatDo(args[0], isflow, receivedArg, turtle, blk);
             }
@@ -817,7 +838,7 @@ function setupMeterBlocks(activity) {
          */
         flow(args, logo, turtle, blk, receivedArg, actionArgs, isflow) {
             if (args.length === 2) {
-                if (!(args[1] in logo.actions)) {
+                if (!Object.prototype.hasOwnProperty.call(logo.actions, args[1])) {
                     activity.errorMsg(NOACTIONERRORMSG, blk, args[1]);
                 } else {
                     Singer.MeterActions.onStrongBeatDo(
@@ -886,8 +907,8 @@ function setupMeterBlocks(activity) {
          * @param {boolean} isflow - Indicates if the block is part of a flow.
          */
         flow(args, logo, turtle, blk, receivedArg, actionArgs, isflow) {
-            if (!(args[0] in logo.actions)) {
-                activity.errorMsg(NOACTIONERRORMSG, blk, args[1]);
+            if (!Object.prototype.hasOwnProperty.call(logo.actions, args[0])) {
+                activity.errorMsg(NOACTIONERRORMSG, blk, args[0]);
             } else {
                 Singer.MeterActions.onEveryBeatDo(args[0], isflow, receivedArg, turtle, blk);
             }
@@ -940,8 +961,8 @@ function setupMeterBlocks(activity) {
          */
         flow(args, logo, turtle, blk, receivedArg, actionArgs, isflow) {
             // Set up a listener for every beat for this turtle.
-            if (!(args[0] in logo.actions)) {
-                activity.errorMsg(NOACTIONERRORMSG, blk, args[1]);
+            if (!Object.prototype.hasOwnProperty.call(logo.actions, args[0])) {
+                activity.errorMsg(NOACTIONERRORMSG, blk, args[0]);
             } else {
                 Singer.MeterActions.onEveryNoteDo(args[0], isflow, receivedArg, turtle, blk);
             }
@@ -1013,14 +1034,18 @@ function setupMeterBlocks(activity) {
             }
 
             if (args.length === 2 && typeof args[0] === "number" && typeof args[1] === "number") {
-                Singer.MeterActions.setMasterBPM(args[0], args[1], blk);
-
-                logo.notation.notationTempo(turtle, args[0], args[1]);
+                // Notate the tempo that plays, which is clamped to 30-1000 quarter notes.
+                const bpm = Singer.MeterActions.setMasterBPM(args[0], args[1], blk);
+                if (bpm !== null) {
+                    logo.notation.notationTempo(turtle, bpm, args[1]);
+                }
             }
 
             if (logo.inTempo) {
+                logo.tempo.BPMTurtles.push(activity.turtles.ithTurtle(turtle));
                 logo.tempo.BPMBlocks.push(blk);
-                logo.tempo.BPMs.push(activity.blocks.blockList[bpmnumberblock].text.text);
+                logo.tempo.BPMs.push(_tempoWidgetBPM(args[0], bpmnumberblock));
+                logo.tempo.beatValues.push(_tempoWidgetBeatValue(args[1]));
             }
         }
     }
@@ -1080,8 +1105,17 @@ function setupMeterBlocks(activity) {
             }
 
             if (logo.inTempo) {
+                logo.tempo.BPMTurtles.push(activity.turtles.ithTurtle(turtle));
                 logo.tempo.BPMBlocks.push(blk);
-                logo.tempo.BPMs.push(activity.blocks.blockList[bpmnumberblock].text.text);
+                // Give the widget the clamped tempo the block actually set.
+                logo.tempo.BPMs.push(
+                    _tempoWidgetBPM(
+                        typeof args[0] === "number" ? Singer.masterBPM : args[0],
+                        bpmnumberblock
+                    )
+                );
+                // This block has no beat value: its BPM is in quarter notes.
+                logo.tempo.beatValues.push(0.25);
             }
         }
     }
@@ -1149,14 +1183,18 @@ function setupMeterBlocks(activity) {
             }
 
             if (args.length === 2 && typeof args[0] === "number" && typeof args[1] === "number") {
-                Singer.MeterActions.setBPM(args[0], args[1], turtle, blk);
-
-                logo.notation.notationTempo(turtle, args[0], args[1]);
+                // Notate the tempo that plays, which is clamped to 30-1000 quarter notes.
+                const bpm = Singer.MeterActions.setBPM(args[0], args[1], turtle, blk);
+                if (bpm !== null) {
+                    logo.notation.notationTempo(turtle, bpm, args[1]);
+                }
             }
 
             if (logo.inTempo) {
+                logo.tempo.BPMTurtles.push(activity.turtles.ithTurtle(turtle));
                 logo.tempo.BPMBlocks.push(blk);
-                logo.tempo.BPMs.push(activity.blocks.blockList[bpmnumberblock].text.text);
+                logo.tempo.BPMs.push(_tempoWidgetBPM(args[0], bpmnumberblock));
+                logo.tempo.beatValues.push(_tempoWidgetBeatValue(args[1]));
             }
         }
     }
@@ -1212,19 +1250,31 @@ function setupMeterBlocks(activity) {
             const tur = activity.turtles.ithTurtle(turtle);
 
             if (args.length === 3 && typeof args[0] === "number" && typeof args[1] === "number") {
+                // Same guard as Singer.MeterActions.setBPM: zero would make the
+                // notated tempo Infinity, and negatives give a nonsense tempo.
+                if (!Number.isFinite(args[0]) || args[0] <= 0) {
+                    activity.errorMsg(_("BPM must be a positive number."), blk);
+                    return [args[2], 1];
+                }
+
+                if (!Number.isFinite(args[1]) || args[1] <= 0) {
+                    activity.errorMsg(_("Beat value must be a positive number."), blk);
+                    return [args[2], 1];
+                }
+
                 let bpm = (args[0] * args[1]) / 0.25;
-                if (args[0] < 30) {
+                if (bpm < 30) {
                     activity.errorMsg(_("Beats per minute must be > 30."));
                     bpm = 30;
-                } else if (args[0] > 1000) {
+                } else if (bpm > 1000) {
                     activity.errorMsg(_("Maximum beats per minute is 1000."));
                     bpm = 1000;
                 }
 
-                logo.notation.notationTempo(turtle, args[0], args[1]);
+                logo.notation.notationTempo(turtle, (bpm * 0.25) / args[1], args[1]);
                 tur.singer.bpm.push(bpm);
 
-                const listenerName = "_bpm_" + turtle;
+                const listenerName = "_bpm_" + turtle + "_" + blk;
                 logo.setDispatchBlock(blk, turtle, listenerName);
 
                 const __listener = event => {
@@ -1298,7 +1348,7 @@ function setupMeterBlocks(activity) {
 
                 tur.singer.bpm.push(bpm);
 
-                const listenerName = "_bpm_" + turtle;
+                const listenerName = "_bpm_" + turtle + "_" + blk;
                 logo.setDispatchBlock(blk, turtle, listenerName);
 
                 const __listener = event => {
@@ -1367,8 +1417,12 @@ function setupMeterBlocks(activity) {
          */
         flow(args, logo, turtle, blk) {
             const arg0 = args[0];
-            if (args.length !== 1 || typeof args[0] !== "number" || arg0 < 0) {
+            if (args.length !== 1 || typeof args[0] !== "number") {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
+                return;
+            }
+            if (arg0 < 0) {
+                activity.errorMsg(_("Pickup value cannot be negative."), blk);
                 return;
             }
 
@@ -1447,7 +1501,10 @@ function setupMeterBlocks(activity) {
             }
 
             if (logo.insideMeterWidget) logo._meterBlock = blk;
-            if (logo.inMusicKeyboard) logo.musicKeyboard.meterArgs = args;
+            if (logo.inMusicKeyboard) {
+                const musicKeyboard = logo.musicKeyboardByTurtle?.[turtle] || logo.musicKeyboard;
+                musicKeyboard.meterArgs = args;
+            }
 
             Singer.MeterActions.setMeter(arg0, arg1, turtle);
         }

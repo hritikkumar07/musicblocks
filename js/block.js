@@ -17,13 +17,13 @@
    createjs, DEFAULTACCIDENTAL, DEFAULTDRUM, DEFAULTEFFECT,
    DEFAULTFILTERTYPE, DEFAULTINTERVAL, DEFAULTINVERT, DEFAULTMODE,
    DEFAULTNOISE, DEFAULTOSCILLATORTYPE, DEFAULTTEMPERAMENT,
-   DEFAULTVOICE, DEGREES, delayExecution, deleteTemperamentFromList,
+   announceToScreenReader, DEFAULTVOICE, DEGREES, delayExecution, deleteTemperamentFromList,
    DISABLEDFILLCOLOR, DISABLEDSTROKECOLOR, docById, DOUBLEFLAT,
    DOUBLESHARP, DRUMNAMES, EASTINDIANSOLFNOTES, EFFECTSNAMES,
-    EXPANDBUTTON, FILTERTYPES, FLAT, getDrumName, getDrumSynthName,
+    ErrorHandler, EXPANDBUTTON, FILTERTYPES, FLAT, getDrumName, getDrumSynthName,
    getModeNumbers, getNoiseName, getTemperament, getTemperamentKeys,
     getTemperamentsList, getTextWidth, hideDOMLabel, HIGHLIGHTSTROKECOLORS,
-   i18nSolfege, INVERTMODES, isCustomTemperament, last, MEDIASAFEAREA,
+    i18nSolfege, INVERTMODES, isCustomTemperament, isEquallyTempered, last, MEDIASAFEAREA,
    NATURAL, NOISENAMES, NSYMBOLS, NUMBERBLOCKDEFAULT, OSCTYPES,
    PALETTEFILLCOLORS, PALETTEHIGHLIGHTCOLORS, PALETTESTROKECOLORS,
    piemenuAccidentals, piemenuBasic, piemenuBlockContext,
@@ -32,8 +32,9 @@
    piemenuVoices, piemenuChords, platformColor, ProtoBlock, RSYMBOLS,
    retryWithBackoff, safeSVG, SCALENOTES, SHARP, SOLFATTRS, SOLFNOTES, splitScaleDegree,
    splitSolfege, STANDARDBLOCKHEIGHT, TEXTX, TEXTY,
-    topBlock, updateTemperaments, VALUETEXTX, DEFAULTCHORD, base64Encode,
-   VOICENAMES, WESTERN2EISOLFEGENAMES, _THIS_IS_TURTLE_BLOCKS_
+    updateTemperaments, VALUETEXTX, DEFAULTCHORD, base64Encode,
+   VOICENAMES, WESTERN2EISOLFEGENAMES, _THIS_IS_TURTLE_BLOCKS_,
+   widgetWindows, Turtle, ManagedTimer
  */
 
 /*
@@ -92,6 +93,24 @@ const STRINGLEN = 9;
  * @type {number}
  */
 const LONGPRESSTIME = 1500;
+
+/**
+ * Vertical flow dock types (including the switch/case docks), as opposed to argument docks.
+ * @type {Set<string>}
+ */
+const FLOW_DOCK_TYPES = new Set(["in", "out", "vspacein", "vspaceout", "casein", "caseout"]);
+
+/**
+ * Formats a localized template containing `%s` placeholders sequentially.
+ * @param {string} template - Translated string template.
+ * @param {...string} args - Replacement values.
+ * @returns {string}
+ * @private
+ */
+const _formatMessage = (template, ...args) => {
+    let idx = 0;
+    return template.replace(/%s/g, () => (idx < args.length ? args[idx++] : "%s"));
+};
 
 /**
  * Async function to create bitmap from SVG data.
@@ -165,6 +184,7 @@ class Block {
         this.loadComplete = false; // Has the block finished loading?
         this.label = null; // Editable textview in DOM.
         this.labelattr = null; // Editable textview in DOM.
+        this._boundExitKeyPressed = this._exitKeyPressed.bind(this);
         this.text = null; // A dynamically generated text label on block itself.
         this.value = null; // Value for number, text, and media blocks.
         this.privateData = null; // A block may have some private data,
@@ -213,9 +233,13 @@ class Block {
         this._labelLock = false;
         this._piemenuExitTime = null;
         this._triggerLongPress = false;
+        this._longPressButton = 0;
 
         // Don't trigger notes on top of each other.
         this._triggerLock = false;
+
+        // Manual accidental override from pitch pie menu (Issue #9003)
+        this.manualAccidental = null;
 
         // If we update the parameters of a meter block, we have extra
         // actions to attend to.
@@ -229,6 +253,7 @@ class Block {
         this._trashHoverScaled = false;
         this._trashHoverGroupState = null;
         this._dragPointerDown = false;
+        this.accessibleElement = null;
     }
 
     /**
@@ -445,7 +470,7 @@ class Block {
         if (this.disconnectedBitmap !== null && this.disconnectedHighlightBitmap !== null) {
             if (
                 !this.bitmap.visible &&
-                !this.highlightBitmap.visible &&
+                (this.highlightBitmap === null || !this.highlightBitmap.visible) &&
                 !this.disconnectedBitmap.visible &&
                 !this.disconnectedHighlightBitmap.visible
             ) {
@@ -453,18 +478,23 @@ class Block {
                     return true;
                 } else if (
                     !this.collapseBlockBitmap.visible &&
-                    !this.highlightCollapseBlockBitmap.visible
+                    (this.highlightCollapseBlockBitmap === null ||
+                        !this.highlightCollapseBlockBitmap.visible)
                 ) {
                     return true;
                 }
             }
         } else {
-            if (!this.bitmap.visible && !this.highlightBitmap.visible) {
+            if (
+                !this.bitmap.visible &&
+                (this.highlightBitmap === null || !this.highlightBitmap.visible)
+            ) {
                 if (this.collapseBlockBitmap === null) {
                     return true;
                 } else if (
                     !this.collapseBlockBitmap.visible &&
-                    !this.highlightCollapseBlockBitmap.visible
+                    (this.highlightCollapseBlockBitmap === null ||
+                        !this.highlightCollapseBlockBitmap.visible)
                 ) {
                     return true;
                 }
@@ -583,6 +613,7 @@ class Block {
         }
         this.label = null;
         this.labelattr = null;
+        this._removeAccessibleElement();
 
         if (this.container) {
             if (typeof this.container.removeAllEventListeners === "function") {
@@ -638,8 +669,8 @@ class Block {
             return;
         }
 
-        if (!this.container.visible) {
-            // block is hidden, so do nothing.
+        if (this.container === null || !this.container.visible) {
+            // block is hidden or uninitialized, so do nothing.
             return;
         }
 
@@ -653,8 +684,12 @@ class Block {
         }
 
         // Always hide the non-highlighted artwork.
-        this.container.visible = true;
-        this.bitmap.visible = false;
+        if (this.container !== null) {
+            this.container.visible = true;
+        }
+        if (this.bitmap !== null) {
+            this.bitmap.visible = false;
+        }
         if (this.disconnectedBitmap !== null) {
             this.disconnectedBitmap.visible = false;
         }
@@ -676,24 +711,30 @@ class Block {
             }
 
             // but not the uncollapsed highlighted artwork.
-            this.highlightBitmap.visible = false;
+            if (this.highlightBitmap !== null) {
+                this.highlightBitmap.visible = false;
+            }
             if (this.disconnectedHighlightBitmap !== null) {
                 this.disconnectedHighlightBitmap.visible = false;
             }
-
-            this.highlightBitmap.visible = false;
         } else {
             // Show the highlighted artwork.
             // If the block is disconnected, use the disconnected bitmap.
             if (this.isDisconnected()) {
-                this.disconnectedHighlightBitmap.visible = true;
-                this.highlightBitmap.visible = false;
+                if (this.disconnectedHighlightBitmap !== null) {
+                    this.disconnectedHighlightBitmap.visible = true;
+                }
+                if (this.highlightBitmap !== null) {
+                    this.highlightBitmap.visible = false;
+                }
             } else {
                 if (this.disconnectedHighlightBitmap !== null) {
                     this.disconnectedHighlightBitmap.visible = false;
                 }
 
-                this.highlightBitmap.visible = true;
+                if (this.highlightBitmap !== null) {
+                    this.highlightBitmap.visible = true;
+                }
             }
 
             // If it is an uncollapsed collapsable, make sure the
@@ -741,12 +782,16 @@ class Block {
         }
 
         // Always hide the highlighted artwork.
-        this.highlightBitmap.visible = false;
+        if (this.highlightBitmap !== null) {
+            this.highlightBitmap.visible = false;
+        }
         if (this.disconnectedHighlightBitmap !== null) {
             this.disconnectedHighlightBitmap.visible = false;
         }
 
-        this.container.visible = true;
+        if (this.container !== null) {
+            this.container.visible = true;
+        }
 
         // If it is a collapsed collapsable, unhighlight the collapsed state.
         if (this.collapsed) {
@@ -766,21 +811,31 @@ class Block {
             }
 
             // and not the uncollapsed artwork.
-            this.bitmap.visible = false;
+            if (this.bitmap !== null) {
+                this.bitmap.visible = false;
+            }
         } else {
             // If the block is disconnected, use the disconnected bitmap.
             if (this.isDisconnected()) {
-                this.disconnectedBitmap.visible = true;
-                this.bitmap.visible = false;
+                if (this.disconnectedBitmap !== null) {
+                    this.disconnectedBitmap.visible = true;
+                }
+                if (this.bitmap !== null) {
+                    this.bitmap.visible = false;
+                }
             } else {
                 if (this.disconnectedBitmap !== null) {
                     this.disconnectedBitmap.visible = false;
                 }
 
-                this.bitmap.visible = true;
+                if (this.bitmap !== null) {
+                    this.bitmap.visible = true;
+                }
             }
 
-            this.container.visible = true;
+            if (this.container !== null) {
+                this.container.visible = true;
+            }
 
             if (this.isCollapsible()) {
                 // There could be a race condition when making a
@@ -807,7 +862,7 @@ class Block {
     unhighlightSelectedBlocks(blk, selection) {
         if (selection) {
             this.blocks.unhighlight(blk, true);
-            if (!this.collapsed) {
+            if (!this.collapsed && this.disconnectedBitmap !== null) {
                 this.disconnectedBitmap.visible = true;
             }
             this.updateCache();
@@ -863,13 +918,11 @@ class Block {
                 this.container.setChildIndex(this.imageBitmap, zIndex);
             }
 
-            if (this.name === "start" || this.name === "drum") {
+            if (this.name === "start") {
                 // Rescale the decoration on the start blocks.
                 for (let t = 0; t < this.activity.turtles.getTurtleCount(); t++) {
                     if (this.activity.turtles.getTurtle(t).startBlock === this) {
-                        this.activity.turtles
-                            .getTurtle(t)
-                            .resizeDecoration(scale, this.bitmap.image.width);
+                        this.activity.turtles.getTurtle(t).resizeDecoration(scale, this.width);
                         this._ensureDecorationOnTop();
                         break;
                     }
@@ -963,7 +1016,8 @@ class Block {
                 case "equal":
                 case "greater":
                 case "less":
-                    obj = this.protoblock.generator(this.clampCount[0]);
+                    obj = this.protoblock.generator(this.clampCount[0], this.clampCount[1]);
+                    this.size += plusMinus;
                     break;
                 case "makeblock":
                 case "calcArg":
@@ -980,9 +1034,9 @@ class Block {
                     break;
                 default:
                     if (this.isArgBlock()) {
-                        obj = this.protoblock.generator(this.clampCount[0]);
+                        obj = this.protoblock.generator(this.clampCount[0], this.clampCount[1]);
                     } else if (this.isTwoArgBlock()) {
-                        obj = this.protoblock.generator(this.clampCount[0]);
+                        obj = this.protoblock.generator(this.clampCount[0], this.clampCount[1]);
                     } else {
                         obj = this.protoblock.generator();
                     }
@@ -1031,6 +1085,9 @@ class Block {
         this.width = obj[2];
         this.height = obj[3];
         this.hitHeight = obj[4];
+        if (this.blockIndex >= 0 && this.blocks._updateViewportGrid) {
+            this.blocks._updateViewportGrid(this.blockIndex);
+        }
     }
 
     /**
@@ -1367,7 +1424,7 @@ class Block {
             ) {
                 block_label = this.overrideName;
                 if (getTextWidth(block_label, "bold 20pt Sans") > TEXTWIDTH) {
-                    block_label = block_label.substr(0, STRINGLEN) + "...";
+                    block_label = block_label.slice(0, STRINGLEN) + "...";
                 }
             } else {
                 block_label = this.overrideName;
@@ -1398,6 +1455,9 @@ class Block {
             this.width = obj[2];
             this.height = obj[3];
             this.hitHeight = obj[4];
+            if (this.blockIndex >= 0 && this.blocks._updateViewportGrid) {
+                this.blocks._updateViewportGrid(this.blockIndex);
+            }
         }
         let artwork;
         if (this.protoblock.disabled) {
@@ -1508,6 +1568,9 @@ class Block {
                         break;
                     case "wrapmode":
                         this.value = "on";
+                        break;
+                    case "turtlekey":
+                        this.value = "pen size";
                 }
             }
 
@@ -1571,7 +1634,7 @@ class Block {
             }
 
             if (!this.hasWideLabel() && getTextWidth(label, "bold 20pt Sans") > TEXTWIDTH) {
-                label = label.substr(0, STRINGLEN) + "...";
+                label = label.slice(0, STRINGLEN) + "...";
             }
 
             this.text.text = label;
@@ -1591,7 +1654,7 @@ class Block {
             }
 
             // this.activity.refreshCanvas();
-            this.blocks.cleanupAfterLoad(this.name);
+            this.blocks.cleanupAfterLoad(this._loadGeneration);
         } else {
             // Some blocks, e.g., Start blocks and Action blocks can
             // collapse, so add an event handler.
@@ -1621,6 +1684,8 @@ class Block {
                     that.postProcess(that.postProcessArg);
                     that.postProcess = null;
                 }
+
+                that.blocks.cleanupAfterLoad(that._loadGeneration);
             };
 
             if (this.isCollapsible()) {
@@ -1651,7 +1716,6 @@ class Block {
             }
 
             that.activity.refreshCanvas();
-            that.blocks.cleanupAfterLoad(that.name);
             if (that.trash) {
                 that.collapseText.visible = false;
                 that.collapseButtonBitmap.visible = false;
@@ -1766,6 +1830,13 @@ class Block {
                             platformColor.blockText
                         );
                         break;
+                    case "chordbuilder":
+                        that.collapseText = new createjs.Text(
+                            _("chords"),
+                            fontSize + "px Sans",
+                            platformColor.blockText
+                        );
+                        break;
                     case "status":
                         that.collapseText = new createjs.Text(
                             _("status"),
@@ -1776,13 +1847,6 @@ class Block {
                     case "pitchdrummatrix":
                         that.collapseText = new createjs.Text(
                             _("drum mapper"),
-                            fontSize + "px Sans",
-                            platformColor.blockText
-                        );
-                        break;
-                    case "rhythmruler":
-                        that.collapseText = new createjs.Text(
-                            _("ruler"),
                             fontSize + "px Sans",
                             platformColor.blockText
                         );
@@ -1962,8 +2026,8 @@ class Block {
             }
         }
 
-        this.updateCache();
         this.activity.refreshCanvas();
+        this._removeAccessibleElement();
     }
 
     /**
@@ -2013,15 +2077,32 @@ class Block {
         if (!this.trash && !this.inCollapsed && this.container) {
             this.container.visible = true;
             this._viewportVisible = true;
+            if (this.blockIndex >= 0 && this.blocks._updateViewportGrid) {
+                this.blocks._updateViewportGrid(this.blockIndex);
+            }
             if (this.isCollapsible()) {
                 if (this.collapsed) {
-                    this.bitmap.visible = false;
-                    this.highlightBitmap.visible = false;
-                    this.collapseBlockBitmap.visible = true;
-                    this.highlightCollapseBlockBitmap.visible = false;
-                    this.collapseText.visible = true;
-                    this.expandButtonBitmap.visible = true;
-                    this.collapseButtonBitmap.visible = false;
+                    if (this.bitmap !== null) {
+                        this.bitmap.visible = false;
+                    }
+                    if (this.highlightBitmap !== null) {
+                        this.highlightBitmap.visible = false;
+                    }
+                    if (this.collapseBlockBitmap !== null) {
+                        this.collapseBlockBitmap.visible = true;
+                    }
+                    if (this.highlightCollapseBlockBitmap !== null) {
+                        this.highlightCollapseBlockBitmap.visible = false;
+                    }
+                    if (this.collapseText !== null) {
+                        this.collapseText.visible = true;
+                    }
+                    if (this.expandButtonBitmap !== null) {
+                        this.expandButtonBitmap.visible = true;
+                    }
+                    if (this.collapseButtonBitmap !== null) {
+                        this.collapseButtonBitmap.visible = false;
+                    }
                     if (this.disconnectedBitmap !== null) {
                         this.disconnectedBitmap.visible = false;
                     }
@@ -2033,41 +2114,67 @@ class Block {
                     // If the block is disconnected, use the
                     // disconnected bitmap.
                     if (this.isDisconnected()) {
-                        this.disconnectedBitmap.visible = true;
-                        this.bitmap.visible = false;
+                        if (this.disconnectedBitmap !== null) {
+                            this.disconnectedBitmap.visible = true;
+                        }
+                        if (this.bitmap !== null) {
+                            this.bitmap.visible = false;
+                        }
                     } else {
                         if (this.disconnectedBitmap !== null) {
                             this.disconnectedBitmap.visible = false;
                         }
 
-                        this.bitmap.visible = true;
+                        if (this.bitmap !== null) {
+                            this.bitmap.visible = true;
+                        }
                     }
 
-                    this.highlightBitmap.visible = false;
+                    if (this.highlightBitmap !== null) {
+                        this.highlightBitmap.visible = false;
+                    }
                     if (this.disconnectedHighlightBitmap !== null) {
                         this.disconnectedHighlightBitmap.visible = false;
                     }
 
-                    this.collapseBlockBitmap.visible = false;
-                    this.highlightCollapseBlockBitmap.visible = false;
-                    this.collapseText.visible = false;
-                    this.expandButtonBitmap.visible = false;
-                    this.collapseButtonBitmap.visible = true;
+                    if (this.collapseBlockBitmap !== null) {
+                        this.collapseBlockBitmap.visible = false;
+                    }
+                    if (this.highlightCollapseBlockBitmap !== null) {
+                        this.highlightCollapseBlockBitmap.visible = false;
+                    }
+                    if (this.collapseText !== null) {
+                        this.collapseText.visible = false;
+                    }
+                    if (this.expandButtonBitmap !== null) {
+                        this.expandButtonBitmap.visible = false;
+                    }
+                    if (this.collapseButtonBitmap !== null) {
+                        this.collapseButtonBitmap.visible = true;
+                    }
                 }
             } else {
                 // If the block is disconnected, use the disconnected bitmap.
                 if (this.isDisconnected()) {
-                    this.disconnectedBitmap.visible = true;
-                    this.bitmap.visible = false;
+                    if (this.disconnectedBitmap !== null) {
+                        this.disconnectedBitmap.visible = true;
+                    }
+                    if (this.bitmap !== null) {
+                        this.bitmap.visible = false;
+                    }
                 } else {
                     if (this.disconnectedBitmap !== null) {
                         this.disconnectedBitmap.visible = false;
                     }
 
-                    this.bitmap.visible = true;
+                    if (this.bitmap !== null) {
+                        this.bitmap.visible = true;
+                    }
                 }
 
-                this.highlightBitmap.visible = false;
+                if (this.highlightBitmap !== null) {
+                    this.highlightBitmap.visible = false;
+                }
                 if (this.disconnectedHighlightBitmap !== null) {
                     this.disconnectedHighlightBitmap.visible = false;
                 }
@@ -2075,6 +2182,7 @@ class Block {
 
             this.updateCache();
             this.activity.refreshCanvas();
+            this._setupAccessibleElement();
         }
     }
 
@@ -2249,8 +2357,8 @@ class Block {
         }
 
         // Two-argument blocks and expandable argument blocks need ARG layout updates
-        // when a child connects to their first argument slot (connection index 1)
-        if (connectionIndex === 1) {
+        // when a child connects to their first or second argument slot (connection index 1 or 2)
+        if (connectionIndex === 1 || connectionIndex === 2) {
             if (this.isTwoArgBlock() || (this.isArgBlock() && this.isExpandableBlock())) {
                 return "ARG";
             }
@@ -2295,20 +2403,29 @@ class Block {
     /**
      * Loads a thumbnail image onto the block.
      * @param {string} imagePath - The path to the image to load as a thumbnail.
+     * @param {object} [valueChangeReservation] - Reserved user-selection history entry.
      */
-    loadThumbnail(imagePath) {
+    loadThumbnail(imagePath, valueChangeReservation) {
         // Load an image thumbnail onto block.
         const thisBlock = this.blockIndex;
         const that = this;
+        this._thumbnailLoadGeneration = (this._thumbnailLoadGeneration || 0) + 1;
+        const loadGeneration = this._thumbnailLoadGeneration;
 
         if (this.blocks.blockList[thisBlock].value === null && imagePath === null) {
+            this.removeChildBitmap("media");
+            this.imageBitmap = null;
+            this.image = "images/load-media.svg";
+            this.updateCache();
+            this._addImage();
             return;
         }
         const image = new Image();
 
         image.onload = () => {
-            // Before adding new artwork, remove any old artwork.
-            that.removeChildBitmap("media");
+            if (loadGeneration !== that._thumbnailLoadGeneration) {
+                return;
+            }
 
             const bitmap = new createjs.Bitmap(image);
             bitmap.name = "media";
@@ -2330,11 +2447,11 @@ class Block {
             }
             // CRITICAL FIX: PRESERVE GIF
             const src = image.src || "";
+            let effectiveValue;
 
             if (src.startsWith("data:image/gif") || src.toLowerCase().endsWith(".gif")) {
                 // DO NOT cache GIF , keeps animation
-                that.value = src;
-                that.imageBitmap = bitmap;
+                effectiveValue = src;
             } else {
                 let bounds = myContainer.getBounds();
                 if (!bounds) {
@@ -2346,9 +2463,30 @@ class Block {
                     };
                 }
                 myContainer.cache(bounds.x, bounds.y, bounds.width, bounds.height);
-                that.value = myContainer.bitmapCache.getCacheDataURL();
-                that.imageBitmap = bitmap;
+                effectiveValue = myContainer.bitmapCache.getCacheDataURL();
             }
+
+            if (valueChangeReservation) {
+                if (!that._completeValueChange(valueChangeReservation, effectiveValue)) {
+                    if (loadGeneration === that._thumbnailLoadGeneration) {
+                        that.value = valueChangeReservation.action.oldValue;
+                    }
+                    return;
+                }
+            }
+
+            if (
+                valueChangeReservation &&
+                !that.blocks.actionHistory.includes(valueChangeReservation.action)
+            ) {
+                return;
+            }
+
+            // Before adding new artwork, remove any old artwork.
+            that.removeChildBitmap("media");
+            that.value = effectiveValue;
+            that.imageBitmap = bitmap;
+
             // Next, scale the bitmap for the thumbnail.
             that._positionMedia(
                 bitmap,
@@ -2359,11 +2497,124 @@ class Block {
             that.container.addChild(bitmap);
             that.updateCache();
         };
+        image.onerror = () => {
+            if (loadGeneration !== that._thumbnailLoadGeneration) {
+                return;
+            }
+
+            if (valueChangeReservation) {
+                that._cancelValueChange(valueChangeReservation);
+                that.value = valueChangeReservation.action.oldValue;
+            }
+        };
 
         if (imagePath === null) {
             image.src = this.value;
         } else {
             image.src = imagePath;
+        }
+    }
+
+    /**
+     * Records one completed user value change.
+     * @param {*} oldValue - Value before the edit.
+     * @param {*} newValue - Value after the edit.
+     * @param {string|null} oldText - Displayed text before the edit.
+     * @param {string|null} newText - Displayed text after the edit.
+     */
+    _recordValueChange(oldValue, newValue, oldText = null, newText = null) {
+        const valuesMatch =
+            oldValue === newValue ||
+            (Array.isArray(oldValue) &&
+                Array.isArray(newValue) &&
+                oldValue.length === newValue.length &&
+                oldValue.every((value, index) => value === newValue[index]));
+
+        if (
+            valuesMatch ||
+            !this.blocks.actionHistory ||
+            this.blocks.isUndoingOrRedoing ||
+            this.blockIndex < 0
+        ) {
+            return;
+        }
+
+        this.blocks.actionHistory.push({
+            type: "value_change",
+            blockId: this.blockIndex,
+            oldValue,
+            newValue,
+            oldText,
+            newText
+        });
+        this.blocks.redoActionHistory = [];
+    }
+
+    /**
+     * Reserves a history position while an asynchronous user edit completes.
+     * @param {*} oldValue - Value before the edit.
+     * @param {*} newValue - Provisional value selected by the user.
+     * @returns {object|null} Reserved action and prior redo history.
+     */
+    _reserveValueChange(oldValue, newValue) {
+        if (!this.blocks.actionHistory || this.blocks.isUndoingOrRedoing || this.blockIndex < 0) {
+            return null;
+        }
+
+        const action = {
+            type: "value_change",
+            blockId: this.blockIndex,
+            oldValue,
+            newValue,
+            oldText: null,
+            newText: null
+        };
+        const reservation = {
+            action,
+            redoActionHistory: this.blocks.redoActionHistory
+        };
+        this.blocks.actionHistory.push(action);
+        this.blocks.redoActionHistory = [];
+        return reservation;
+    }
+
+    /**
+     * Completes a reserved value change.
+     * @param {object} reservation - Reservation returned by _reserveValueChange.
+     * @param {*} newValue - Effective value after asynchronous processing.
+     * @returns {boolean} Whether the effective value changed.
+     */
+    _completeValueChange(reservation, newValue) {
+        if (reservation.action.oldValue === newValue) {
+            this._cancelValueChange(reservation);
+            return false;
+        }
+
+        reservation.action.newValue = newValue;
+        return true;
+    }
+
+    /**
+     * Removes an unused reservation and restores redo history when still safe.
+     * @param {object} reservation - Reservation returned by _reserveValueChange.
+     */
+    _cancelValueChange(reservation) {
+        const actionIndex = this.blocks.actionHistory.indexOf(reservation.action);
+        if (actionIndex === -1) {
+            const redoIndex = this.blocks.redoActionHistory.indexOf(reservation.action);
+            if (redoIndex !== -1) {
+                this.blocks.redoActionHistory.splice(redoIndex, 1);
+                if (this.blocks.redoActionHistory.length === 0) {
+                    this.blocks.redoActionHistory = reservation.redoActionHistory;
+                }
+            }
+            return;
+        }
+
+        const wasLatestAction = actionIndex === this.blocks.actionHistory.length - 1;
+        this.blocks.actionHistory.splice(actionIndex, 1);
+        if (wasLatestAction && this.blocks.redoActionHistory.length === 0) {
+            this.blocks.redoActionHistory = reservation.redoActionHistory;
         }
     }
 
@@ -2388,8 +2639,10 @@ class Block {
             openSvgAssetSelector(
                 // Callback when a built-in image is selected
                 function (dataURL) {
+                    const oldValue = that.value;
+                    const reservation = that._reserveValueChange(oldValue, dataURL);
                     that.value = dataURL;
-                    that.loadThumbnail(null);
+                    that.loadThumbnail(null, reservation);
                 },
                 // Callback when the user chooses to upload from device
                 function () {
@@ -2410,7 +2663,14 @@ class Block {
      */
     _doOpenMediaFromDevice(thisBlock) {
         const that = this;
-        const fileChooser = that.name === "media" ? docById("myMedia") : docById("audio");
+        let fileChooser;
+        if (that.name === "media") {
+            fileChooser = docById("myMedia");
+        } else if (that.name === "audiofile") {
+            fileChooser = docById("audioInput");
+        } else {
+            fileChooser = docById("myOpenAll");
+        }
 
         const __readerAction = () => {
             window.scroll(0, 0);
@@ -2419,12 +2679,17 @@ class Block {
             reader.onloadend = () => {
                 if (reader.result) {
                     if (that.name === "media") {
+                        const oldValue = that.value;
+                        const reservation = that._reserveValueChange(oldValue, reader.result);
                         that.value = reader.result;
-                        that.loadThumbnail(null);
+                        that.loadThumbnail(null, reservation);
                         fileChooser.value = "";
                         return;
                     }
-                    that.value = [fileChooser.files[0].name, reader.result];
+                    const oldValue = that.value;
+                    const newValue = [fileChooser.files[0].name, reader.result];
+                    that.value = newValue;
+                    that._recordValueChange(oldValue, newValue);
                     that.blocks.updateBlockText(thisBlock);
                     fileChooser.value = "";
                 }
@@ -2492,15 +2757,25 @@ class Block {
         this.collapsed = !isCollapsed;
 
         // These are the buttons to collapse/expand the stack.
-        this.collapseButtonBitmap.visible = isCollapsed;
-        this.expandButtonBitmap.visible = !isCollapsed;
+        if (this.collapseButtonBitmap !== null) {
+            this.collapseButtonBitmap.visible = isCollapsed;
+        }
+        if (this.expandButtonBitmap !== null) {
+            this.expandButtonBitmap.visible = !isCollapsed;
+        }
 
         // These are the collapse-state bitmaps.
-        this.collapseBlockBitmap.visible = !isCollapsed;
-        this.highlightCollapseBlockBitmap.visible = false;
-        this.collapseText.visible = !isCollapsed;
+        if (this.collapseBlockBitmap !== null) {
+            this.collapseBlockBitmap.visible = !isCollapsed;
+        }
+        if (this.highlightCollapseBlockBitmap !== null) {
+            this.highlightCollapseBlockBitmap.visible = false;
+        }
+        if (this.collapseText !== null) {
+            this.collapseText.visible = !isCollapsed;
+        }
 
-        if (this.isInlineCollapsible() && this.collapseText.visible) {
+        if (this.isInlineCollapsible() && this.collapseText !== null && this.collapseText.visible) {
             switch (this.name) {
                 case "newnote":
                     this._newNoteLabel();
@@ -2517,8 +2792,12 @@ class Block {
             }
         }
 
-        this.bitmap.visible = this.collapsed;
-        this.highlightBitmap.visible = false;
+        if (this.bitmap !== null) {
+            this.bitmap.visible = this.collapsed;
+        }
+        if (this.highlightBitmap !== null) {
+            this.highlightBitmap.visible = false;
+        }
         if (this.disconnectedBitmap !== null) {
             this.disconnectedBitmap.visible = false;
         }
@@ -2527,29 +2806,31 @@ class Block {
             this.disconnectedHighlightBitmap.visible = false;
         }
 
-        if (this.name === "action") {
-            // Label the collapsed block with the action label.
-            if (this.connections[1] !== null) {
-                let text = this.blocks.blockList[this.connections[1]].value;
-                if (getTextWidth(text, "bold 20pt Sans") > TEXTWIDTH) {
-                    text = text.substr(0, STRINGLEN) + "...";
+        if (this.collapseText !== null) {
+            if (this.name === "action") {
+                // Label the collapsed block with the action label.
+                if (this.connections[1] !== null) {
+                    let text = this.blocks.blockList[this.connections[1]].value;
+                    if (getTextWidth(text, "bold 20pt Sans") > TEXTWIDTH) {
+                        text = text.slice(0, STRINGLEN) + "...";
+                    }
+
+                    this.collapseText.text = text;
+                } else {
+                    this.collapseText.text = "";
                 }
-
-                this.collapseText.text = text;
-            } else {
-                this.collapseText.text = "";
             }
-        }
 
-        // Make sure the text is on top.
-        this.container.setChildIndex(this.collapseText, this.container.children.length - 1);
+            // Make sure the text is on top.
+            this.container.setChildIndex(this.collapseText, this.container.children.length - 1);
+        }
 
         if (this.isInlineCollapsible()) {
             // Only collapse the contents of the note block.
             this._toggle_inline(thisBlock, isCollapsed);
         } else {
             // Set collapsed state of all of the blocks in the drag group.
-            if (this.blocks.dragGroup.length > 0) {
+            if (this.blocks.dragGroup && this.blocks.dragGroup.length > 0) {
                 for (let b = 1; b < this.blocks.dragGroup.length; b++) {
                     const blk = this.blocks.dragGroup[b];
                     if (this.collapsed) {
@@ -2579,6 +2860,10 @@ class Block {
 
         this.updateCache();
         this.unhighlight();
+        if (typeof this.blocks._updateViewportGrid === "function") {
+            this.blocks._updateViewportGrid(thisBlock);
+        }
+        this._updateAccessibleElement();
         this.activity.refreshCanvas();
     }
 
@@ -2602,8 +2887,8 @@ class Block {
         while (c !== null) {
             lastIntervalBlock = c;
             const n = this.blocks.blockList[c].connections[1];
-            const cblock = this.blocks.blockList[n];
-            if (cblock.name === "number") {
+            const cblock = n === null ? null : this.blocks.blockList[n];
+            if (cblock !== null && cblock.name === "number") {
                 if (Math.abs(cblock.value) in intervalLabels) {
                     if (cblock.value < 0) {
                         intervals.push("-" + intervalLabels[-cblock.value]);
@@ -2647,6 +2932,8 @@ class Block {
                     const c1 = this.blocks.blockList[c].connections[1];
                     const c2 = this.blocks.blockList[c].connections[2];
                     if (
+                        c1 !== null &&
+                        c2 !== null &&
                         this.blocks.blockList[c1].name === "number" &&
                         this.blocks.blockList[c2].name === "number"
                     ) {
@@ -2690,6 +2977,8 @@ class Block {
                 const c1 = this.blocks.blockList[c].connections[1];
                 const c2 = this.blocks.blockList[c].connections[2];
                 if (
+                    c1 !== null &&
+                    c2 !== null &&
                     this.blocks.blockList[c1].name === "number" &&
                     this.blocks.blockList[c2].name === "number"
                 ) {
@@ -2726,10 +3015,13 @@ class Block {
             // are there more pitch blocks in this note?
             c = this.blocks.findFirstPitchBlock(last(this.blocks.blockList[c].connections));
             // Update the collapsed-block label.
-            if (c === null) {
-                this.collapseText.text = p + " | " + v;
+            const pitchLabel = c === null ? p : p + "...";
+            if (p === "") {
+                this.collapseText.text = v;
+            } else if (v === "") {
+                this.collapseText.text = pitchLabel;
             } else {
-                this.collapseText.text = p + "... | " + v;
+                this.collapseText.text = pitchLabel + " | " + v;
             }
         }
     }
@@ -2750,15 +3042,22 @@ class Block {
                 if (c1 !== null && c2 !== null && this.blocks.blockList[c2].name === "divide") {
                     const ci = this.blocks.blockList[c2].connections[1];
                     const cii = this.blocks.blockList[c2].connections[2];
+                    const b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                    const bi = ci !== null ? this.blocks.blockList[ci] : null;
+                    const bii = cii !== null ? this.blocks.blockList[cii] : null;
                     if (
-                        ci !== null &&
-                        cii !== null &&
-                        this.blocks.blockList[ci].name === "number" &&
-                        this.blocks.blockList[cii].name === "number"
+                        b1 &&
+                        bi &&
+                        bii &&
+                        b1.name === "number" &&
+                        bi.name === "number" &&
+                        bii.name === "number" &&
+                        bi.value !== 0
                     ) {
-                        v =
-                            (this.blocks.blockList[c1].value / this.blocks.blockList[ci].value) *
-                            this.blocks.blockList[cii].value;
+                        const calculated = (b1.value / bi.value) * bii.value;
+                        if (Number.isFinite(calculated)) {
+                            v = calculated;
+                        }
                     }
                 }
             }
@@ -2767,22 +3066,27 @@ class Block {
         c = this.connections[2];
         c = this.blocks.findFirstPitchBlock(c);
         const p = this._getPitch(c);
+        const hasValidTime = typeof v === "number" && Number.isFinite(v);
         if (c === null) {
-            this.collapseText.text = `${_("silence")} | ${v}`;
-        } else if (p === "" && v === "") {
+            this.collapseText.text = hasValidTime
+                ? `${_("silence")} | ${v.toFixed(0)}`
+                : _("silence");
+        } else if (p === "" && !hasValidTime) {
             this.collapseText.text = _("note value");
         } else {
             // Are there more pitch blocks in this note?
             c = this.blocks.findFirstPitchBlock(last(this.blocks.blockList[c].connections));
             // Update the collapsed-block label.
-            if (v !== "") {
-                if (c === null) {
-                    this.collapseText.text = p + " | " + v.toFixed(0);
+            const pitchLabel = c === null ? p : p + "...";
+            if (hasValidTime) {
+                const formattedTime = v.toFixed(0);
+                if (p === "") {
+                    this.collapseText.text = formattedTime;
                 } else {
-                    this.collapseText.text = p + "... | " + v.toFixed(0);
+                    this.collapseText.text = pitchLabel + " | " + formattedTime;
                 }
             } else {
-                this.collapseText.text = p + "...";
+                this.collapseText.text = pitchLabel;
             }
         }
     }
@@ -2793,23 +3097,25 @@ class Block {
      * @returns {string} - The pitch value.
      */
     _getPitch(c) {
-        if (c === null) {
+        if (c === null || !this.blocks.blockList[c]) {
             return "";
         }
 
-        let c1, c2;
+        let c1, c2, b1, b2;
         switch (this.blocks.blockList[c].name) {
             case "pitch":
                 c1 = this.blocks.blockList[c].connections[1];
                 c2 = this.blocks.blockList[c].connections[2];
-                if (this.blocks.blockList[c2].name === "number") {
-                    if (this.blocks.blockList[c1].name === "solfege") {
+                b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                b2 = c2 !== null ? this.blocks.blockList[c2] : null;
+                if (b1 && b2 && b2.name === "number") {
+                    if (b1.name === "solfege") {
                         // English reference for logic
                         const solfnotesRef = ["ti", "la", "sol", "fa", "mi", "re", "do"];
                         // Localized notes for display
                         const solfnotesLocalized = _("ti la sol fa mi re do").split(" ");
 
-                        const stripped = this.blocks.blockList[c1].value
+                        const stripped = b1.value
                             .replace(SHARP, "")
                             .replace(FLAT, "")
                             .replace(DOUBLESHARP, "")
@@ -2818,90 +3124,77 @@ class Block {
                         const i = solfnotesRef.indexOf(stripped);
                         if (i === -1) {
                             // fallback if note not found
-                            return stripped + " " + this.blocks.blockList[c2].value;
+                            return stripped + " " + b2.value;
                         }
 
-                        if (this.blocks.blockList[c1].value.includes(SHARP)) {
-                            return (
-                                solfnotesLocalized[i] +
-                                SHARP +
-                                " " +
-                                this.blocks.blockList[c2].value
-                            );
-                        } else if (this.blocks.blockList[c1].value.includes(FLAT)) {
-                            return (
-                                solfnotesLocalized[i] + FLAT + " " + this.blocks.blockList[c2].value
-                            );
-                        } else if (this.blocks.blockList[c1].value.includes(DOUBLESHARP)) {
-                            return (
-                                solfnotesLocalized[i] +
-                                DOUBLESHARP +
-                                " " +
-                                this.blocks.blockList[c2].value
-                            );
-                        } else if (this.blocks.blockList[c1].value.includes(DOUBLEFLAT)) {
-                            return (
-                                solfnotesLocalized[i] +
-                                DOUBLEFLAT +
-                                " " +
-                                this.blocks.blockList[c2].value
-                            );
+                        if (b1.value.includes(SHARP)) {
+                            return solfnotesLocalized[i] + SHARP + " " + b2.value;
+                        } else if (b1.value.includes(FLAT)) {
+                            return solfnotesLocalized[i] + FLAT + " " + b2.value;
+                        } else if (b1.value.includes(DOUBLESHARP)) {
+                            return solfnotesLocalized[i] + DOUBLESHARP + " " + b2.value;
+                        } else if (b1.value.includes(DOUBLEFLAT)) {
+                            return solfnotesLocalized[i] + DOUBLEFLAT + " " + b2.value;
                         } else {
-                            return solfnotesLocalized[i] + " " + this.blocks.blockList[c2].value;
+                            return solfnotesLocalized[i] + " " + b2.value;
                         }
-                    } else if (this.blocks.blockList[c1].name === "notename") {
-                        return (
-                            this.blocks.blockList[c1].value + " " + this.blocks.blockList[c2].value
-                        );
-                    } else if (this.blocks.blockList[c1].name === "scaledegree2") {
-                        const obj = splitScaleDegree(this.blocks.blockList[c1].value);
+                    } else if (b1.name === "notename") {
+                        return b1.value + " " + b2.value;
+                    } else if (b1.name === "scaledegree2") {
+                        const obj = splitScaleDegree(b1.value);
                         let note = obj[0];
                         if (obj[1] !== NATURAL) {
                             note += obj[1];
                         }
-                        return note + " " + this.blocks.blockList[c2].value;
+                        return note + " " + b2.value;
                     }
                 }
                 break;
             case "nthmodalpitch":
                 c1 = this.blocks.blockList[c].connections[1];
                 c2 = this.blocks.blockList[c].connections[2];
-                if (this.blocks.blockList[c2].name === "number") {
-                    if (this.blocks.blockList[c1].name === "number") {
-                        const degrees = DEGREES.split(" ");
-                        const i = this.blocks.blockList[c1].value;
-                        if (i >= 0 && i < degrees.length) {
-                            return degrees[i] + " " + this.blocks.blockList[c2].value;
-                        } else {
-                            return (
-                                this.blocks.blockList[c1].value +
-                                " " +
-                                this.blocks.blockList[c2].value
-                            );
-                        }
+                b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                b2 = c2 !== null ? this.blocks.blockList[c2] : null;
+                if (b1 && b2 && b1.name === "number" && b2.name === "number") {
+                    const degrees = DEGREES.split(" ");
+                    const idx = Math.round(Number(b1.value));
+                    if (idx >= 0 && idx < degrees.length) {
+                        return degrees[idx] + " " + b2.value;
+                    } else {
+                        return b1.value + " " + b2.value;
                     }
                 }
                 break;
             case "hertz":
                 c1 = this.blocks.blockList[c].connections[0];
-                if (this.blocks.blockList[c1].name === "number") {
-                    return this.blocks.blockList[c1].value + "HZ";
+                b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                if (b1 && b1.name === "number") {
+                    return b1.value + "HZ";
+                }
+                c1 = this.blocks.blockList[c].connections[1];
+                b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                if (b1 && b1.name === "number") {
+                    return b1.value + "HZ";
                 }
                 break;
             case "steppitch":
                 c1 = this.blocks.blockList[c].connections[1];
-                if (
-                    this.blocks.blockList[c1].name === "number" &&
-                    this.blocks.blockList[c1].value < 0
-                ) {
-                    //.TRANS: scalar step
-                    return `${_("down")} ${Math.abs(this.blocks.blockList[c1].value)}`;
-                } else return `${_("up")} ${this.blocks.blockList[c1].value}`;
+                b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                if (b1 && b1.name === "number") {
+                    if (b1.value < 0) {
+                        //.TRANS: scalar step
+                        return `${_("down")} ${Math.abs(b1.value)}`;
+                    } else {
+                        return `${_("up")} ${b1.value}`;
+                    }
+                }
+                break;
             case "pitchnumber":
                 c1 = this.blocks.blockList[c].connections[1];
-                if (this.blocks.blockList[c1].name === "number") {
+                b1 = c1 !== null ? this.blocks.blockList[c1] : null;
+                if (b1 && b1.name === "number") {
                     //.TRANS: pitch number
-                    return `${_("pitch")} ${this.blocks.blockList[c1].value}`;
+                    return `${_("pitch")} ${b1.value}`;
                 }
                 break;
             case "playdrum":
@@ -2911,6 +3204,7 @@ class Block {
             default:
                 return "";
         }
+        return "";
     }
 
     /**
@@ -2928,11 +3222,20 @@ class Block {
             this.blocks.findDragGroup(this.connections[1]);
             for (let b = 0; b < this.blocks.dragGroup.length; b++) {
                 const blk = this.blocks.dragGroup[b];
-                this.blocks.blockList[blk].container.visible = collapse;
-                if (collapse) {
-                    this.blocks.blockList[blk].inCollapsed = false;
-                } else {
-                    this.blocks.blockList[blk].inCollapsed = true;
+                const targetBlock = this.blocks.blockList[blk];
+                if (targetBlock) {
+                    targetBlock.container.visible = collapse;
+                    if (collapse) {
+                        targetBlock.inCollapsed = false;
+                        if (typeof targetBlock._setupAccessibleElement === "function") {
+                            targetBlock._setupAccessibleElement();
+                        }
+                    } else {
+                        targetBlock.inCollapsed = true;
+                        if (typeof targetBlock._removeAccessibleElement === "function") {
+                            targetBlock._removeAccessibleElement();
+                        }
+                    }
                 }
             }
         }
@@ -2942,19 +3245,31 @@ class Block {
             this.blocks.findDragGroup(this.connections[2]);
             for (let b = 0; b < this.blocks.dragGroup.length; b++) {
                 const blk = this.blocks.dragGroup[b];
-                // Look to see if the local parent block is collapsed.
-                const parent = this.blocks.insideInlineCollapsibleBlock(blk);
-                if (parent === null || !this.blocks.blockList[parent].collapsed) {
-                    this.blocks.blockList[blk].container.visible = collapse;
-                    if (collapse) {
-                        this.blocks.blockList[blk].inCollapsed = false;
+                const targetBlock = this.blocks.blockList[blk];
+                if (targetBlock) {
+                    // Look to see if the local parent block is collapsed.
+                    const parent = this.blocks.insideInlineCollapsibleBlock(blk);
+                    if (parent === null || !this.blocks.blockList[parent].collapsed) {
+                        targetBlock.container.visible = collapse;
+                        if (collapse) {
+                            targetBlock.inCollapsed = false;
+                            if (typeof targetBlock._setupAccessibleElement === "function") {
+                                targetBlock._setupAccessibleElement();
+                            }
+                        } else {
+                            targetBlock.inCollapsed = true;
+                            if (typeof targetBlock._removeAccessibleElement === "function") {
+                                targetBlock._removeAccessibleElement();
+                            }
+                        }
                     } else {
-                        this.blocks.blockList[blk].inCollapsed = true;
+                        // Parent is collapsed, so keep hidden.
+                        targetBlock.container.visible = false;
+                        targetBlock.inCollapsed = true;
+                        if (typeof targetBlock._removeAccessibleElement === "function") {
+                            targetBlock._removeAccessibleElement();
+                        }
                     }
-                } else {
-                    // Parent is collapsed, so keep hidden.
-                    this.blocks.blockList[blk].container.visible = false;
-                    this.blocks.blockList[blk].inCollapsed = true;
                 }
             }
         }
@@ -3112,6 +3427,7 @@ class Block {
         const thisBlock = this.blockIndex;
 
         this._calculateBlockHitArea();
+        this._setupAccessibleElement();
 
         this.container.on("mouseover", () => {
             _getStatic("contextWheelDiv").style.display = "none";
@@ -3135,6 +3451,7 @@ class Block {
         // This avoids redundant O(N) findDragGroup and O(D) rest2 chain walks
         // on every mouse move event (which fires 60+ times per second).
         let _dragHasRest2 = false;
+        let _dragSpatialGridDirty = false;
 
         /**
          * Handles the click event on the block container.
@@ -3142,7 +3459,35 @@ class Block {
          */
         this.container.on("click", event => {
             that.activity.closeHelpfulWheel();
+            const _scheduleDelayedRun = topBlock => {
+                const runCmd = () => {
+                    that.activity.logo.runLogoCommands(topBlock);
+                    that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
+                };
+                const timerManager =
+                    that.activity && that.activity.logo && that.activity.logo._timerManager;
+                if (timerManager && typeof timerManager.setTimeout === "function") {
+                    timerManager.setTimeout(runCmd, 250);
+                } else if (that.blocks && typeof that.blocks.setTimeout === "function") {
+                    that.blocks.setTimeout(runCmd, 250);
+                } else {
+                    setTimeout(runCmd, 250);
+                }
+            };
             // We might be able to check which button was clicked.
+            if (that._triggerLongPress) {
+                that._triggerLongPress = false;
+                if (
+                    event.nativeEvent &&
+                    typeof event.nativeEvent.stopImmediatePropagation === "function"
+                ) {
+                    event.nativeEvent.stopImmediatePropagation();
+                } else if (typeof event.stopPropagation === "function") {
+                    event.stopPropagation();
+                }
+                return;
+            }
+
             if ("nativeEvent" in event) {
                 if ("button" in event.nativeEvent && event.nativeEvent.button === 2) {
                     that.blocks.stageClick = true;
@@ -3155,13 +3500,11 @@ class Block {
                     piemenuBlockContext(that);
                     return;
                 } else if ("shiftKey" in event.nativeEvent && event.nativeEvent.shiftKey) {
+                    const topBlock = that.blocks.findTopBlock(thisBlock);
                     if (that.activity.turtles.running()) {
                         that.activity.logo.doStopTurtles();
 
-                        setTimeout(() => {
-                            that.activity.logo.runLogoCommands(topBlock);
-                            that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
-                        }, 250);
+                        _scheduleDelayedRun(topBlock);
                     } else {
                         that.activity.logo.runLogoCommands(topBlock);
                         that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
@@ -3183,9 +3526,15 @@ class Block {
             }
 
             locked = true;
-            setTimeout(() => {
-                locked = false;
-            }, 500);
+            if (that.blocks && typeof that.blocks.setTimeout === "function") {
+                that.blocks.setTimeout(() => {
+                    locked = false;
+                }, 500);
+            } else {
+                setTimeout(() => {
+                    locked = false;
+                }, 500);
+            }
 
             hideDOMLabel();
             that._checkWidgets(false);
@@ -3216,10 +3565,7 @@ class Block {
                         if (that.activity.turtles.running()) {
                             that.activity.logo.doStopTurtles();
 
-                            setTimeout(() => {
-                                that.activity.logo.runLogoCommands(topBlk);
-                                that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
-                            }, 250);
+                            _scheduleDelayedRun(topBlk);
                         } else {
                             that.activity.logo.runLogoCommands(topBlk);
                             that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
@@ -3236,10 +3582,7 @@ class Block {
                     if (that.activity.turtles.running()) {
                         that.activity.logo.doStopTurtles();
 
-                        setTimeout(() => {
-                            that.activity.logo.runLogoCommands(topBlk);
-                            that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
-                        }, 250);
+                        _scheduleDelayedRun(topBlk);
                     } else {
                         that.activity.logo.runLogoCommands(topBlk);
                         that.activity.toolbar.highlightStop(platformColor.stopIconcolor);
@@ -3255,18 +3598,37 @@ class Block {
         this.container.on("mousedown", event => {
             docById("contextWheelDiv").style.display = "none";
 
+            that._longPressButton =
+                event.nativeEvent && typeof event.nativeEvent.button === "number"
+                    ? event.nativeEvent.button
+                    : 0;
+
             // Reset any stale hover-scaling state from prior drags.
             this._trashHoverGroupState = null;
             this._dragPointerDown = true;
+            _dragSpatialGridDirty = false;
 
             // Track time for detecting long pause...
             that.blocks.mouseDownTime = new Date().getTime();
 
-            that.blocks.longPressTimeout = setTimeout(() => {
+            // Record original coordinates for undoing positional changes
+            that.blocks.dragStartX = that.container.x;
+            that.blocks.dragStartY = that.container.y;
+
+            const onLongPress = () => {
                 that.blocks.activeBlock = that.blockIndex;
                 that._triggerLongPress = true;
+                that.blocks.dragStartX = undefined;
+                that.blocks.dragStartY = undefined;
+                window._contextWheelIgnoreNextClick = that._longPressButton === 0;
+                window._contextWheelIgnoreNextMouseUp = true;
                 that.blocks.triggerLongPress();
-            }, LONGPRESSTIME);
+            };
+            if (that.blocks && typeof that.blocks.setTimeout === "function") {
+                that.blocks.longPressTimeout = that.blocks.setTimeout(onLongPress, LONGPRESSTIME);
+            } else {
+                that.blocks.longPressTimeout = setTimeout(onLongPress, LONGPRESSTIME);
+            }
 
             //hide the trash when block is being collapse or expand
             const hasColExpBtns = this.collapseButtonBitmap && this.expandButtonBitmap;
@@ -3278,6 +3640,8 @@ class Block {
                     this.expandButtonBitmap.getBounds().contains(localPoint.x, localPoint.y);
 
                 if (isColExpClick) {
+                    that.blocks.dragStartX = undefined;
+                    that.blocks.dragStartY = undefined;
                     that.activity.trashcan.hide();
                     return;
                 }
@@ -3353,6 +3717,11 @@ class Block {
             // Prevent the browser's default drag behavior
             event.nativeEvent.preventDefault();
 
+            // A long press opens the context menu instead of starting a drag.
+            if (that._triggerLongPress || that.blocks.getLongPressStatus()) {
+                return;
+            }
+
             // Don't allow silence block to be dragged out of a note.
             if (that.name === "rest2") {
                 return;
@@ -3393,7 +3762,7 @@ class Block {
                 }
             } else {
                 // Make it easier to select text on mobile.
-                setTimeout(() => {
+                const checkMoved = () => {
                     moved =
                         Math.abs(event.stageX / that.activity.getStageScale() - that.original.x) +
                             Math.abs(
@@ -3401,7 +3770,12 @@ class Block {
                             ) >
                             20 && !window.hasMouse;
                     getInput = !moved;
-                }, 200);
+                };
+                if (that.blocks && typeof that.blocks.setTimeout === "function") {
+                    that.blocks.setTimeout(checkMoved, 200);
+                } else {
+                    setTimeout(checkMoved, 200);
+                }
             }
 
             const oldX = that.container.x;
@@ -3442,7 +3816,11 @@ class Block {
             }
 
             if (that.blocks.longPressTimeout !== null) {
-                clearTimeout(that.blocks.longPressTimeout);
+                if (typeof that.blocks.clearTimeout === "function") {
+                    that.blocks.clearTimeout(that.blocks.longPressTimeout);
+                } else {
+                    clearTimeout(that.blocks.longPressTimeout);
+                }
                 that.blocks.longPressTimeout = null;
                 that.blocks.clearLongPress();
             }
@@ -3452,7 +3830,8 @@ class Block {
             }
 
             // Move the dragged block itself (batched — no checkBounds).
-            that.blocks.moveBlockRelativeBatched(thisBlock, dx, dy);
+            that.blocks.moveBlockRelativeBatched(thisBlock, dx, dy, true);
+            _dragSpatialGridDirty ||= dx !== 0 || dy !== 0;
 
             // If we are over the trash, warn the user.
             const overTrash = that.activity.trashcan.overTrashcan(
@@ -3464,6 +3843,29 @@ class Block {
             } else {
                 that.activity.trashcan.stopHighlightAnimation();
             }
+
+            // Visual dock snap indicator (throttled to ~60fps).
+            // 16ms corresponds to one frame at ~60fps (1000ms / 60 ≈ 16.6ms), preventing
+            // expensive spatial dock candidate scans on every high-frequency pointer move event.
+            const SNAP_CHECK_INTERVAL_MS = 16;
+            if (!overTrash && typeof that.blocks.findDockCandidate === "function") {
+                if (
+                    !that.blocks._lastSnapCheckTime ||
+                    now - that.blocks._lastSnapCheckTime >= SNAP_CHECK_INTERVAL_MS
+                ) {
+                    that.blocks._lastSnapCheckTime = now;
+                    const candidate = that.blocks.findDockCandidate(thisBlock);
+                    if (candidate && typeof that.blocks.showSnapIndicator === "function") {
+                        that.blocks.showSnapIndicator(candidate);
+                    } else if (typeof that.blocks.hideSnapIndicator === "function") {
+                        that.blocks.hideSnapIndicator();
+                    }
+                }
+            } else if (typeof that.blocks.hideSnapIndicator === "function") {
+                that.blocks._lastSnapCheckTime = 0;
+                that.blocks.hideSnapIndicator();
+            }
+
             if (that.isValueBlock() && that.name !== "media") {
                 // Ensure text is on top
                 that.container.setChildIndex(that.text, that.container.children.length - 1);
@@ -3476,7 +3878,7 @@ class Block {
                 for (let b = 0; b < cachedGroup.length; b++) {
                     const blk = cachedGroup[b];
                     if (blk !== thisBlock) {
-                        that.blocks.moveBlockRelativeBatched(blk, dx, dy);
+                        that.blocks.moveBlockRelativeBatched(blk, dx, dy, true);
                     }
                 }
             } else {
@@ -3486,7 +3888,7 @@ class Block {
                     for (let b = 0; b < that.blocks.dragGroup.length; b++) {
                         const blk = that.blocks.dragGroup[b];
                         if (b !== 0) {
-                            that.blocks.moveBlockRelativeBatched(blk, dx, dy);
+                            that.blocks.moveBlockRelativeBatched(blk, dx, dy, true);
                         }
                     }
                 }
@@ -3510,17 +3912,29 @@ class Block {
             if (that._dragPointerDown) {
                 // eslint-disable-next-line eqeqeq
                 if (that.blocks.longPressTimeout != null) {
-                    clearTimeout(that.blocks.longPressTimeout);
+                    if (typeof that.blocks.clearTimeout === "function") {
+                        that.blocks.clearTimeout(that.blocks.longPressTimeout);
+                    } else {
+                        clearTimeout(that.blocks.longPressTimeout);
+                    }
                     that.blocks.longPressTimeout = null;
                 }
                 that.blocks.clearLongPress();
                 return;
             }
 
+            if (!that.blocks.isBlockMoving && typeof that.blocks.hideSnapIndicator === "function") {
+                that.blocks.hideSnapIndicator();
+            }
+
             if (!that.blocks.getLongPressStatus()) {
                 that._mouseoutCallback(event, moved, haveClick, false, false);
             } else {
-                clearTimeout(that.blocks.longPressTimeout);
+                if (typeof that.blocks.clearTimeout === "function") {
+                    that.blocks.clearTimeout(that.blocks.longPressTimeout);
+                } else {
+                    clearTimeout(that.blocks.longPressTimeout);
+                }
                 that.blocks.longPressTimeout = null;
                 that.blocks.clearLongPress();
             }
@@ -3546,11 +3960,20 @@ class Block {
          */
         this.container.on("pressup", event => {
             that._dragPointerDown = false;
+            that.blocks._lastSnapCheckTime = 0;
+
+            if (typeof that.blocks.hideSnapIndicator === "function") {
+                that.blocks.hideSnapIndicator();
+            }
 
             if (!that.blocks.getLongPressStatus()) {
-                that._mouseoutCallback(event, moved, haveClick, false, true);
+                that._mouseoutCallback(event, moved, haveClick, false, true, _dragSpatialGridDirty);
             } else {
-                clearTimeout(that.blocks.longPressTimeout);
+                if (typeof that.blocks.clearTimeout === "function") {
+                    that.blocks.clearTimeout(that.blocks.longPressTimeout);
+                } else {
+                    clearTimeout(that.blocks.longPressTimeout);
+                }
                 that.blocks.longPressTimeout = null;
                 that.blocks.clearLongPress();
             }
@@ -3563,33 +3986,9 @@ class Block {
 
             // Clear cached drag state.
             _dragHasRest2 = false;
+            _dragSpatialGridDirty = false;
             moved = false;
             that._announced = false;
-        });
-        // Touch long-press to open context menu
-        this.container.on("touchstart", () => {
-            that.blocks.mouseDownTime = new Date().getTime();
-            that.blocks.longPressTimeout = setTimeout(() => {
-                that.blocks.activeBlock = thisBlock;
-                that._triggerLongPress = true;
-                that.blocks.triggerLongPress();
-            }, LONGPRESSTIME);
-        });
-
-        this.container.on("touchmove", () => {
-            if (that.blocks.longPressTimeout !== null) {
-                clearTimeout(that.blocks.longPressTimeout);
-                that.blocks.longPressTimeout = null;
-                that.blocks.clearLongPress();
-            }
-        });
-
-        this.container.on("touchend", () => {
-            if (that.blocks.longPressTimeout !== null) {
-                clearTimeout(that.blocks.longPressTimeout);
-                that.blocks.longPressTimeout = null;
-                that.blocks.clearLongPress();
-            }
         });
     }
 
@@ -3601,10 +4000,18 @@ class Block {
      * @param {boolean} haveClick - Indicates if a click event occurred.
      * @param {boolean} hideDOM - Indicates whether to hide DOM elements.
      * @param {boolean} dragEnded - Indicates whether this callback is from drag release.
+     * @param {boolean} spatialGridDirty - Indicates whether grid reconciliation was deferred.
      * Sets cursor style to default.
      * @returns {void}
      */
-    _mouseoutCallback(event, moved, haveClick, hideDOM, dragEnded = false) {
+    _mouseoutCallback(
+        event,
+        moved,
+        haveClick,
+        hideDOM,
+        dragEnded = false,
+        spatialGridDirty = false
+    ) {
         const thisBlock = this.blockIndex;
         if (!this.activity.logo.runningLilypond) {
             document.body.style.cursor = "default";
@@ -3615,13 +4022,22 @@ class Block {
             this._setDragGroupTrashHoverScale(false, 0, 0, true);
         }
 
+        if (spatialGridDirty) {
+            this.blocks.syncDragGroupSpatialGrid();
+            this.blocks._updateViewportCulling();
+        }
+
         // Always hide the trash when there is no block selected.
-        if (!moved) {
+        if (!moved || dragEnded) {
             this.activity.trashcan.hide();
         }
 
         if (this.blocks.longPressTimeout !== null) {
-            clearTimeout(this.blocks.longPressTimeout);
+            if (typeof this.blocks.clearTimeout === "function") {
+                this.blocks.clearTimeout(this.blocks.longPressTimeout);
+            } else {
+                clearTimeout(this.blocks.longPressTimeout);
+            }
             this.blocks.longPressTimeout = null;
             this.blocks.clearLongPress();
         }
@@ -3634,25 +4050,32 @@ class Block {
                     event.stageY / this.activity.getStageScale()
                 )
             ) {
-                if (this.activity.trashcan.isVisible) {
-                    this.blocks.sendStackToTrash(this);
-                    this.activity.textMsg(
-                        _(
-                            "You can restore deleted blocks from the trash with the Restore From Trash button."
-                        ),
-                        3000
-                    );
-                }
+                this.blocks.sendStackToTrash(this);
+                this.activity.textMsg(
+                    _(
+                        "You can restore deleted blocks from the trash with the Restore From Trash button."
+                    ),
+                    3000
+                );
             } else {
                 // Otherwise, process move.
                 // Also, keep track of the time of the last move.
                 this.blocks.mouseDownTime = new Date().getTime();
-                this.blocks.blockMoved(thisBlock);
-
-                // Just in case the blocks are not properly docked after
-                // the move (workaround for issue #38 -- Blocks fly
-                // apart). Still need to get to the root cause.
-                this.blocks.adjustDocks(this.blockIndex, true);
+                const moveResult = this.blocks.blockMoved(thisBlock);
+                if (moveResult && typeof moveResult.then === "function") {
+                    moveResult.then(() => {
+                        if (!this.blocks || !this.blocks.blockList || this.blockIndex < 0) {
+                            return;
+                        }
+                        const topBlock =
+                            typeof this.blocks.findTopBlock === "function"
+                                ? this.blocks.findTopBlock(this.blockIndex)
+                                : this.blockIndex;
+                        this.blocks.adjustDocks(topBlock ?? this.blockIndex, true);
+                    });
+                } else {
+                    this.blocks.adjustDocks(this.blockIndex, true);
+                }
             }
         } else if (this.hasValueDrivenLabel() || ["media", "loadFile"].includes(this.name)) {
             if (!haveClick) {
@@ -3668,6 +4091,11 @@ class Block {
                     }
                 }
             }
+        }
+
+        if (dragEnded) {
+            this.blocks.dragStartX = undefined;
+            this.blocks.dragStartY = undefined;
         }
 
         if (hideDOM) {
@@ -3864,6 +4292,7 @@ class Block {
     _changeLabel() {
         const that = this;
         this._capturedInitialValue = this.value;
+        this._capturedInitialText = this.text ? this.text.text : null;
         const x = this.container.x;
         const y = this.container.y;
 
@@ -3906,23 +4335,6 @@ class Block {
 
         const labelElem = _getStatic("labelDiv");
 
-        const safetext = text => {
-            // Best to avoid using these special characters in text strings
-            // without first converting them to their "safe" form.
-            const table = {
-                "<": "lt",
-                ">": "gt",
-                '"': "quot",
-                "'": "apos",
-                "&": "amp",
-                "\r": "#10",
-                "\n": "#13"
-            };
-            return text.toString().replace(/[<>"'\r\n&]/g, chr => {
-                return "&" + table[chr] + ";";
-            });
-        };
-
         if (this.name === "text") {
             // Create a new input element for this block
             const el = document.createElement("input");
@@ -3939,7 +4351,7 @@ class Block {
             labelElem.appendChild(el);
 
             this.label = el;
-            this.label.value = safetext(labelValue);
+            this.label.value = labelValue;
             this.label.style.display = "";
             labelElem.classList.add("hasKeyboard");
 
@@ -3962,54 +4374,65 @@ class Block {
                 piemenuPitches(this, scalenotes_, SCALENOTES, SOLFATTRS, obj[0], obj[1]);
             }
         } else if (this.name === "customNote") {
-            if (!this.activity.logo.customTemperamentDefined) {
-                // If custom temperament is not defined by user, then
-                // custom temperament is supposed to be equal
-                // temperament.
-                obj = splitSolfege(this.value);
-                const solfnotes_ = _("ti la sol fa mi re do").split(" ");
-
-                if (this.piemenuOKtoLaunch()) {
-                    piemenuPitches(this, solfnotes_, SOLFNOTES, SOLFATTRS, obj[0], obj[1]);
+            const keys = getTemperamentKeys();
+            const noteLabels = {};
+            const customLabels = [];
+            for (let i = 0; i < keys.length; i++) {
+                const temperament = getTemperament(keys[i]);
+                // Only add valid custom temperaments with note definitions to noteLabels
+                if (
+                    isCustomTemperament(keys[i]) &&
+                    temperament &&
+                    !isEquallyTempered(keys[i]) &&
+                    temperament["0"] &&
+                    Array.isArray(temperament["0"])
+                ) {
+                    customLabels.push(keys[i]);
+                    noteLabels[keys[i]] = temperament;
                 }
+            }
+            if (!customLabels.length) {
+                const defaultCustom = {
+                    0: [1, "C", 4],
+                    1: [1.189, "D#", 4],
+                    2: [1.334, "F", 4],
+                    3: [1.498, "G", 4],
+                    4: [1.781, "A#", 4],
+                    pitchNumber: 5
+                };
+                customLabels.push("custom");
+                noteLabels["custom"] = defaultCustom;
+                const currentCustom = getTemperament("custom");
+                if (!currentCustom || !currentCustom["0"] || !Array.isArray(currentCustom["0"])) {
+                    addTemperamentToDictionary("custom", defaultCustom);
+                }
+            }
+            let selectedCustom;
+            if (this.customID !== null && customLabels.includes(this.customID)) {
+                selectedCustom = this.customID;
             } else {
-                const keys = getTemperamentKeys();
-                const noteLabels = {};
-                const customLabels = [];
-                for (let i = 0; i < keys.length; i++) {
-                    const temperament = getTemperament(keys[i]);
-                    // Only add valid temperaments to noteLabels
-                    if (temperament && typeof temperament === "object") {
-                        noteLabels[keys[i]] = temperament;
-                    }
-                    if (isCustomTemperament(keys[i]) && temperament && !temperament.isEDO) {
-                        customLabels.push(keys[i]);
-                    }
-                }
-                let selectedCustom;
-                if (this.customID !== null) {
-                    selectedCustom = this.customID;
-                } else {
-                    selectedCustom = customLabels[0];
-                }
+                selectedCustom = customLabels[0];
+            }
 
-                if (this.value !== null) {
-                    selectedNote = this.value;
+            if (this.value !== null) {
+                selectedNote = this.value;
+            } else {
+                // Ensure we have a valid temperament before accessing its properties
+                const selectedTemperament =
+                    noteLabels[selectedCustom] || getTemperament(selectedCustom);
+                if (
+                    selectedTemperament &&
+                    selectedTemperament["0"] &&
+                    selectedTemperament["0"][1]
+                ) {
+                    selectedNote = selectedTemperament["0"][1];
                 } else {
-                    // Ensure we have a valid temperament before accessing its properties
-                    const selectedTemperament = getTemperament(selectedCustom);
-                    if (
-                        selectedTemperament &&
-                        selectedTemperament["0"] &&
-                        selectedTemperament["0"][1]
-                    ) {
-                        selectedNote = selectedTemperament["0"][1];
-                    } else {
-                        // Fallback to a default note
-                        selectedNote = "C";
-                    }
+                    // Fallback to a default note
+                    selectedNote = "C";
                 }
+            }
 
+            if (this.piemenuOKtoLaunch()) {
                 piemenuCustomNotes(this, noteLabels, customLabels, selectedCustom, selectedNote);
             }
         } else if (this.name === "eastindiansolfege") {
@@ -4112,7 +4535,7 @@ class Block {
                 if (!EFFECTSNAMES.includes(DRUMNAMES[i][1])) {
                     const label = _(DRUMNAMES[i][1]);
                     if (getTextWidth(label, "bold 30pt Sans") > 400) {
-                        drumLabels.push(label.substr(0, 8) + "...");
+                        drumLabels.push(label.slice(0, 8) + "...");
                     } else {
                         drumLabels.push(label);
                     }
@@ -4143,7 +4566,7 @@ class Block {
                 if (EFFECTSNAMES.includes(DRUMNAMES[i][1])) {
                     const label = _(DRUMNAMES[i][1]);
                     if (getTextWidth(label, "Bold 30pt Sans") > 400) {
-                        effectLabels.push(label.substr(0, 8) + "...");
+                        effectLabels.push(label.slice(0, 8) + "...");
                     } else {
                         effectLabels.push(label);
                     }
@@ -4214,7 +4637,7 @@ class Block {
 
                 const label = _(VOICENAMES[i][1]);
                 if (getTextWidth(label, "bold 30pt Sans") > 400) {
-                    voiceLabels.push(label.substr(0, 8) + "...");
+                    voiceLabels.push(label.slice(0, 8) + "...");
                 } else {
                     voiceLabels.push(label);
                 }
@@ -4243,7 +4666,7 @@ class Block {
             for (let i = 0; i < NOISENAMES.length; i++) {
                 const label = NOISENAMES[i][0];
                 if (getTextWidth(label, "bold 30pt Sans") > 600) {
-                    noiseLabels.push(label.substr(0, 16) + "...");
+                    noiseLabels.push(label.slice(0, 16) + "...");
                 } else {
                     noiseLabels.push(label);
                 }
@@ -4374,6 +4797,14 @@ class Block {
                 wrapValues.push(WRAPMODES[i][1]);
             }
             piemenuBasic(this, wrapLabels, wrapValues, selectedWrap);
+        } else if (this.name === "turtlekey") {
+            const keys = Turtle.DictActions.TurtleKeys();
+            piemenuBasic(
+                this,
+                keys.map(key => _(key)),
+                keys,
+                this.value !== null ? this.value : "pen size"
+            );
         } else {
             // If the number block is connected to a pitch block, then
             // use the pie menu for octaves. Other special cases as well.
@@ -4462,7 +4893,7 @@ class Block {
                         let temperament;
                         for (let i = 0; i < this.blocks.blockList.length; i++) {
                             if (
-                                this.blocks.blockList[i].name === "settemperament" &&
+                                this.blocks.blockList[i]?.name === "settemperament" &&
                                 this.blocks.blockList[i].connections[0] !== null
                             ) {
                                 const index = this.blocks.blockList[i].connections[1];
@@ -4513,7 +4944,7 @@ class Block {
                 labelElem.appendChild(el);
 
                 this.label = el;
-                this.label.value = safetext(labelValue);
+                this.label.value = labelValue;
                 labelElem.classList.add("hasKeyboard");
 
                 // set the position of cursor to the end (for number value)
@@ -4580,7 +5011,7 @@ class Block {
              * @returns {void}
              */
             let __keypress = event => {
-                if ([13, 10, 9].includes(event.keyCode)) {
+                if (["Enter", "Tab"].includes(event.key)) {
                     __blur(event);
                 }
             };
@@ -4615,11 +5046,16 @@ class Block {
             }
 
             // Firefox fix
-            setTimeout(() => {
+            const focusLabel = () => {
                 that.label.style.display = "";
                 that.label.focus();
                 focused = true;
-            }, 100);
+            };
+            if (this.blocks && typeof this.blocks.setTimeout === "function") {
+                this.blocks.setTimeout(focusLabel, 100);
+            } else {
+                setTimeout(focusLabel, 100);
+            }
         }
     }
 
@@ -4630,10 +5066,14 @@ class Block {
      * @returns {void}
      */
     _exitKeyPressed(event) {
-        if ([13, 10, 9].includes(event.keyCode)) {
+        if (["Enter", "Tab"].includes(event.key)) {
             this._labelChanged(true, false);
             event.preventDefault();
-            this.label.removeEventListener("keypress", this._exitKeyPressed);
+            this.label.removeEventListener(
+                "keypress",
+                this._boundExitKeyPressed || this._exitKeyPressed
+            );
+            docById("labelDiv").classList.remove("hasKeyboard");
         }
     }
 
@@ -4643,6 +5083,14 @@ class Block {
      * @returns {boolean} - True if pie menu is okay to launch, false otherwise.
      */
     piemenuOKtoLaunch() {
+        // The drawing libraries are fetched in the background once the app is
+        // up (see loadPieMenuLibs in loader.js). Declining here for the short
+        // window before they land keeps an early click harmless: this method
+        // already exists to say "not right now".
+        if (typeof wheelnav === "undefined" || typeof Raphael === "undefined") {
+            return false;
+        }
+
         if (this._piemenuExitTime === null) {
             return true;
         }
@@ -4651,44 +5099,28 @@ class Block {
     }
 
     /**
-     * Checks and reinitializes widget windows if their labels are changed.
-     * @param {boolean} closeInput - Flag indicating whether to close input.
+     * Reinitialize an open widget when a block in its stack changes.
+     * Uses widgetWindows.REINIT_WIDGET_TITLES; only locks after a real
+     * title/staticLabels match so unrelated open widgets cannot block.
+     * @param {boolean} closeInput - Skip when true.
      */
     _checkWidgets(closeInput) {
-        // Detect if label is changed, then reinit widget windows
-        // if they are open.
         const thisBlock = this.blockIndex;
         const topBlock = this.blocks.findTopBlock(thisBlock);
         const widgetTitle = document.getElementsByClassName("wftTitle");
         let lockInit = false;
         if (closeInput === false) {
+            const topProto = this.blocks.blockList[topBlock].protoblock;
+            const topLabel =
+                topProto && topProto.staticLabels ? topProto.staticLabels[0] : undefined;
             for (let i = 0; i < widgetTitle.length; i++) {
-                if (lockInit === false) {
-                    switch (widgetTitle[i].innerHTML) {
-                        case "oscilloscope":
-                        case "tempo":
-                        case "rhythm maker":
-                        case "pitch slider":
-                        case "pitch staircase":
-                        case "status":
-                        case "phrase maker":
-                        case "lego bricks":
-                        case "custom mode":
-                        case "music keyboard":
-                        case "pitch drum":
-                        case "meter":
-                        case "temperament":
-                        case "mode":
-                        case "timbre":
-                            lockInit = true;
-                            if (
-                                this.blocks.blockList[topBlock].protoblock.staticLabels[0] ===
-                                widgetTitle[i].innerHTML
-                            ) {
-                                this.blocks.reInitWidget(topBlock, 1500);
-                            }
-                            break;
-                    }
+                if (lockInit) {
+                    break;
+                }
+                const title = widgetTitle[i].textContent;
+                if (widgetWindows.isReinitWidgetTitle(title) && topLabel === title) {
+                    lockInit = true;
+                    this.blocks.reInitWidget(topBlock, 1500);
                 }
             }
         }
@@ -4714,6 +5146,12 @@ class Block {
 
         const hasInitialValue = typeof this._capturedInitialValue !== "undefined";
         const oldValue = hasInitialValue ? this._capturedInitialValue : this.value;
+        const oldText = hasInitialValue
+            ? this._capturedInitialText
+            : this.text
+              ? this.text.text
+              : null;
+        const commitLabelEdit = closeInput || notPieMenu === false;
 
         if (closeInput) {
             this.label.style.display = "none";
@@ -4731,6 +5169,28 @@ class Block {
 
         let newValue = this.label.value;
 
+        // Trim a Store in / Box name when the edit is committed. Leave the
+        // field alone while typing so a name like "my box" can still be entered.
+        if (closeInput && this.name === "text" && typeof newValue === "string") {
+            const parentIndex = this.connections[0];
+            const parent =
+                parentIndex !== null && this.blocks && this.blocks.blockList
+                    ? this.blocks.blockList[parentIndex]
+                    : null;
+            if (
+                parent &&
+                (parent.name === "storein" || parent.name === "box") &&
+                parent.connections &&
+                parent.connections[1] === this.blockIndex
+            ) {
+                const trimmed = newValue.trim();
+                if (trimmed.length > 0 && trimmed !== newValue) {
+                    newValue = trimmed;
+                    this.label.value = trimmed;
+                }
+            }
+        }
+
         if (this.labelattr !== null) {
             const attrValue = this.labelattr.value;
             switch (attrValue) {
@@ -4747,7 +5207,7 @@ class Block {
 
         let c = this.connections[0];
 
-        if (oldValue === newValue) {
+        if (oldValue === newValue && this.value === newValue) {
             // Nothing to do in this case.
             this._labelLock = false;
 
@@ -4757,11 +5217,18 @@ class Block {
             const requiresUpdate = isText && (parentName === "storein" || parentName === "action");
 
             if (!requiresUpdate) {
+                if (commitLabelEdit) {
+                    delete this._capturedInitialValue;
+                    delete this._capturedInitialText;
+                }
                 return;
             }
         }
 
         c = this.connections[0];
+        // Capture the value the user actually typed before any collision resolution
+        // so the second action switch can always detect a user-initiated rename.
+        const typedActionValue = newValue;
         if (this.name === "text" && c !== null) {
             const cblock = this.blocks.blockList[c];
             let uniqueValue;
@@ -4769,22 +5236,28 @@ class Block {
                 case "action":
                     {
                         const isNameChanged = oldValue !== newValue;
-                        if (isNameChanged) {
+                        if (isNameChanged && commitLabelEdit) {
                             this.blocks.palettes.removeActionPrototype(oldValue);
                         }
 
-                        // Ensure new name is unique.
-                        const validatedName = this.blocks.findUniqueActionName(newValue, c);
-                        if (validatedName !== newValue) {
-                            newValue = validatedName;
-                            this.value = newValue;
-                            let label = this.value.toString();
-                            if (getTextWidth(label, "bold 20pt Sans") > TEXTWIDTH) {
-                                label = label.substr(0, STRINGLEN) + "...";
+                        // Ensure new name is unique upon committing the edit.
+                        if (commitLabelEdit) {
+                            const validatedName = this.blocks.findUniqueActionName(newValue, c);
+                            if (validatedName !== newValue) {
+                                // Notify the user that their chosen name was already taken.
+                                this.activity.errorMsg(
+                                    `${_("Renaming")} "${newValue}" ${_("to avoid name collision")}: "${validatedName}"`
+                                );
+                                newValue = validatedName;
+                                this.value = newValue;
+                                let label = this.value.toString();
+                                if (getTextWidth(label, "bold 20pt Sans") > TEXTWIDTH) {
+                                    label = label.slice(0, STRINGLEN) + "...";
+                                }
+                                this.text.text = label;
+                                this.label.value = newValue;
+                                this.updateCache();
                             }
-                            this.text.text = label;
-                            this.label.value = newValue;
-                            this.updateCache();
                         }
                     }
                     break;
@@ -4813,7 +5286,7 @@ class Block {
                     // eslint-disable-next-line no-case-declarations
                     let label = this.value.toString();
                     if (getTextWidth(label, "bold 20pt Sans") > TEXTWIDTH) {
-                        label = label.substr(0, STRINGLEN) + "...";
+                        label = label.slice(0, STRINGLEN) + "...";
                     }
                     this.text.text = label;
                     this.label.value = newValue;
@@ -4907,10 +5380,10 @@ class Block {
 
         if (!this.hasWideLabel() && getTextWidth(label, "bold 20pt Sans") > TEXTWIDTH) {
             let slen = label.length - 5;
-            let nlabel = "" + label.substr(0, slen) + "...";
+            let nlabel = "" + label.slice(0, slen) + "...";
             while (getTextWidth(nlabel, "bold 20pt Sans") > TEXTWIDTH) {
                 slen -= 1;
-                nlabel = "" + label.substr(0, slen) + "...";
+                nlabel = "" + label.slice(0, slen) + "...";
                 // const foo = getTextWidth(nlabel, "bold 20pt Sans");
                 if (slen <= STRINGLEN) {
                     break;
@@ -4937,7 +5410,9 @@ class Block {
             switch (cblock.name) {
                 case "action":
                     {
-                        const isNameChanged = oldValue !== newValue;
+                        // Use typedActionValue so a collision-resolved rename (where the
+                        // resolved name equals oldValue) still triggers a palette refresh.
+                        const isNameChanged = oldValue !== typedActionValue;
                         if (isNameChanged && closeInput) {
                             this.blocks.renameDos(oldValue, newValue);
 
@@ -5034,6 +5509,608 @@ class Block {
         // Load the synth for the selected drum.
         if (["drumname", "effectsname", "voicename", "noisename"].includes(this.name)) {
             this.activity.logo.synth.loadSynth(0, getDrumSynthName(this.value));
+        }
+
+        if (commitLabelEdit) {
+            this._recordValueChange(
+                oldValue,
+                this.value,
+                oldText,
+                this.text ? this.text.text : null
+            );
+            delete this._capturedInitialValue;
+            delete this._capturedInitialText;
+        }
+        this._updateAccessibleElement();
+    }
+
+    /**
+     * Get or create the accessible container for workspace blocks.
+     * @static
+     * @returns {HTMLElement|null}
+     */
+    static getAccessibleContainer() {
+        if (typeof document === "undefined" || !document.getElementById) {
+            return null;
+        }
+        let container = document.getElementById("accessibleBlocks");
+        if (!container && typeof document.createElement === "function") {
+            container = document.createElement("div");
+            container.id = "accessibleBlocks";
+            container.className = "visually-hidden";
+            container.setAttribute("role", "region");
+            container.setAttribute("aria-label", "Workspace Blocks");
+            container.style.cssText =
+                "position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;";
+            const parent = document.getElementById("canvasContainer") || document.body;
+            if (parent && typeof parent.appendChild === "function") {
+                parent.appendChild(container);
+            }
+        }
+        return container;
+    }
+
+    /**
+     * Get an accessible descriptive label for assistive technology.
+     * @returns {string}
+     */
+    getAccessibleLabel() {
+        const name =
+            (this.overrideName && this.name !== "outputtools" && this.overrideName) ||
+            (this.protoblock && this.protoblock.staticLabels && this.protoblock.staticLabels[0]) ||
+            this.name ||
+            "block";
+        // A start block carries its turtle number, which means nothing to a listener.
+        if (this.name === "start") {
+            return `${name} block`;
+        }
+        // A file block holds [filename, contents], and the contents can be a data URL or the
+        // whole text of the file, so announce only the filename.
+        let value = this.value;
+        if (["audiofile", "loadFile"].includes(this.name) && Array.isArray(value)) {
+            value = value.slice(0, 1);
+        }
+        // Other blocks can hold a list of values, such as a sample's [name, dataURL, pitch,
+        // octave]. Announce every part except empty ones and data: or blob: URLs (a recorded
+        // sample keeps its blob: URL as both name and data).
+        const parts = (Array.isArray(value) ? value : [value]).filter(
+            part =>
+                part !== null &&
+                part !== undefined &&
+                part !== "" &&
+                !(typeof part === "string" && /^(data|blob):/.test(part))
+        );
+        if (parts.length > 0) {
+            return `${name}, value: ${parts.join(", ")}`;
+        }
+        return `${name} block`;
+    }
+
+    /**
+     * Programmatically activate this block (simulates canvas click).
+     * @returns {void}
+     */
+    activate() {
+        if (!this.container) {
+            return;
+        }
+        const scale =
+            this.activity && typeof this.activity.getStageScale === "function"
+                ? this.activity.getStageScale()
+                : 1;
+        const event = {
+            type: "click",
+            stageX: ((this.container.x || 0) + 50) * scale,
+            stageY: ((this.container.y || 0) + 10) * scale,
+            nativeEvent: {}
+        };
+        if (typeof this.container.dispatchEvent === "function") {
+            this.container.dispatchEvent(event);
+        }
+    }
+
+    /**
+     * Announces a message to screen readers when the announcer helper is available.
+     * @param {string} msg - Message to announce.
+     * @param {{interrupt?: boolean}} [options] - Passed to announceToScreenReader.
+     * @private
+     * @returns {void}
+     */
+    _announceScreenReader(msg, options = { interrupt: false }) {
+        if (typeof announceToScreenReader === "function") {
+            announceToScreenReader(msg, options);
+        }
+    }
+
+    /**
+     * Formats a keyboard drop target into a whole-sentence screen-reader label.
+     * @param {{ targetBlock?: number, connectionIndex?: number, ownStack?: boolean }} target
+     * @private
+     * @returns {string}
+     */
+    _formatKeyboardDropTarget(target) {
+        if (!target) {
+            return "";
+        }
+        if (target.stay) {
+            return _("where it is now");
+        }
+        if (target.ownStack) {
+            return _("on its own, as a new stack");
+        }
+        const blockList = this.blocks && this.blocks.blockList;
+        const targetBlock = blockList ? blockList[target.targetBlock] : null;
+        if (!targetBlock) {
+            return "";
+        }
+        const labelOf = block =>
+            typeof block.getAccessibleLabel === "function"
+                ? block.getAccessibleLabel()
+                : block.name || "block";
+        // A hidden connector has no artwork and no accessible element, and a spacer (vspace)
+        // has no readable name, so name the block it hangs from, which is what the listener
+        // can find in the workspace.
+        let labelBlock = targetBlock;
+        // The slot of labelBlock that the connector we walked up from hangs in.
+        let slotIndex = target.connectionIndex;
+        let walked = false;
+        for (
+            let guard = 0;
+            guard < 10 &&
+            labelBlock &&
+            ["hidden", "hiddennoflow", "vspace"].includes(labelBlock.name) &&
+            labelBlock.connections &&
+            blockList[labelBlock.connections[0]];
+            guard++
+        ) {
+            const parent = blockList[labelBlock.connections[0]];
+            const slot = parent.connections
+                ? parent.connections.indexOf(blockList.indexOf(labelBlock))
+                : -1;
+            slotIndex = slot === -1 ? slotIndex : slot;
+            walked = true;
+            labelBlock = parent;
+        }
+        const targetLabel = labelOf(labelBlock);
+        const dock = targetBlock.docks && targetBlock.docks[target.connectionIndex];
+        const dockType = dock ? dock[2] : "";
+
+        if (FLOW_DOCK_TYPES.has(dockType)) {
+            // A connector that opens a clamp body is announced as inside that clamp, not after
+            // it: the slot it hangs in on the block we named is what tells them apart.
+            const owner = walked ? labelBlock : targetBlock;
+            const ownerSlot = walked ? slotIndex : target.connectionIndex;
+            const ownerDock = owner.docks && owner.docks[ownerSlot];
+            if (
+                ownerSlot === owner.connections.length - 1 ||
+                !ownerDock ||
+                !FLOW_DOCK_TYPES.has(ownerDock[2])
+            ) {
+                //.TRANS: where a moved block will go, e.g., after note block
+                return _formatMessage(_("after %s"), targetLabel);
+            }
+            let bodyCount = 0;
+            let bodyIndex = 0;
+            for (let i = 1; i < owner.connections.length - 1; i++) {
+                const candidateDock = owner.docks && owner.docks[i];
+                if (candidateDock && FLOW_DOCK_TYPES.has(candidateDock[2])) {
+                    bodyCount += 1;
+                    if (i === ownerSlot) {
+                        bodyIndex = bodyCount;
+                    }
+                }
+            }
+            if (bodyCount > 1) {
+                return _formatMessage(
+                    //.TRANS: where a moved block will go, e.g., inside if then else block, section 2, at the start
+                    _("inside %s, section %s, at the start"),
+                    targetLabel,
+                    String(bodyIndex)
+                );
+            }
+            //.TRANS: where a moved block will go, e.g., inside repeat block, at the start
+            return _formatMessage(_("inside %s, at the start"), targetLabel);
+        }
+
+        let argNum = 0;
+        for (let i = 1; i <= target.connectionIndex; i++) {
+            const candidateDock = targetBlock.docks && targetBlock.docks[i];
+            if (!candidateDock || !FLOW_DOCK_TYPES.has(candidateDock[2])) {
+                argNum += 1;
+            }
+        }
+        const occupantIdx = targetBlock.connections
+            ? targetBlock.connections[target.connectionIndex]
+            : null;
+        const occupant =
+            occupantIdx !== null &&
+            occupantIdx !== undefined &&
+            occupantIdx !== this.blockIndex &&
+            blockList
+                ? blockList[occupantIdx]
+                : null;
+        if (occupant) {
+            const occupantLabel =
+                typeof occupant.getAccessibleLabel === "function"
+                    ? occupant.getAccessibleLabel()
+                    : occupant.name || "block";
+            // An argument clamp keeps the occupant and puts the new block in the slot below it;
+            // only its name slot (connection 1) is a true replacement.
+            const insertsBelow =
+                typeof targetBlock.isArgClamp === "function" &&
+                targetBlock.isArgClamp() &&
+                !(
+                    typeof targetBlock.isArgumentLikeBlock === "function" &&
+                    targetBlock.isArgumentLikeBlock() &&
+                    target.connectionIndex === 1
+                );
+            if (insertsBelow) {
+                return _formatMessage(
+                    //.TRANS: where a moved block will go, e.g., argument 3 of calculate block, below number 4
+                    _("argument %s of %s, below %s"),
+                    String(argNum + 1),
+                    targetLabel,
+                    occupantLabel
+                );
+            }
+            return _formatMessage(
+                //.TRANS: where a moved block will go, e.g., argument 1 of repeat block, replacing number 4
+                _("argument %s of %s, replacing %s"),
+                String(argNum),
+                targetLabel,
+                occupantLabel
+            );
+        }
+        //.TRANS: where a moved block will go, e.g., argument 1 of repeat block
+        return _formatMessage(_("argument %s of %s"), String(argNum), targetLabel);
+    }
+
+    /**
+     * Updates the canvas snap indicator for the currently selected keyboard drop target.
+     * @param {{ targetBlock?: number, connectionIndex?: number, ownStack?: boolean } | null} target
+     * @private
+     * @returns {void}
+     */
+    _updateKeyboardMoveIndicator(target) {
+        if (!this.blocks) {
+            return;
+        }
+        if (!target || target.ownStack) {
+            if (typeof this.blocks.hideSnapIndicator === "function") {
+                this.blocks.hideSnapIndicator();
+            }
+        } else if (typeof this.blocks.showSnapIndicator === "function") {
+            this.blocks.showSnapIndicator(target);
+        }
+        // The indicator moves without anything else asking for a frame.
+        if (this.activity && typeof this.activity.refreshCanvas === "function") {
+            this.activity.refreshCanvas();
+        }
+    }
+
+    /**
+     * Enters keyboard carrying mode for this block if valid drop targets exist.
+     * @private
+     * @returns {void}
+     */
+    _startKeyboardMove() {
+        if (!this.blocks || typeof this.blocks.findKeyboardDropTargets !== "function") {
+            return;
+        }
+        // A drop can still be settling its connections; moving again now could leave a block
+        // linked to two parents.
+        if (this.blocks._keyboardDropPending) {
+            return;
+        }
+        const targets = this.blocks.findKeyboardDropTargets(this.blockIndex);
+        if (!targets || targets.length === 0) {
+            this._announceScreenReader(_("Nowhere to move this block."), { interrupt: true });
+            return;
+        }
+
+        this.blocks._keyboardMove = { blk: this.blockIndex, targets, index: 0 };
+        const firstTarget = targets[0];
+        this._updateKeyboardMoveIndicator(firstTarget);
+
+        const label = this.getAccessibleLabel();
+        // Only the blocks that follow in the stack count, not this block's own arguments.
+        const belowCount =
+            typeof this.blocks.countBlocksBelow === "function"
+                ? this.blocks.countBlocksBelow(this.blockIndex)
+                : 0;
+        let pickupMsg;
+        if (belowCount === 0) {
+            pickupMsg = _formatMessage(
+                //.TRANS: said when a block is picked up to move with the keyboard, e.g., Picked up forward block. ...
+                _(
+                    "Picked up %s. Use the arrow keys to choose a place, Enter to drop, Escape to cancel."
+                ),
+                label
+            );
+        } else if (belowCount === 1) {
+            pickupMsg = _formatMessage(
+                //.TRANS: e.g., Picked up forward block and 1 block below. ...
+                _(
+                    "Picked up %s and 1 block below. Use the arrow keys to choose a place, Enter to drop, Escape to cancel."
+                ),
+                label
+            );
+        } else {
+            pickupMsg = _formatMessage(
+                //.TRANS: e.g., Picked up forward block and 2 blocks below. ...
+                _(
+                    "Picked up %s and %s blocks below. Use the arrow keys to choose a place, Enter to drop, Escape to cancel."
+                ),
+                label,
+                String(belowCount)
+            );
+        }
+        this._announceScreenReader(pickupMsg, { interrupt: true });
+        this._announceScreenReader(this._formatKeyboardDropTarget(firstTarget));
+    }
+
+    /**
+     * Cancels keyboard carrying mode without moving any blocks.
+     * @private
+     * @returns {void}
+     */
+    _cancelKeyboardMove() {
+        if (!this.blocks || !this.blocks._keyboardMove) {
+            return;
+        }
+        this.blocks._keyboardMove = null;
+        this._updateKeyboardMoveIndicator(null);
+        this._announceScreenReader(_("Move cancelled."), { interrupt: true });
+    }
+
+    /**
+     * Drops the carried block at the selected target and restores focus to its element.
+     * @param {{ blk: number, targets: Array, index: number }} moveState
+     * @private
+     * @returns {Promise<void>}
+     */
+    async _confirmKeyboardDrop(moveState) {
+        const { blk, targets, index } = moveState;
+        const target = targets[index];
+        this.blocks._keyboardMove = null;
+        // Describe the target now: once the block is dropped the structure around it changes.
+        const targetLabel = this._formatKeyboardDropTarget(target);
+        const focusBefore = typeof document !== "undefined" ? document.activeElement : null;
+        let dropped = true;
+        if (typeof this.blocks.dropBlockAtTarget === "function") {
+            this.blocks._keyboardDropPending = true;
+            try {
+                dropped = await this.blocks.dropBlockAtTarget(blk, target);
+            } finally {
+                this.blocks._keyboardDropPending = false;
+            }
+        }
+        // The result replaces any choice or connection message still waiting to be read.
+        if (dropped === false) {
+            this._announceScreenReader(_("That place is no longer available. Move cancelled."), {
+                interrupt: true
+            });
+        } else if (target && target.stay) {
+            this._announceScreenReader(_("Left where it was."), { interrupt: true });
+        } else if (target && target.ownStack) {
+            this._announceScreenReader(_("Moved to its own stack."), { interrupt: true });
+        } else if (targetLabel) {
+            this._announceScreenReader(
+                //.TRANS: said after a keyboard move, e.g., Dropped forward block: after right block.
+                _formatMessage(_("Dropped %s: %s."), this.getAccessibleLabel(), targetLabel),
+                { interrupt: true }
+            );
+        }
+        // Give focus back to the moved block unless the user has already moved on.
+        if (typeof document !== "undefined" && document.getElementById) {
+            const active = document.activeElement;
+            const stillHere = !active || active === document.body || active === focusBefore;
+            const updatedEl = document.getElementById("accessible-block-" + blk);
+            if (stillHere && updatedEl && typeof updatedEl.focus === "function") {
+                updatedEl.focus();
+            }
+        }
+    }
+
+    /**
+     * Set up an off-screen accessible mirror element for this block.
+     * @private
+     * @returns {HTMLElement|null}
+     */
+    _setupAccessibleElement() {
+        if (typeof document === "undefined" || !document.createElement) {
+            return null;
+        }
+        this._removeAccessibleElement();
+
+        // Hidden connector blocks have no size and no artwork (see ignore()), so
+        // they must not become empty keyboard and screen-reader stops.
+        if (this.name === "hidden" || this.name === "hiddennoflow") {
+            return null;
+        }
+
+        const container = Block.getAccessibleContainer();
+        if (!container || typeof container.appendChild !== "function") {
+            return null;
+        }
+
+        const el = document.createElement("div");
+        el.setAttribute("role", "button");
+        el.setAttribute("tabindex", "0");
+        el.className = "accessible-workspace-block";
+        if (this.blockIndex !== -1 && this.blockIndex !== undefined) {
+            el.id = "accessible-block-" + this.blockIndex;
+        }
+
+        el.setAttribute("aria-label", this.getAccessibleLabel());
+        this._syncAccessibleExpanded(el);
+
+        // The value is often set after this element is created (project load, undo,
+        // programmatic changes), so refresh the label when the block gains focus.
+        el.addEventListener("focus", () => this._updateAccessibleElement());
+
+        el.addEventListener("keydown", event => {
+            // A drop is still settling; Enter or Space now would activate the block instead.
+            if (this.blocks && this.blocks._keyboardDropPending && event.key !== "Tab") {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+            const moveState = this.blocks ? this.blocks._keyboardMove : null;
+            if (moveState && moveState.blk === this.blockIndex) {
+                if (event.key === "Tab") {
+                    this._cancelKeyboardMove();
+                    return;
+                }
+                const isConfirmKey =
+                    event.key === "Enter" || event.key === " " || event.key === "Spacebar";
+                if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    moveState.index = (moveState.index + 1) % moveState.targets.length;
+                    const nextTarget = moveState.targets[moveState.index];
+                    this._updateKeyboardMoveIndicator(nextTarget);
+                    this._announceScreenReader(this._formatKeyboardDropTarget(nextTarget), {
+                        interrupt: true
+                    });
+                } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    moveState.index =
+                        (moveState.index - 1 + moveState.targets.length) % moveState.targets.length;
+                    const prevTarget = moveState.targets[moveState.index];
+                    this._updateKeyboardMoveIndicator(prevTarget);
+                    this._announceScreenReader(this._formatKeyboardDropTarget(prevTarget), {
+                        interrupt: true
+                    });
+                } else if (isConfirmKey) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    // A failure here would otherwise be an unhandled rejection the user never hears.
+                    Promise.resolve(this._confirmKeyboardDrop(moveState)).catch(error => {
+                        if (typeof ErrorHandler !== "undefined" && ErrorHandler.recoverable) {
+                            ErrorHandler.recoverable(error, { operation: "keyboardBlockMove" });
+                        }
+                        this._announceScreenReader(_("Could not move the block."), {
+                            interrupt: true
+                        });
+                    });
+                } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this._cancelKeyboardMove();
+                } else if (
+                    (event.key === "m" || event.key === "M") &&
+                    !event.ctrlKey &&
+                    !event.altKey &&
+                    !event.metaKey
+                ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                return;
+            }
+
+            const isActivateKey =
+                event.key === "Enter" || event.key === " " || event.key === "Spacebar";
+            if (isActivateKey && event.shiftKey && this.isCollapsible()) {
+                // Shift+Enter / Shift+Space collapses or expands the block, the way the
+                // collapse button does for a pointer. Plain Enter / Space still activates it.
+                event.preventDefault();
+                event.stopPropagation();
+                this.collapseToggle();
+            } else if (isActivateKey) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.activate();
+            } else if (
+                (event.key === "m" || event.key === "M") &&
+                !event.ctrlKey &&
+                !event.altKey &&
+                !event.metaKey
+            ) {
+                event.preventDefault();
+                event.stopPropagation();
+                this._startKeyboardMove();
+            } else if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                event.preventDefault();
+                const next = el.nextElementSibling;
+                if (next && typeof next.focus === "function") {
+                    next.focus();
+                }
+            } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                event.preventDefault();
+                const prev = el.previousElementSibling;
+                if (prev && typeof prev.focus === "function") {
+                    prev.focus();
+                }
+            }
+        });
+
+        el.addEventListener("blur", () => {
+            if (
+                this.blocks &&
+                this.blocks._keyboardMove &&
+                this.blocks._keyboardMove.blk === this.blockIndex
+            ) {
+                this._cancelKeyboardMove();
+            }
+        });
+
+        container.appendChild(el);
+        this.accessibleElement = el;
+        return el;
+    }
+
+    /**
+     * Remove the accessible mirror element from the DOM.
+     * @private
+     * @returns {void}
+     */
+    _removeAccessibleElement() {
+        if (
+            this.blocks &&
+            this.blocks._keyboardMove &&
+            this.blocks._keyboardMove.blk === this.blockIndex
+        ) {
+            this._cancelKeyboardMove();
+        }
+        if (this.accessibleElement) {
+            if (this.accessibleElement.parentNode) {
+                this.accessibleElement.parentNode.removeChild(this.accessibleElement);
+            }
+            this.accessibleElement = null;
+        }
+    }
+
+    /**
+     * Update the accessible mirror element's attributes.
+     * @private
+     * @returns {void}
+     */
+    _updateAccessibleElement() {
+        if (!this.accessibleElement) {
+            return;
+        }
+        if (this.blockIndex !== -1 && this.blockIndex !== undefined) {
+            this.accessibleElement.id = "accessible-block-" + this.blockIndex;
+        }
+        this.accessibleElement.setAttribute("aria-label", this.getAccessibleLabel());
+        this._syncAccessibleExpanded(this.accessibleElement);
+    }
+
+    /**
+     * Tell assistive technology whether a collapsible block is expanded.
+     * Blocks that cannot collapse carry no aria-expanded attribute.
+     * @private
+     * @param {HTMLElement} el - The accessible mirror element.
+     * @returns {void}
+     */
+    _syncAccessibleExpanded(el) {
+        if (this.isCollapsible()) {
+            el.setAttribute("aria-expanded", String(!this.collapsed));
+        } else {
+            el.removeAttribute("aria-expanded");
         }
     }
 }

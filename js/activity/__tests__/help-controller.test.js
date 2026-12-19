@@ -45,6 +45,17 @@ class JSEditorMock {
 JSEditorMock.instances = [];
 global.JSEditor = JSEditorMock;
 
+class CallGraphWidgetMock {
+    constructor(activity) {
+        this.activity = activity;
+        this.isOpen = true;
+        this.refresh = jest.fn();
+        CallGraphWidgetMock.instances.push(this);
+    }
+}
+CallGraphWidgetMock.instances = [];
+global.CallGraphWidget = CallGraphWidgetMock;
+
 const { setupHelpController, HelpController } = require("../help-controller.js");
 
 /**
@@ -81,6 +92,7 @@ beforeEach(() => {
     HelpWidgetMock.instances = [];
     StatsWindowMock.instances = [];
     JSEditorMock.instances = [];
+    CallGraphWidgetMock.instances = [];
     window.widgetWindows = {
         openWindows: {},
         isOpen: jest.fn(() => false),
@@ -119,6 +131,7 @@ describe("setupHelpController", () => {
         expect(typeof activity.showKeyboardShortcuts).toBe("function");
         expect(typeof activity.toggleJSWindow).toBe("function");
         expect(typeof activity.doAnalytics).toBe("function");
+        expect(typeof activity.showCodeMap).toBe("function");
         expect(typeof activity._saveHelpBlocks).toBe("function");
     });
 
@@ -132,6 +145,7 @@ describe("setupHelpController", () => {
         jest.spyOn(controller, "showKeyboardShortcuts").mockReturnValue();
         jest.spyOn(controller, "toggleJSEditor").mockResolvedValue();
         jest.spyOn(controller, "showStats").mockResolvedValue();
+        jest.spyOn(controller, "showCodeMap").mockResolvedValue();
         jest.spyOn(controller, "saveHelpBlocks").mockReturnValue();
 
         await activity.showHelp();
@@ -139,6 +153,7 @@ describe("setupHelpController", () => {
         activity.showKeyboardShortcuts();
         await activity.toggleJSWindow();
         await activity.doAnalytics();
+        await activity.showCodeMap();
         activity._saveHelpBlocks();
 
         expect(controller.showHelp).toHaveBeenCalledTimes(1);
@@ -146,6 +161,7 @@ describe("setupHelpController", () => {
         expect(controller.showKeyboardShortcuts).toHaveBeenCalledTimes(1);
         expect(controller.toggleJSEditor).toHaveBeenCalledTimes(1);
         expect(controller.showStats).toHaveBeenCalledTimes(1);
+        expect(controller.showCodeMap).toHaveBeenCalledTimes(1);
         expect(controller.saveHelpBlocks).toHaveBeenCalledTimes(1);
     });
 });
@@ -413,6 +429,91 @@ describe("HelpController.showStats", () => {
     });
 });
 
+describe("HelpController.showCodeMap", () => {
+    test("lazy-loads Code Map bundle and creates a CallGraphWidget when none is open", async () => {
+        const activity = makeActivity();
+        const controller = new HelpController(activity);
+
+        await controller.showCodeMap();
+
+        expect(global.lazyLoad).toHaveBeenCalledWith([
+            "widgets/CallGraphAnalyzer",
+            "widgets/CallGraphLayout",
+            "widgets/CallGraphWidget"
+        ]);
+        expect(activity.codeMapWidget).toBeInstanceOf(CallGraphWidgetMock);
+    });
+
+    test("refreshes and focuses existing CallGraphWidget when already open", async () => {
+        const activity = makeActivity();
+        const controller = new HelpController(activity);
+        const existing = {
+            isOpen: true,
+            refresh: jest.fn(),
+            widgetWindow: { show: jest.fn(), takeFocus: jest.fn() }
+        };
+        activity.codeMapWidget = existing;
+
+        const returned = await controller.showCodeMap();
+
+        expect(global.lazyLoad).not.toHaveBeenCalled();
+        expect(existing.refresh).toHaveBeenCalledTimes(1);
+        expect(existing.widgetWindow.show).toHaveBeenCalledTimes(1);
+        expect(existing.widgetWindow.takeFocus).toHaveBeenCalledTimes(1);
+        expect(returned).toBe(existing);
+    });
+
+    test("deduplicates concurrent showCodeMap calls while lazy-loading", async () => {
+        const activity = makeActivity();
+        const controller = new HelpController(activity);
+        let resolveLoad;
+        global.lazyLoad.mockImplementationOnce(
+            () =>
+                new Promise(resolve => {
+                    resolveLoad = resolve;
+                })
+        );
+
+        const p1 = controller.showCodeMap();
+        const p2 = controller.showCodeMap();
+
+        expect(global.lazyLoad).toHaveBeenCalledTimes(1);
+        resolveLoad();
+        const [w1, w2] = await Promise.all([p1, p2]);
+
+        expect(w1).toBe(activity.codeMapWidget);
+        expect(w2).toBe(w1);
+        expect(controller._codeMapLoadPromise).toBeNull();
+    });
+
+    test("recovers from lazyLoad failure and deduplicates concurrent failures without unhandled rejections", async () => {
+        const activity = makeActivity();
+        const controller = new HelpController(activity);
+        let rejectLoad;
+        global.lazyLoad.mockImplementationOnce(
+            () =>
+                new Promise((_resolve, reject) => {
+                    rejectLoad = reject;
+                })
+        );
+
+        const p1 = controller.showCodeMap();
+        const p2 = controller.showCodeMap();
+        expect(global.lazyLoad).toHaveBeenCalledTimes(1);
+
+        rejectLoad(new Error("network error"));
+        const [failed1, failed2] = await Promise.all([p1, p2]);
+        expect(failed1).toBeNull();
+        expect(failed2).toBeNull();
+        expect(controller._codeMapLoadPromise).toBeNull();
+        expect(global.debugLog).toHaveBeenCalledWith("Failed to open Code Map:", expect.any(Error));
+
+        const recovered = await controller.showCodeMap();
+        expect(recovered).toBeInstanceOf(CallGraphWidgetMock);
+        expect(activity.codeMapWidget).toBe(recovered);
+    });
+});
+
 describe("HelpController.saveHelpBlocks", () => {
     test("saves artwork only for blocks with a non-empty helpString, then empties the trash", () => {
         const activity = makeActivity();
@@ -467,5 +568,65 @@ describe("HelpController.saveHelpBlocks", () => {
 
         expect(global.getMacroExpansion).toHaveBeenCalledWith(activity, "macroName", 0, 0);
         expect(activity.blocks.loadNewBlocks).toHaveBeenCalled();
+    });
+
+    test("still loads a hidden block, which getProtoNameAndPalette skips", () => {
+        const activity = makeActivity();
+        activity.blocks.protoBlockDict = {
+            temperamentname: {
+                name: "temperamentname",
+                helpString: ["a", "documentation", ""],
+                palette: { name: "paletteName" }
+            }
+        };
+        activity.palettes.getProtoNameAndPalette = jest.fn(() => [null, null, null]);
+        const controller = new HelpController(activity);
+
+        controller.saveHelpBlocks();
+        jest.advanceTimersByTime(1000 + 500 + 500);
+
+        expect(activity.palettes.dict.paletteName.makeBlockFromSearch).toHaveBeenCalledWith(
+            "temperamentname",
+            "temperamentname",
+            expect.any(Function)
+        );
+        expect(activity.blocks.moveBlock).toHaveBeenCalledWith("newBlockId", 0, 0);
+        expect(activity.save.download).toHaveBeenCalledWith(
+            "svg",
+            expect.any(String),
+            "temperamentname_block.svg"
+        );
+    });
+
+    test("showKeyboardShortcuts opens keyboard shortcuts widget window containing shortcut entries", () => {
+        const activity = makeActivity();
+        const controller = new HelpController(activity);
+        window.widgetWindows.isOpen = jest.fn(() => true);
+
+        controller.showKeyboardShortcuts();
+
+        expect(window.widgetWindows.clear).toHaveBeenCalledWith("help");
+        expect(window.widgetWindows.windowFor).toHaveBeenCalledWith(
+            activity,
+            "Keyboard shortcuts",
+            "keyboard-shortcuts",
+            true
+        );
+    });
+
+    test("showKeyboardShortcuts opens shortcuts window when help window is closed (isOpen returns false)", () => {
+        const activity = makeActivity();
+        const controller = new HelpController(activity);
+        window.widgetWindows.isOpen = jest.fn(() => false);
+
+        controller.showKeyboardShortcuts();
+
+        expect(window.widgetWindows.clear).not.toHaveBeenCalled();
+        expect(window.widgetWindows.windowFor).toHaveBeenCalledWith(
+            activity,
+            "Keyboard shortcuts",
+            "keyboard-shortcuts",
+            true
+        );
     });
 });

@@ -57,8 +57,32 @@ class ProjectStorage {
         return prefix + suffix;
     }
 
-    async saveLocally(data, image) {
-        if (this.data.CurrentProject === undefined) this.initialiseNewProject();
+    async saveLocally(data, image, projectId) {
+        if (!this.data || !this.data.Projects) return;
+
+        if (projectId !== undefined) {
+            if (this.data.Projects[projectId] === undefined) {
+                return;
+            }
+            if (data !== undefined) {
+                this.data.Projects[projectId].ProjectData = data;
+                this.data.Projects[projectId].DateLastModified = Date.now();
+            }
+            if (image === null) {
+                this.data.Projects[projectId].ProjectImage = null;
+            } else if (typeof image === "string" && image.trim().length > 0) {
+                this.data.Projects[projectId].ProjectImage = image;
+            }
+            await this.save();
+            return;
+        }
+
+        if (
+            this.data.CurrentProject === undefined ||
+            this.data.Projects[this.data.CurrentProject] === undefined
+        ) {
+            await this.initialiseNewProject();
+        }
 
         const c = this.data.CurrentProject;
         if (this.data.Projects[c] === undefined) {
@@ -70,10 +94,32 @@ class ProjectStorage {
             this.data.Projects[c].DateLastModified = Date.now();
         }
 
-        this.data.Projects[c].ProjectData = data;
-        this.data.Projects[c].ProjectImage = image;
-        this.data.Projects[c].DateLastModified = Date.now();
+        if (data !== undefined) {
+            this.data.Projects[c].ProjectData = data;
+            this.data.Projects[c].DateLastModified = Date.now();
+        }
+        if (image === null) {
+            this.data.Projects[c].ProjectImage = null;
+        } else if (typeof image === "string" && image.trim().length > 0) {
+            this.data.Projects[c].ProjectImage = image;
+        }
         await this.save();
+    }
+
+    async saveThumbnail(image, projectId) {
+        if (!this.data || !this.data.Projects || projectId === undefined) return;
+
+        if (this.data.Projects[projectId] === undefined) {
+            return;
+        }
+
+        if (image === null) {
+            this.data.Projects[projectId].ProjectImage = null;
+            await this.save();
+        } else if (typeof image === "string" && image.trim().length > 0) {
+            this.data.Projects[projectId].ProjectImage = image;
+            await this.save();
+        }
     }
 
     async getCurrentProjectData() {
@@ -105,25 +151,36 @@ class ProjectStorage {
         return this.ImageDataURL;
     }
 
-    async initialiseNewProject(name, data, image) {
+    // makeCurrent: false adds the project without switching to it, e.g. a duplicate
+    // made from the Local Planet while another project is open.
+    async initialiseNewProject(name, data, image, publishedData, { makeCurrent = true } = {}) {
         name = name ?? this.defaultProjectName;
         data = data ?? null;
         image = image ?? null;
+        publishedData = publishedData ?? null;
 
         const c = this.generateID();
-        this.data.CurrentProject = c;
+        if (makeCurrent) this.data.CurrentProject = c;
         this.data.Projects[c] = {};
         this.data.Projects[c].ProjectName = name;
         this.data.Projects[c].ProjectData = data;
         this.data.Projects[c].ProjectImage = image;
-        this.data.Projects[c].PublishedData = null;
+        this.data.Projects[c].PublishedData = publishedData;
+        this.data.Projects[c].GitRepoData = null; // GitHub repo link
+        this.data.Projects[c].commitDrafts = []; // offline pending commits (max 5)
+        this.data.Projects[c].cachedCommits = []; // last 3 synced commit metadata
+        this.data.Projects[c].pendingRepoCreation = null; // queued POST /create (offline-first)
         this.data.Projects[c].DateLastModified = Date.now();
         await this.save();
+        return c;
     }
 
     async renameProject(id, name) {
         this.data.Projects[id].ProjectName = name;
         await this.save();
+        if (this.Planet && typeof this.Planet._postGitState === "function") {
+            this.Planet._postGitState(id);
+        }
     }
 
     async addPublishedData(id, data) {
@@ -131,18 +188,257 @@ class ProjectStorage {
         await this.save();
     }
 
-    async deleteProject(id) {
-        delete this.data.Projects[id];
+    /**
+     * Remembers which Planet project a remix was made from, so the remix
+     * can credit it. Kept outside GitRepoData because addGitRepoData()
+     * replaces that object whenever the repo link is updated.
+     * @param {string} id           project ID of the remix
+     * @param {string} repoName     repo slug of the original project
+     * @param {string} projectName  name of the original project
+     */
+    async setRemixedFrom(id, repoName, projectName) {
+        const project = this.data.Projects[id];
+        if (!project || !repoName) return;
+        project.RemixedFrom = { repoName, projectName: projectName || "" };
         await this.save();
-        this.Planet.LocalPlanet.updateProjects();
+    }
+
+    /**
+     * Stores the GitHub repo slug for a project that has a repo but
+     * has NOT yet been published to the planet (visible=0).
+     * Also stores description, tags, and the ownership key so Time Travel
+     * can be restored when switching between projects.
+     */
+    async addGitRepoData(id, repoName, description, tags, hashedKey) {
+        // Guard: auto-initialise the project slot if it doesn't exist yet.
+        // This can happen when a brand-new project clicks "Save a spot" while
+        // offline before the project has been persisted to ProjectStorage.
+        if (!this.data.Projects[id]) {
+            this.data.Projects[id] = {
+                ProjectName: this.defaultProjectName,
+                ProjectData: null,
+                ProjectImage: null,
+                PublishedData: null,
+                GitRepoData: null,
+                commitDrafts: [],
+                cachedCommits: [],
+                pendingRepoCreation: null,
+                DateLastModified: Date.now()
+            };
+        }
+        this.data.Projects[id].GitRepoData = {
+            repoName,
+            description: description || "",
+            tags: tags || [],
+            hashedKey: hashedKey || ""
+        };
+        await this.save();
+    }
+
+    /**
+     * Stores the details needed to create a GitHub repo once back online.
+     * Called when a student clicks "Save a spot" while offline.
+     * @param {string} id       project ID
+     * @param {Object} details  { projectName, description, tags, creatorName, thumbnail, localDraftId }
+     * @returns {Promise<void>}
+     */
+    async setPendingRepoCreation(id, details) {
+        // Auto-initialise the project slot if it doesn't exist yet.
+        if (!this.data.Projects[id]) {
+            this.data.Projects[id] = {
+                ProjectName: this.defaultProjectName,
+                ProjectData: null,
+                ProjectImage: null,
+                PublishedData: null,
+                GitRepoData: null,
+                commitDrafts: [],
+                cachedCommits: [],
+                pendingRepoCreation: null,
+                DateLastModified: Date.now()
+            };
+        }
+        this.data.Projects[id].pendingRepoCreation = { ...details, status: "pending" };
+        await this.save();
+    }
+
+    /**
+     * Clears the pendingRepoCreation flag once the repo has been created on GitHub.
+     * @param {string} id  project ID
+     * @returns {Promise<void>}
+     */
+    async clearPendingRepoCreation(id) {
+        if (!this.data.Projects[id]) return;
+        this.data.Projects[id].pendingRepoCreation = null;
+        await this.save();
+    }
+
+    /**
+     * Returns how many drafts for a project currently have status 'pending'.
+     * Used by OfflineCommitManager to enforce the 5-draft cap.
+     * @param {string} id  project ID
+     * @returns {number}
+     */
+    getPendingDraftCount(id) {
+        const drafts = this.data.Projects[id]?.commitDrafts || [];
+        return drafts.filter(d => d.status === "pending").length;
+    }
+
+    /**
+     * Appends an offline commit draft to a project.
+     * Returns false (and does NOT save) if the pending cap of 5 is already reached.
+     * @param {string} id     project ID
+     * @param {Object} draft  { id, message, data, timestamp, status: 'pending' }
+     * @returns {Promise<boolean>} true if saved, false if capped
+     */
+    async addCommitDraft(id, draft) {
+        if (!this.data.Projects[id]) return false;
+
+        // Ensure the field exists on older project entries loaded from storage
+        if (!Array.isArray(this.data.Projects[id].commitDrafts)) {
+            this.data.Projects[id].commitDrafts = [];
+        }
+
+        const pendingCount = this.getPendingDraftCount(id);
+        if (pendingCount >= 5) {
+            // Cap reached — caller must show a blocking message to the student
+            return false;
+        }
+
+        this.data.Projects[id].commitDrafts.push(draft);
+        await this.save();
+        return true;
+    }
+
+    /**
+     * Returns the cachedCommits array for a project (last 3 synced from GitHub).
+     * @param {string} id  project ID
+     * @returns {Array}
+     */
+    getCachedCommits(id) {
+        return this.data.Projects[id]?.cachedCommits || [];
+    }
+
+    /**
+     * Replaces the cachedCommits array, trimmed to the last 3 entries.
+     * @param {string} id       project ID
+     * @param {Array}  commits  array of { sha, message, author, date }
+     * @returns {Promise<void>}
+     */
+    async setCachedCommits(id, commits) {
+        if (!this.data.Projects[id]) return;
+        if (!Array.isArray(this.data.Projects[id].cachedCommits)) {
+            this.data.Projects[id].cachedCommits = [];
+        }
+        // Keep only the 3 most recent
+        this.data.Projects[id].cachedCommits = commits.slice(0, 3);
+        await this.save();
+    }
+
+    /**
+     * Updates the status of a specific draft (e.g. pending → synced).
+     * @param {string} id        project ID
+     * @param {string} draftId   the draft's uuid
+     * @param {string} status    new status string
+     * @param {string} [sha]     GitHub commit SHA (set after successful sync)
+     * @returns {Promise<void>}
+     */
+    async updateDraftStatus(id, draftId, status, sha) {
+        if (!this.data.Projects[id]) return;
+        const draft = (this.data.Projects[id].commitDrafts || []).find(d => d.id === draftId);
+        if (!draft) return;
+        draft.status = status;
+        if (sha) draft.sha = sha;
+        await this.save();
+    }
+
+    /**
+     * Drops the synced drafts that the given commits already represent, keeping pending drafts
+     * and any synced draft with no matching commit. Synced drafts have no sha (PUT /edit returns
+     * none), so a commit is matched to a synced draft with the same message, made no later than
+     * the commit, and older than the draft matched to the next newer commit. Commit messages
+     * repeat ("Offline save"), so the date and the order are what tie a commit to one draft; a
+     * commit without a readable date matches nothing.
+     * @param {string} id  project ID
+     * @param {Array<{message: string, date: string}>} commits  cached commits, newest first
+     * @returns {Promise<void>}
+     */
+    async removeSyncedDrafts(id, commits) {
+        const drafts = this.data.Projects[id]?.commitDrafts;
+        if (!Array.isArray(drafts) || !Array.isArray(commits) || commits.length === 0) return;
+        const synced = drafts
+            .filter(d => d.status === "synced")
+            .sort((a, b) => b.timestamp - a.timestamp);
+        const remove = new Set();
+        let before = Infinity;
+        for (const commit of commits) {
+            const committed = Date.parse(commit.date);
+            if (Number.isNaN(committed)) continue;
+            const match = synced.find(
+                d =>
+                    d.timestamp < before && d.timestamp <= committed && d.message === commit.message
+            );
+            if (match) {
+                remove.add(match);
+                before = match.timestamp;
+            }
+        }
+        if (remove.size === 0) return;
+        this.data.Projects[id].commitDrafts = drafts.filter(d => !remove.has(d));
+        await this.save();
+    }
+
+    getLatestProjectID() {
+        if (!this.data || !this.data.Projects) return null;
+        const projectIDs = Object.keys(this.data.Projects).filter(id =>
+            Boolean(this.data.Projects[id])
+        );
+        if (projectIDs.length === 0) return null;
+
+        projectIDs.sort((a, b) => {
+            const timeA = this.data.Projects[a]?.DateLastModified || 0;
+            const timeB = this.data.Projects[b]?.DateLastModified || 0;
+            if (timeB !== timeA) {
+                return timeB - timeA;
+            }
+            return String(b).localeCompare(String(a));
+        });
+
+        return projectIDs[0];
+    }
+
+    async deleteProject(id) {
+        if (!this.data || !this.data.Projects) return;
+
+        const deletedCurrentProject = this.data.CurrentProject === id;
+        delete this.data.Projects[id];
+
+        if (deletedCurrentProject) {
+            const nextProjectID = this.getLatestProjectID();
+
+            if (nextProjectID === null) {
+                delete this.data.CurrentProject;
+            } else {
+                this.data.CurrentProject = nextProjectID;
+            }
+        }
+
+        await this.save();
+        if (
+            this.Planet &&
+            this.Planet.LocalPlanet &&
+            typeof this.Planet.LocalPlanet.updateProjects === "function"
+        ) {
+            this.Planet.LocalPlanet.updateProjects();
+        }
     }
 
     getCurrentProjectID() {
         return this.data.CurrentProject;
     }
 
-    setCurrentProjectID(id) {
+    async setCurrentProjectID(id) {
         this.data.CurrentProject = id;
+        await this.save();
     }
 
     encodeTB(tb) {
@@ -295,10 +591,11 @@ class ProjectStorage {
         }
         const isPortedAlready = await this.get(this.VersionKey);
         if (isPortedAlready !== this.Version) {
-            // port
-
             console.debug("Porting ProjectStorage to V2...");
-            await this.set(this.LocalStorageKey, oldProjectData);
+            const currentProjectData = await this.get(this.LocalStorageKey);
+            if (currentProjectData === null && oldProjectData !== null) {
+                await this.set(this.LocalStorageKey, oldProjectData);
+            }
             await this.set(this.VersionKey, this.Version);
         }
     }

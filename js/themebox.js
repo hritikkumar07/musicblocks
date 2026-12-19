@@ -12,7 +12,7 @@
 //A dropdown for selecting theme
 
 /*
-   global platformColor, platformThemes, getSystemThemePreference,
+   global platformColor, platformThemes, clonePlatformTheme, getSystemThemePreference,
    PALETTEFILLCOLORS, PALETTESTROKECOLORS,
    PALETTEHIGHLIGHTCOLORS, HIGHLIGHTSTROKECOLORS,
    MULTIPALETTEICONS, PALETTEICONS, makePaletteIcons,
@@ -42,15 +42,10 @@ const THEME_SYNC_KEYS = [
     "paletteColors",
     "disconnected",
     "header",
-    "aux",
-    "sub",
-    "rule",
     "ruleColor",
-    "trashColor",
     "trashBorder",
     "trashActive",
     "background",
-    "paletteSelected",
     "paletteBackground",
     "paletteLabelBackground",
     "paletteLabelSelected",
@@ -68,8 +63,16 @@ const THEME_SYNC_KEYS = [
 function syncPlatformColor(theme) {
     const src = platformThemes[theme];
     if (!src || !window.platformColor) return;
+    const colors = clonePlatformTheme(src);
+    for (const name in window.platformColor.paletteColors || {}) {
+        if (!(name in colors.paletteColors)) {
+            colors.paletteColors[name] = clonePlatformTheme(
+                window.platformColor.paletteColors[name]
+            );
+        }
+    }
     for (const key of THEME_SYNC_KEYS) {
-        if (key in src) window.platformColor[key] = src[key];
+        if (key in colors) window.platformColor[key] = colors[key];
     }
 }
 
@@ -200,7 +203,7 @@ class ThemeBox {
 
         // Refresh all blocks to update their colors
         if (this.activity.blocks) {
-            for (const blockId in this.activity.blocks.blockList) {
+            for (const blockId of Object.keys(this.activity.blocks.blockList)) {
                 const block = this.activity.blocks.blockList[blockId];
                 if (block && block.protoblock && block.protoblock.palette) {
                     // Redraw block to update other colors
@@ -251,7 +254,10 @@ class ThemeBox {
         if (themeSelectIcon) {
             const currentThemeElement = document.getElementById(this._theme);
             if (currentThemeElement) {
-                themeSelectIcon.innerHTML = currentThemeElement.innerHTML;
+                themeSelectIcon.textContent = "";
+                currentThemeElement.childNodes.forEach(child => {
+                    themeSelectIcon.appendChild(child.cloneNode(true));
+                });
             }
         }
     }
@@ -339,20 +345,17 @@ class ThemeBox {
                     this.activity.palettes.showPalette(activeName);
                 }
             } catch (e) {
-                console.debug("Could not refresh palette:", e);
+                console.error("Could not refresh palette:", e);
             }
         }
 
-        // Refresh floating windows
-        const floatingWindows = document.querySelectorAll("#floatingWindows > .windowFrame");
+        // Refresh floating windows: clear inline overrides so CSS tokens govern styling
+        const floatingWindows = document.querySelectorAll(
+            "#floatingWindows > .windowFrame:not(.windowOverlay)"
+        );
         floatingWindows.forEach(win => {
-            if (this._theme === "dark") {
-                win.style.backgroundColor = "#454545";
-                win.style.borderColor = "#000000";
-            } else {
-                win.style.backgroundColor = "";
-                win.style.borderColor = "";
-            }
+            win.style.backgroundColor = "";
+            win.style.borderColor = "";
         });
 
         // Refresh the activity canvas if available
@@ -411,7 +414,21 @@ class ThemeBox {
                     "*"
                 );
             } catch (e) {
-                console.debug("Could not update planet iframe theme:", e);
+                console.error("Could not update planet iframe theme:", e);
+            }
+        }
+
+        // Refresh trashcan artwork with new theme colors
+        if (this.activity.trashcan && typeof this.activity.trashcan.refresh === "function") {
+            this.activity.trashcan.refresh();
+        }
+
+        // Refresh Code Map graph palette colors if currently open (without resetting viewport zoom/pan)
+        if (this.activity.codeMapWidget && this.activity.codeMapWidget.isOpen) {
+            if (typeof this.activity.codeMapWidget.refreshThemeColors === "function") {
+                this.activity.codeMapWidget.refreshThemeColors();
+            } else if (typeof this.activity.codeMapWidget.refresh === "function") {
+                this.activity.codeMapWidget.refresh();
             }
         }
     }
@@ -430,7 +447,14 @@ class ThemeBox {
      * @returns {void}
      */
     setPreference() {
-        if (localStorage.getItem("themePreference") === this._theme) {
+        let currentPref;
+        try {
+            currentPref = localStorage.getItem("themePreference");
+        } catch (e) {
+            currentPref = null;
+        }
+
+        if (currentPref === this._theme && document.body.classList.contains(this._theme)) {
             this.activity.textMsg(_("Music Blocks is already set to this theme."));
         } else {
             // Save preference to localStorage

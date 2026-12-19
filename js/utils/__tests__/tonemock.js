@@ -46,7 +46,6 @@ class Sampler {
 
 class Player {
     constructor(sample) {
-        this.sample = sample;
         this.toDestination = jest.fn().mockReturnThis();
         this.connect = jest.fn().mockReturnThis();
         this.load = jest.fn().mockResolvedValue(this);
@@ -64,7 +63,24 @@ class Player {
             })
         };
         this.playbackRate = { value: 1 };
-        this.loaded = true;
+        if (sample && typeof sample === "object" && typeof sample.url === "string") {
+            // A URL player: Tone loads the buffer asynchronously, so the test
+            // drives onload()/onerror() instead of loading immediately.
+            this.sample = sample.url;
+            this.loaded = false;
+            this.onload = () => {
+                this.loaded = true;
+                if (sample.onload) sample.onload();
+            };
+            this.onerror = () => {
+                if (sample.onerror) sample.onerror();
+            };
+        } else {
+            this.sample = sample;
+            this.loaded = true;
+            this.onload = jest.fn();
+            this.onerror = jest.fn();
+        }
     }
 }
 
@@ -103,6 +119,8 @@ class Synth {
         this.triggerRelease = jest.fn().mockReturnThis();
         this.start = jest.fn().mockReturnThis();
         this.chain = jest.fn().mockReturnThis();
+        this.connect = jest.fn().mockReturnThis();
+        this.disconnect = jest.fn().mockReturnThis();
         this.volume = {
             value: 0,
             cancelScheduledValues: jest.fn().mockReturnThis(),
@@ -172,6 +190,7 @@ class PolySynth {
 
 class context {
     static state = "running";
+    static sampleRate = 44100;
     static resume() {}
 }
 
@@ -228,8 +247,12 @@ class Recorder {
 class Analyser {
     constructor(type, size) {
         this.type = type;
-        this.size = size;
-        this.getValue = jest.fn().mockReturnValue(new Float32Array(128));
+        this.size = size || 2048;
+        const buf = new Float32Array(this.size);
+        for (let i = 0; i < buf.length; i++) {
+            buf[i] = Math.sin((2 * Math.PI * 440 * i) / 44100);
+        }
+        this.getValue = jest.fn().mockReturnValue(buf);
         this.connect = jest.fn().mockReturnThis();
         this.disconnect = jest.fn();
         this.dispose = jest.fn();
@@ -270,20 +293,70 @@ const Tone = {
         return new Date().getTime();
     }),
     Context: jest.fn().mockReturnThis(),
-    Loop: jest.fn((callback, interval) => ({
-        start: jest.fn(start => {
-            callback(start); // Simulate immediate execution of the callback
-            return {}; // Mocked loop instance
-        })
-    })),
+    Loop: jest.fn().mockImplementation(function (callback, interval) {
+        this.callback = callback;
+        this.interval = interval;
+        this.start = jest.fn(function (start) {
+            if (typeof callback === "function") {
+                try {
+                    callback(0);
+                } catch (_e) {
+                    // ignore
+                }
+            }
+            return {};
+        });
+        this.stop = jest.fn().mockReturnThis();
+        this.dispose = jest.fn();
+    }),
     Instrument: jest.fn().mockImplementation(() => ({
         toDestination: jest.fn()
     })),
     doNeighbor: jest.fn().mockReturnThis(),
-    Destination: { volume: { rampTo: jest.fn() } },
+    Destination: { volume: { rampTo: jest.fn() }, connect: jest.fn(), disconnect: jest.fn() },
     console: { debug: jest.fn() },
-    Vibrato: jest.fn().mockReturnThis(),
-    Distortion: jest.fn().mockReturnThis(),
+    Vibrato: jest.fn().mockImplementation(() => ({
+        toDestination: jest.fn().mockReturnThis(),
+        connect: jest.fn().mockReturnThis(),
+        disconnect: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
+    Distortion: jest.fn().mockImplementation(() => ({
+        toDestination: jest.fn().mockReturnThis(),
+        connect: jest.fn().mockReturnThis(),
+        disconnect: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
+    Filter: jest.fn().mockImplementation(() => ({
+        toDestination: jest.fn().mockReturnThis(),
+        connect: jest.fn().mockReturnThis(),
+        disconnect: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
+    Tremolo: jest.fn().mockImplementation(() => ({
+        start: jest.fn().mockReturnThis(),
+        toDestination: jest.fn().mockReturnThis(),
+        connect: jest.fn().mockReturnThis(),
+        disconnect: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
+    Phaser: jest.fn().mockImplementation(() => ({
+        toDestination: jest.fn().mockReturnThis(),
+        connect: jest.fn().mockReturnThis(),
+        disconnect: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
+    Chorus: jest.fn().mockImplementation(() => ({
+        toDestination: jest.fn().mockReturnThis(),
+        connect: jest.fn().mockReturnThis(),
+        disconnect: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
+    Part: jest.fn().mockImplementation((cb, events) => ({
+        start: jest.fn().mockReturnThis(),
+        stop: jest.fn().mockReturnThis(),
+        dispose: jest.fn()
+    })),
     Buffer: jest.fn(() => {
         return {
             onload: jest.fn().mockReturnThis()

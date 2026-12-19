@@ -12,7 +12,7 @@
 /*
    global
 
-   _
+   _, createCardFragment, jQuery
 */
 /*
    exported
@@ -33,21 +33,36 @@ class LocalCard {
         this.renderData = `
             <div class="col no-margin-left s12 m6 l4"> 
                     <div class="card"> 
-                    <a class="published-cloud tooltipped" data-position="top" data-delay="50" data-tooltip="${_(
-                        "View published project"
-                    )}" style="display:none;" id="local-project-cloud-{ID}">
-                        <i class="material-icons small">cloud_done</i>
-                    </a>
+                        <div class="card-badges" id="local-project-badges-{ID}">
+                            <a class="published-cloud tooltipped" data-position="top" data-delay="50" data-tooltip="${_(
+                                "View published project"
+                            )}" style="display:none;" id="local-project-cloud-{ID}">
+                                <i class="material-icons small">cloud_done</i>
+                            </a>
+                            <span class="git-repo-badge tooltipped" data-position="top" data-delay="50" data-tooltip="${_(
+                                "Being tracked"
+                            )}" style="display:none;" id="local-project-git-{ID}">
+                                <!-- git-branch icon (Phosphor, bold weight, MIT licence) — inlined to avoid external CDN dependency -->
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor"
+                                     class="git-repo-badge-icon" role="img" aria-label="GitHub repository">
+                                    <path d="M232,64a32,32,0,1,0-40,30.9V128a8,8,0,0,1-8,8H104a8,8,0,0,1-8-8V94.9a32,32,0,1,0-16,0V128a24,24,0,0,0,24,24h80v33.1a32,32,0,1,0,16,0V152h0V94.9A32.1,32.1,0,0,0,232,64ZM80,64a16,16,0,1,1-16-16A16,16,0,0,1,80,64ZM192,208a16,16,0,1,1-16-16A16,16,0,0,1,192,208ZM200,80a16,16,0,1,1,16-16A16,16,0,0,1,200,80Z"/>
+                                </svg>
+                            </span>
+                        </div>
                         
                         <div class="card-image"> 
-                            <img class="project-image project-card-image" id="local-project-image-{ID}"> 
+                            <img class="project-image project-card-image" alt="${_(
+                                "Project thumbnail"
+                            )}" id="local-project-image-{ID}"> 
                             <a class="btn-floating halfway-fab waves-effect waves-light orange tooltipped" data-position="top" data-delay="50" data-tooltip="${_(
                                 "Publish project"
                             )}" id="local-project-publish-{ID}"><i class="material-icons">cloud_upload</i></a> 
                         </div> 
                             
                         <div class="card-content"> 
-                            <input class="card-title grey-text text-darken-4" id="local-project-input-{ID}" /> 
+                            <input class="card-title grey-text text-darken-4" aria-label="${_(
+                                "Project name"
+                            )}" id="local-project-input-{ID}" /> 
                         </div> 
                             
                         <div class="card-action"> 
@@ -78,7 +93,12 @@ class LocalCard {
         const Planet = this.Planet;
 
         let image = Planet.ProjectStorage.ImageDataURL;
-        if (this.ProjectData.ProjectImage !== null) image = this.ProjectData.ProjectImage;
+        if (
+            typeof this.ProjectData.ProjectImage === "string" &&
+            this.ProjectData.ProjectImage.trim().length > 0
+        ) {
+            image = this.ProjectData.ProjectImage;
+        }
 
         let description = null;
         if (this.ProjectData.PublishedData !== null)
@@ -94,31 +114,114 @@ class LocalCard {
 
     duplicate() {
         const Planet = this.Planet;
+        // Keep the open project: closing the Planet loads whatever is current, so
+        // making the copy current would swap the workspace to it.
         Planet.ProjectStorage.initialiseNewProject(
             this.ProjectData.ProjectName + " " + this.CopySuffix,
             this.ProjectData.ProjectData,
-            this.ProjectData.ProjectImage
+            this.ProjectData.ProjectImage,
+            null,
+            { makeCurrent: false }
         );
         Planet.LocalPlanet.updateProjects();
     }
 
+    unpublish() {
+        const Planet = this.Planet;
+        const published = this.ProjectData.PublishedData;
+        const isCurrentProject = () =>
+            Planet.LocalPlanet.ProjectTable[this.id] === this.ProjectData &&
+            this.ProjectData.PublishedData === published;
+        const repoName = published && published.repoName;
+        if (!repoName || !Planet.ServerInterface.ownsRepo(repoName)) {
+            Planet.SaveInterface.showToast(
+                _("You do not have permission to unpublish this project from this browser."),
+                true
+            );
+            return;
+        }
+
+        document.getElementById("unpublisher-title").textContent = this.ProjectData.ProjectName;
+        document.getElementById("unpublisher-button").onclick = () => {
+            Planet.ServerInterface.toggleProjectVisibility(repoName, false, async result => {
+                if (!result.success) {
+                    Planet.SaveInterface.showToast(
+                        _("Could not unpublish project. Please try again."),
+                        true
+                    );
+                    return;
+                }
+
+                const cached = Planet.GlobalPlanet.cache[repoName];
+                if (cached) cached.visible = 0;
+
+                try {
+                    if (isCurrentProject()) {
+                        const gitRepo = this.ProjectData.GitRepoData;
+                        if (!gitRepo?.repoName || gitRepo.repoName === repoName) {
+                            await Planet.ProjectStorage.addGitRepoData(
+                                this.id,
+                                repoName,
+                                published.ProjectDescription,
+                                published.ProjectTags,
+                                gitRepo?.hashedKey
+                            );
+                        }
+                        if (isCurrentProject()) {
+                            await Planet.ProjectStorage.addPublishedData(this.id, null);
+                        }
+                    }
+                    if (
+                        cached &&
+                        !(await Planet.ServerInterface.cacheManager.cacheMetadata(repoName, cached))
+                    ) {
+                        throw new Error("Could not cache project visibility.");
+                    }
+                    Planet.SaveInterface.showToast(_("Project unpublished."));
+                } catch (error) {
+                    console.error("[LocalCard] Could not save publication state:", error);
+                    Planet.SaveInterface.showToast(
+                        _("Project unpublished, but the change could not be saved on this device."),
+                        true
+                    );
+                }
+                Planet.LocalPlanet.updateProjects();
+                Planet.GlobalPlanet.refreshProjects();
+            });
+        };
+        jQuery("#unpublisher").modal("open");
+    }
+
     render() {
         const Planet = this.Planet;
-
-        const html = this.renderData.replace(new RegExp("{ID}", "g"), this.id);
-        const frag = document.createRange().createContextualFragment(html);
+        const renderCardFragment =
+            typeof createCardFragment === "function"
+                ? createCardFragment
+                : require("./helper").createCardFragment;
+        const frag = renderCardFragment(this.renderData, this.id);
 
         // set image
         let imageSrc;
 
-        if (this.ProjectData.ProjectImage !== null) imageSrc = this.ProjectData.ProjectImage;
-        else {
-            imageSrc =
-                Planet.IsMusicBlocks === 1 ? this.PlaceholderMBImage : this.PlaceholderTBImage;
+        if (
+            typeof this.ProjectData.ProjectImage === "string" &&
+            this.ProjectData.ProjectImage.trim().length > 0
+        ) {
+            imageSrc = this.ProjectData.ProjectImage;
+        } else {
+            imageSrc = Planet.IsMusicBlocks ? this.PlaceholderMBImage : this.PlaceholderTBImage;
         }
 
         const imageId = `local-project-image-${this.id}`;
-        frag.getElementById(imageId).src = imageSrc;
+        const imgElem = frag.getElementById(imageId);
+        imgElem.src = imageSrc;
+        const placeholder = Planet.IsMusicBlocks
+            ? this.PlaceholderMBImage
+            : this.PlaceholderTBImage;
+        imgElem.onerror = () => {
+            imgElem.onerror = null;
+            imgElem.src = placeholder;
+        };
 
         // set input text
         frag.getElementById(`local-project-input-${this.id}`).value = this.ProjectData.ProjectName;
@@ -161,8 +264,14 @@ class LocalCard {
 
         // set publish button listener
 
-        frag.getElementById(`local-project-publish-${this.id}`).addEventListener("click", evt => {
-            Planet.LocalPlanet.Publisher.open(this.id);
+        const publishButton = frag.getElementById(`local-project-publish-${this.id}`);
+        if (this.ProjectData.PublishedData) {
+            publishButton.querySelector("i").textContent = "cloud_off";
+            publishButton.dataset.tooltip = _("Unpublish project");
+        }
+        publishButton.addEventListener("click", () => {
+            if (this.ProjectData.PublishedData) this.unpublish();
+            else Planet.LocalPlanet.Publisher.open(this.id);
         });
 
         // set download button listener
@@ -177,14 +286,21 @@ class LocalCard {
             this.duplicate();
         });
 
+        // show git-repo badge (static indicator — no link) if project is linked to a GitHub repo
+        if (this.ProjectData.GitRepoData && this.ProjectData.GitRepoData.repoName) {
+            frag.getElementById(`local-project-git-${this.id}`).style.display = "inline-flex";
+        }
+
         // set published cloud listener
         if (this.ProjectData.PublishedData !== null) {
-            frag.getElementById(`local-project-cloud-${this.id}`).style.display = "initial";
+            const cloudBadge = frag.getElementById(`local-project-cloud-${this.id}`);
+            cloudBadge.style.display = "inline-flex";
 
-            frag.getElementById(`local-project-cloud-${this.id}`).addEventListener("click", evt => {
+            cloudBadge.addEventListener("click", evt => {
+                const publishedId = this.ProjectData.PublishedData.repoName || this.id;
                 document.getElementById("global-tab").click();
-                Planet.GlobalPlanet.forceAddToCache(this.id, () => {
-                    Planet.GlobalPlanet.ProjectViewer.open(this.id);
+                Planet.GlobalPlanet.forceAddToCache(publishedId, () => {
+                    Planet.GlobalPlanet.ProjectViewer.open(publishedId);
                 });
             });
         }

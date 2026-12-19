@@ -158,9 +158,12 @@ function setupFlowBlocks(activity) {
             if (args[1] === undefined) return;
 
             let arg0;
-            if (args[0] === null || typeof args[0] !== "number" || args[0] < 1) {
-                // Handle invalid input for the number of duplicates
+            if (!Number.isFinite(args[0])) {
+                // Handle missing or non-numeric input for the number of duplicates
                 activity.errorMsg(NOINPUTERRORMSG, blk);
+                arg0 = 2;
+            } else if (args[0] < 1) {
+                activity.errorMsg(_("Duplicate value must be at least 1."), blk);
                 arg0 = 2;
             } else {
                 arg0 = args[0];
@@ -178,7 +181,7 @@ function setupFlowBlocks(activity) {
                 tur.singer.duplicateFactor *= factor;
 
                 // Queue each block in the clamp
-                const listenerName = "_duplicate_" + turtle + "_" + blk;
+                const listenerName = logo.constructListenerName("duplicate", blk, turtle);
                 logo.setDispatchBlock(blk, turtle, listenerName);
 
                 // Function to look for other turtles in the connection store
@@ -195,28 +198,31 @@ function setupFlowBlocks(activity) {
                     return null;
                 };
 
+                const wasInDuplicate = tur.singer.inDuplicate;
+                const reentry = Boolean(logo.connectionStore[turtle][blk]?.length);
                 tur.singer.inDuplicate = true;
 
                 // Listener function for handling the end of duplication
                 const __listener = event => {
-                    tur.singer.inDuplicate = false;
+                    tur.singer.inDuplicate = wasInDuplicate;
                     tur.singer.duplicateFactor /= factor;
+                    if (reentry) return;
 
                     logo.connectionStoreLock = true;
                     try {
                         // The last turtle should restore the broken connections
-                        if (__lookForOtherTurtles(blk, turtle) === null) {
-                            const n = logo.connectionStore[turtle][blk].length;
+                        const connections = logo.connectionStore[turtle][blk];
+                        if (connections && __lookForOtherTurtles(blk, turtle) === null) {
+                            const n = connections.length;
                             for (let i = 0; i < n; i++) {
-                                const obj = logo.connectionStore[turtle][blk].pop();
+                                const obj = connections.pop();
                                 activity.blocks.blockList[obj[0]].connections[obj[1]] = obj[2];
                                 if (obj[2] !== null && obj[2] !== undefined) {
                                     activity.blocks.blockList[obj[2]].connections[0] = obj[0];
                                 }
                             }
-                        } else {
-                            delete logo.connectionStore[turtle][blk];
                         }
+                        delete logo.connectionStore[turtle][blk];
                     } finally {
                         logo.connectionStoreLock = false;
                     }
@@ -228,19 +234,18 @@ function setupFlowBlocks(activity) {
                 logo.connectionStoreLock = true;
 
                 try {
-                    // Check to see if another turtle has already disconnected these blocks
-                    const otherTurtle = __lookForOtherTurtles(blk, turtle);
-                    if (otherTurtle !== null && otherTurtle !== undefined) {
-                        // Copy the connections and queue the blocks
-                        logo.connectionStore[turtle][blk] = [];
-                        const otherStore = logo.connectionStore[otherTurtle][blk];
-                        const otherLength = otherStore.length;
+                    // Reuse the outer call's links until its listener restores them.
+                    const source = reentry ? turtle : __lookForOtherTurtles(blk, turtle);
+                    if (source !== null) {
+                        if (!reentry) {
+                            logo.connectionStore[turtle][blk] = logo.connectionStore[source][
+                                blk
+                            ].map(link => link.slice());
+                        }
+                        const links = logo.connectionStore[turtle][blk];
                         const blockList = activity.blocks.blockList;
-                        for (let i = otherLength; i > 0; i--) {
-                            const otherItem = otherStore[i - 1];
-                            const obj = [otherItem[0], otherItem[1], otherItem[2]];
-                            logo.connectionStore[turtle][blk].push(obj);
-                            let child = obj[0];
+                        for (let i = links.length - 1; i >= 0; i--) {
+                            let child = links[i][0];
                             const childBlk = blockList[child];
                             if (childBlk.name === "hidden") {
                                 child = childBlk.connections[0];
@@ -473,9 +478,12 @@ function setupFlowBlocks(activity) {
          * @param {object} logo - The logo object.
          * @param {object} turtle - The turtle object.
          * @param {number} blk - The block number.
+         * @param {*} receivedArg - Argument forwarded from an enclosing action call
+         *     (e.g. the actionArgs array), needed to resolve an `arg` block used as
+         *     the switch's selector.
          * @returns {Array} - An array containing the next block and its count.
          */
-        flow(args, logo, turtle, blk) {
+        flow(args, logo, turtle, blk, receivedArg) {
             const tur = activity.turtles.ithTurtle(turtle);
 
             // Push the current switch block and create an empty case for it
@@ -491,7 +499,10 @@ function setupFlowBlocks(activity) {
             const listenerName = "_switch_" + blk + "_" + turtle;
             logo.setDispatchBlock(blk, turtle, listenerName);
 
-            // Define the listener function
+            // Define the listener function. receivedArg is captured here, at the
+            // point the switch actually ran, rather than read back later off
+            // logo.receivedArg, which may have been overwritten by the time this
+            // listener fires (it only runs once the switch's clamp queue drains).
             const __listener = () => {
                 const switchBlk = last(logo.switchBlocks[turtle]);
 
@@ -501,7 +512,7 @@ function setupFlowBlocks(activity) {
                 if (argBlk === null || argBlk === undefined) {
                     switchCase = "__default__";
                 } else {
-                    switchCase = logo.parseArg(logo, turtle, argBlk, logo.receivedArg);
+                    switchCase = logo.parseArg(logo, turtle, argBlk, switchBlk, receivedArg);
                 }
 
                 let caseFlow = null;
@@ -519,7 +530,7 @@ function setupFlowBlocks(activity) {
                 }
 
                 if (caseFlow !== null && caseFlow !== undefined) {
-                    const queueBlock = new Queue(caseFlow, 1, switchBlk, null);
+                    const queueBlock = new Queue(caseFlow, 1, switchBlk, receivedArg);
                     tur.parentFlowQueue.push(switchBlk);
                     tur.queue.push(queueBlock);
                 }
@@ -673,8 +684,11 @@ function setupFlowBlocks(activity) {
          * @param {object} logo - The logo object.
          * @param {object} turtle - The turtle object.
          * @param {number} blk - The block number.
+         * @param {*} receivedArg - Argument forwarded from an enclosing action call,
+         *     needed so the condition can still resolve an `arg` block correctly on
+         *     every requeued re-check, not just the first one.
          */
-        flow(args, logo, turtle, blk) {
+        flow(args, logo, turtle, blk, receivedArg) {
             if (args.length !== 1) return;
 
             const tur = activity.turtles.ithTurtle(turtle);
@@ -685,23 +699,26 @@ function setupFlowBlocks(activity) {
                 // Requeue.
                 const connections = activity.blocks.blockList[blk].connections;
                 const parentBlk = connections[0];
-                const queueBlock = new Queue(blk, 1, parentBlk);
+                const queueBlock = new Queue(blk, 1, parentBlk, receivedArg);
                 parentFlowQueue.push(parentBlk);
                 queue.push(queueBlock);
                 tur.doWait(0.05);
             } else {
-                // Since a wait-for block was requeued each
-                // time, we need to flush the queue of all but
-                // the last one, otherwise the child of the
-                // while block is executed multiple times.
-                const queueLength = queue.length;
-                let kept_one = false;
-                for (let i = queueLength - 1; i > 0; i--) {
+                // Keep only the most recent wait-for requeue; remove older
+                // duplicates. Stop at the innermost action boundary — entries
+                // below it belong to a nested action call and must not be
+                // touched (the return block restores the queue to that index).
+                const boundary =
+                    tur.actionBoundaries && tur.actionBoundaries.length > 0
+                        ? tur.actionBoundaries[tur.actionBoundaries.length - 1]
+                        : 0;
+                let keptOne = false;
+                for (let i = queue.length - 1; i >= boundary; i--) {
                     if (queue[i].parentBlk === blk) {
-                        if (kept_one) {
-                            queue.pop();
+                        if (keptOne) {
+                            queue.splice(i, 1);
                         } else {
-                            kept_one = true;
+                            keptOne = true;
                         }
                     }
                 }
@@ -712,7 +729,9 @@ function setupFlowBlocks(activity) {
                     logo.firstNoteTime = currentTime;
                 }
 
-                const elapsedTime = (currentTime - logo.firstNoteTime) / 1000;
+                const elapsedTime = logo._exportingNotation
+                    ? logo._exportTime
+                    : (currentTime - logo.firstNoteTime) / 1000;
                 tur.singer.turtleTime = elapsedTime;
                 tur.singer.previousTurtleTime = elapsedTime;
             }
@@ -759,9 +778,12 @@ function setupFlowBlocks(activity) {
          * @param {object} logo - The logo object.
          * @param {object} turtle - The turtle object.
          * @param {number} blk - The block number.
+         * @param {*} receivedArg - Argument forwarded from an enclosing action call,
+         *     needed so the condition can still resolve an `arg` block correctly on
+         *     every requeued re-check, not just the first one.
          * @returns {Array} - An array containing the next block and its count.
          */
-        flow(args, logo, turtle, blk) {
+        flow(args, logo, turtle, blk, receivedArg) {
             if (args.length !== 2) return;
 
             const tur = activity.turtles.ithTurtle(turtle);
@@ -781,24 +803,20 @@ function setupFlowBlocks(activity) {
                 // Requeue
                 const connections = activity.blocks.blockList[blk].connections;
                 const parentBlk = connections[0];
-                const queueBlock = new Queue(blk, 1, parentBlk);
+                const queueBlock = new Queue(blk, 1, parentBlk, receivedArg);
                 parentFlowQueue.push(parentBlk);
                 queue.push(queueBlock);
+
+                // and queue the interior child flow.
+                return [args[1], 1];
             } else {
-                // Since an until block was requeued each
-                // time, we need to flush the queue of all but
-                // the last one, otherwise the child of the
-                // until block is executed multiple times.
-                const queueLength = queue.length;
-                for (let i = queueLength - 1; i > 0; i--) {
+                // Preserve the newly scheduled outflow.
+                for (let i = queue.length - 2; i >= 0; i--) {
                     if (queue[i].parentBlk === blk) {
-                        queue.pop();
+                        queue.splice(i, 1);
                     }
                 }
             }
-
-            // Queue the child flow.
-            return [args[1], 1];
         }
     }
 
@@ -842,9 +860,12 @@ function setupFlowBlocks(activity) {
          * @param {object} logo - The logo object.
          * @param {object} turtle - The turtle object.
          * @param {number} blk - The block number.
+         * @param {*} receivedArg - Argument forwarded from an enclosing action call,
+         *     needed so the condition can still resolve an `arg` block correctly on
+         *     every requeued re-check, not just the first one.
          * @returns {Array} - An array containing the next block and its count.
          */
-        flow(args, logo, turtle, blk) {
+        flow(args, logo, turtle, blk, receivedArg) {
             // While is tricky because we need to recalculate
             // args[0] each time, so we requeue the While block
             // itself.
@@ -867,27 +888,20 @@ function setupFlowBlocks(activity) {
 
                 const connections = activity.blocks.blockList[blk].connections;
                 const parentBlk = connections[0];
-                const queueBlock = new Queue(blk, 1, parentBlk);
+                const queueBlock = new Queue(blk, 1, parentBlk, receivedArg);
                 parentFlowQueue.push(parentBlk);
                 queue.push(queueBlock);
 
                 // and queue the interior child flow.
                 return [args[1], 1];
             } else {
-                // Since a while block was requeued each time,
-                // we need to flush the queue of all but the
-                // last one, otherwise the child of the while
-                // block is executed multiple times.
-                const queueLength = queue.length;
-                for (let i = queueLength - 1; i > 0; i--) {
+                // Preserve the newly scheduled outflow.
+                for (let i = queue.length - 2; i >= 0; i--) {
                     if (queue[i].parentBlk === blk) {
-                        queue.pop();
+                        queue.splice(i, 1);
                     }
                 }
             }
-
-            // Queue the child flow.
-            return [args[1], 1];
         }
     }
 
@@ -1017,6 +1031,61 @@ function setupFlowBlocks(activity) {
         }
     }
 
+    // Blocks that run an action stack.
+    const ACTIONCALLS = [
+        "do",
+        "nameddo",
+        "doArg",
+        "nameddoArg",
+        "calc",
+        "namedcalc",
+        "calcArg",
+        "namedcalcArg"
+    ];
+
+    // Loops a Stop block breaks out of; it exits only the nearest one.
+    const LOOPS = ["forever", "repeat", "while", "until"];
+
+    /**
+     * Checks whether a Stop block can be reached from a stack, including
+     * through any action it calls. A forever that can stop is not infinite.
+     * A Stop inside a nested loop only exits that loop, but Stop mouse ends the
+     * whole turtle, so only Stop mouse counts inside nested loop bodies.
+     * @param {number} blk - The first block of the stack.
+     * @param {object} logo - The logo object.
+     * @returns {boolean} - True if a Stop or Stop mouse block is reachable.
+     */
+    const canReachStop = (blk, logo) => {
+        const blockList = activity.blocks.blockList;
+        const actions = logo.actions || {};
+        const stack = [[blk, false]];
+        const seen = new Set();
+        while (stack.length > 0) {
+            const [b, nested] = stack.pop();
+            const key = `${b}:${nested}`;
+            if (b === null || b === undefined || seen.has(key) || !blockList[b]) continue;
+            seen.add(key);
+            const block = blockList[b];
+            if (block.name === "stopTurtle" || (block.name === "break" && !nested)) return true;
+            if (ACTIONCALLS.includes(block.name)) {
+                const arg = blockList[block.connections[1]];
+                const name = block.name.startsWith("named")
+                    ? block.privateData
+                    : arg && arg.name === "text"
+                      ? arg.value
+                      : undefined;
+                // A computed action name could be any action.
+                const targets = name === undefined ? Object.values(actions) : [actions[name]];
+                stack.push(...targets.map(t => [t, nested]));
+            }
+            const next = block.connections.slice(1).map(c => [c, nested]);
+            // The body is the second-to-last connection; args still run first.
+            if (LOOPS.includes(block.name)) next[next.length - 2][1] = true;
+            stack.push(...next);
+        }
+        return false;
+    };
+
     /**
      * Represents a block for repeating a flow forever.
      * @extends {FlowClampBlock}
@@ -1061,7 +1130,22 @@ function setupFlowBlocks(activity) {
         flow(args, logo, turtle) {
             if (args.length !== 1) return;
 
-            return [args[0], activity.turtles.ithTurtle(turtle).singer.suppressOutput ? 20 : -1];
+            const tur = activity.turtles.ithTurtle(turtle);
+
+            // Notate one pass as a repeat rather than unrolling the loop. Nothing
+            // queued after a forever ever runs, so drop it and end the voice here.
+            // A forever that can reach a Stop is unrolled as before.
+            if (
+                (logo.runningLilypond || logo.runningAbc || logo.runningMxml) &&
+                tur.singer.justCounting.length === 0 &&
+                !canReachStop(args[0], logo)
+            ) {
+                logo.notation.notationBeginRepeat(turtle);
+                tur.queue = [];
+                return [args[0], 1];
+            }
+
+            return [args[0], tur.singer.suppressOutput ? 20 : -1];
         }
     }
 
@@ -1112,7 +1196,7 @@ function setupFlowBlocks(activity) {
             if (args[1] === undefined) return;
 
             let arg;
-            if (args[0] === null || typeof args[0] !== "number" || args[0] < 1) {
+            if (!Number.isFinite(args[0]) || args[0] < 1) {
                 if (args[0] < 0) activity.errorMsg(POSNUMBER, blk);
                 return [null, 0];
             } else {
@@ -1148,13 +1232,23 @@ function setupFlowBlocks(activity) {
          * @param {object} logo - The logo object.
          * @param {object} turtle - The turtle object.
          * @param {number} blk - The block number.
+         * @returns {number|undefined} The duplicate factor, or undefined in status matrix print registration.
          */
         arg(logo, turtle, blk) {
             const blockList = activity.blocks.blockList;
-            if (logo.inStatusMatrix && blockList[blockList[blk].connections[0]].name === "print") {
+            const connections = blockList[blk]?.connections;
+            const parentId = connections?.[0];
+            if (
+                logo.inStatusMatrix &&
+                parentId !== null &&
+                parentId !== undefined &&
+                parentId in blockList &&
+                blockList[parentId]?.name === "print"
+            ) {
                 logo.statusFields.push([blk, "duplicate"]);
             } else {
-                blockList[blk].value = activity.turtles.ithTurtle(turtle).singer.duplicateFactor;
+                return (blockList[blk].value =
+                    activity.turtles.ithTurtle(turtle).singer.duplicateFactor);
             }
         }
     }

@@ -313,7 +313,7 @@ function setupDrumBlocks(activity) {
             ["hihat", "hi hat", true],
             ["darbuka", "darbuka drum", true],
             ["cup", "cup drum", true],
-            ["floortom", "floor tom", true, "floor tom tom"],
+            ["floortom", "floor tom", true],
             ["tom", "tom tom", true],
             ["kick", "kick drum", true],
             ["snare", "snare drum", true]
@@ -550,7 +550,7 @@ function setupDrumBlocks(activity) {
                 arg = DEFAULTDRUM;
             }
 
-            let drumname = Singer.DrumActions.GetDrumname(args[0]);
+            let drumname = Singer.DrumActions.GetDrumname(arg);
 
             const tur = activity.turtles.ithTurtle(turtle);
 
@@ -584,20 +584,21 @@ function setupDrumBlocks(activity) {
                 }
             } else if (logo.inMusicKeyboard) {
                 // Handle Music Keyboard context
-                logo.musicKeyboard.instruments.push(drumname);
-                logo.musicKeyboard.noteNames.push("drum");
-                logo.musicKeyboard.octaves.push(null);
-                logo.musicKeyboard.addRowBlock(blk);
+                const musicKeyboard = logo.musicKeyboardByTurtle?.[turtle] || logo.musicKeyboard;
+                musicKeyboard.instruments.push(drumname);
+                musicKeyboard.noteNames.push("drum");
+                musicKeyboard.octaves.push(null);
+                musicKeyboard.addRowBlock(blk);
             } else if (
                 tur.singer.inNoteBlock.length > 0 ||
                 (activity.blocks.blockList[blk].connections[0] === null &&
                     last(activity.blocks.blockList[blk].connections) === null)
             ) {
                 // Handle other contexts
-                Singer.DrumActions.playDrum(args[0], turtle, blk);
+                Singer.DrumActions.playDrum(arg, turtle, blk);
             } else {
                 // Runtime playback: in-note or stand-alone under Start / flow
-                Singer.DrumActions.playDrum(args[0], turtle, blk);
+                Singer.DrumActions.playDrum(arg, turtle, blk);
             }
 
             /**

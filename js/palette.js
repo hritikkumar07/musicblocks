@@ -13,13 +13,14 @@ const _paletteIconCache = new Map();
 
 /* global
    docById, LEADING, DEFAULTPALETTE, MULTIPALETTES, platformColor,
-   PALETTEICONS, MULTIPALETTEICONS, SKIPPALETTES, toTitleCase,
+   PALETTEICONS, MULTIPALETTEICONS, MULTIPALETTENAMES, SKIPPALETTES, toTitleCase,
    i18nSolfege, NUMBERBLOCKDEFAULT, TEXTWIDTH, STRINGLEN,
-   DEFAULTBLOCKSCALE, SVG, DISABLEDFILLCOLOR, DISABLEDSTROKECOLOR,
+   DEFAULTBLOCKSCALE, MINIMUMDOCKDISTANCE, SVG, DISABLEDFILLCOLOR, DISABLEDSTROKECOLOR,
    PALETTEFILLCOLORS, PALETTESTROKECOLORS, last, getTextWidth,
    STANDARDBLOCKHEIGHT, CLOSEICON, BUILTINPALETTES, base64Encode,
    safeSVG, blockIsMacro, getMacroExpansion, StatusMatrix,
-   activity, cameraPALETTE, mediaPALETTE, videoPALETTE, makeKeyboardAccessible
+   activity, cameraPALETTE, mediaPALETTE, videoPALETTE, makeKeyboardAccessible,
+   announceToScreenReader, ErrorHandler, pubsub
 */
 
 /* exported Palettes, initPalettes */
@@ -121,6 +122,13 @@ class Palettes {
         this._navBlockIndex = 0;
         this._navPaletteBlockIndex = 0; // For navigating actual blocks in the right panel
         this._keyboardNavActive = false;
+        // The workspace block the keyboard user last had focus on, and whether the next block
+        // made from the palette should be placed next to it (see _placeBlockForKeyboard).
+        this._lastWorkspaceBlock = null;
+        this._keyboardPlaceRequested = false;
+        // The block that keyboard placement still means to move focus to, if the user has not
+        // gone anywhere else in the meantime.
+        this._pendingKeyboardFocus = null;
         this._menuOpenTimeout = null;
         // Tracks whether the palette was collapsed before Tab focus entered,
         // so we can restore its state when focus leaves.
@@ -156,12 +164,28 @@ class Palettes {
         // Make palette focusable
         palette.setAttribute("tabindex", "0");
 
+        // Remember which workspace block was focused last, so a block added from the palette
+        // can be placed next to it.
+        document.addEventListener("focusin", event => {
+            const match = /^accessible-block-(\d+)$/.exec((event.target && event.target.id) || "");
+            if (match) {
+                this._lastWorkspaceBlock = Number(match[1]);
+            }
+            // Focus going anywhere but to the block we were about to focus cancels that move.
+            if (
+                this._pendingKeyboardFocus !== null &&
+                (!match || Number(match[1]) !== this._pendingKeyboardFocus)
+            ) {
+                this._pendingKeyboardFocus = null;
+            }
+        });
+
         palette.addEventListener("keydown", event => {
             const key = event.key;
 
             // Exit palette keyboard navigation without allowing Escape to reach
             // the global play shortcut.
-            const isEscape = key === "Escape" || key === "Esc" || event.keyCode === 27;
+            const isEscape = key === "Escape" || key === "Esc";
             if (isEscape) {
                 const searchWidget = document.getElementById("search");
                 if (searchWidget && document.activeElement === searchWidget) return;
@@ -397,7 +421,13 @@ class Palettes {
      * @param {KeyboardEvent} event
      */
     _handleSearchKeydown(event) {
-        const exitKeys = ["Escape", "ArrowLeft", "ArrowRight"];
+        if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
+            // Preserve native caret movement without triggering document shortcuts.
+            event.stopPropagation();
+            return;
+        }
+
+        const exitKeys = ["Escape"];
         if (exitKeys.includes(event.key)) {
             event.preventDefault();
             event.stopPropagation();
@@ -611,10 +641,299 @@ class Palettes {
                         clientY: 200
                     });
                     blockImg.dispatchEvent(mouseDownEvent);
-                    setTimeout(() => blockImg.dispatchEvent(mouseUpEvent), 50);
+                    // The block is made when the mouse is released; ask for it to be placed
+                    // by the keyboard rules instead of wherever the pointer happened to be.
+                    this._keyboardPlaceRequested = true;
+                    setTimeout(() => {
+                        blockImg.dispatchEvent(mouseUpEvent);
+                        this._keyboardPlaceRequested = false;
+                    }, 50);
                 }
             }
         }
+    }
+
+    /**
+     * The last block of the stack the keyboard user was working in, when a new block can be
+     * attached below it. From a value block this climbs to the flow block it belongs to.
+     * @private
+     * @returns {number|null} Block index, or null when there is no such stack.
+     */
+    _findKeyboardAnchor() {
+        const blocks = this.activity.blocks;
+        const blockList = blocks && blocks.blockList;
+        if (!blockList || !Number.isInteger(this._lastWorkspaceBlock)) {
+            return null;
+        }
+        const flowBottom = ["in", "vspacein", "casein"];
+        const lastDockOf = b => {
+            if (!b || b.trash || !b.docks || !b.connections) return -1;
+            const last = Math.min(b.connections.length, b.docks.length) - 1;
+            return last >= 1 && b.docks[last] && flowBottom.includes(b.docks[last][2]) ? last : -1;
+        };
+
+        let idx = this._lastWorkspaceBlock;
+        for (let guard = 0; guard < blockList.length; guard++) {
+            const b = blockList[idx];
+            if (!b || b.trash) return null;
+            if (lastDockOf(b) !== -1) break;
+            const parent = b.connections && b.connections[0];
+            if (parent === null || parent === undefined) return null;
+            idx = parent;
+        }
+        for (let guard = 0; guard < blockList.length; guard++) {
+            const last = lastDockOf(blockList[idx]);
+            const next = last === -1 ? null : blockList[idx].connections[last];
+            if (next === null || next === undefined) {
+                break;
+            }
+            // Step onto it even when it ends the flow (Stop and the like): nothing can be added
+            // after it, and adding before it would change the stack the user was in.
+            idx = next;
+        }
+        return lastDockOf(blockList[idx]) === -1 ? null : idx;
+    }
+
+    /**
+     * Find free space inside the visible workspace for the block `blk` and its group, clear of
+     * the other blocks and of the palette.
+     * @param {number} blk - Block index.
+     * @private
+     * @returns {{ dx: number, dy: number }} How far to move the group from where it is now.
+     */
+    _findKeyboardFreeSpot(blk) {
+        const blocks = this.activity.blocks;
+        const group = new Set(blocks.dragGroup || []);
+        group.add(blk);
+        const boxOf = b => ({
+            left: b.container.x,
+            top: b.container.y,
+            right: b.container.x + (b.width || 0),
+            bottom: b.container.y + (b.height || 0)
+        });
+        // Measure the whole group, since a macro is several connected blocks.
+        const mineBox = [...group]
+            .map(id => blocks.blockList[id])
+            .filter(b => b && b.container)
+            .map(boxOf)
+            .reduce(
+                (acc, box) => ({
+                    left: Math.min(acc.left, box.left),
+                    top: Math.min(acc.top, box.top),
+                    right: Math.max(acc.right, box.right),
+                    bottom: Math.max(acc.bottom, box.bottom)
+                }),
+                { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+            );
+        const width = mineBox.right - mineBox.left;
+        const height = mineBox.bottom - mineBox.top;
+        const others = [];
+        for (let b = 0; b < blocks.blockList.length; b++) {
+            const other = blocks.blockList[b];
+            if (!other || other.trash || !other.container || group.has(b)) continue;
+            others.push(boxOf(other));
+        }
+        const view =
+            typeof blocks._getWorkspaceViewport === "function"
+                ? blocks._getWorkspaceViewport()
+                : null;
+        const margin = 20;
+        // The palette covers the left of the screen, so measure from the visible left edge, which
+        // moves when the workspace has been panned.
+        const left = (view ? view.left : 0) + this.activity.palettes.paletteWidth * 2 + margin;
+        const top = (view ? view.top : 0) + margin;
+        const step = Math.max(height, 40) + margin;
+        // blockMoved() snaps a block to a compatible dock that is close, and throws it 40 to 60
+        // pixels away from an incompatible one. Either would undo the placement, or replace an
+        // argument, so keep our own dock clear of every other dock.
+        const root = blocks.blockList[blk];
+        const ownDock = root.docks && root.docks[0] ? root.docks[0] : [0, 0];
+        // The distance within which blockMoved() snaps to a compatible dock grows with the block
+        // scale, so take it from the same constants, and keep the fixed bounce distance too.
+        const snapDistance =
+            typeof MINIMUMDOCKDISTANCE === "number" &&
+            typeof DEFAULTBLOCKSCALE === "number" &&
+            blocks.blockScale
+                ? Math.sqrt((MINIMUMDOCKDISTANCE / DEFAULTBLOCKSCALE) * blocks.blockScale)
+                : 0;
+        const safeDock = Math.max(30, Math.ceil(snapDistance) + 5);
+        const nearDock = (x, y) => {
+            const px = x + (root.container.x - mineBox.left) + ownDock[0];
+            const py = y + (root.container.y - mineBox.top) + ownDock[1];
+            for (let b = 0; b < blocks.blockList.length; b++) {
+                const other = blocks.blockList[b];
+                if (!other || other.trash || !other.container || !other.docks || group.has(b)) {
+                    continue;
+                }
+                for (let d = 1; d < other.docks.length; d++) {
+                    const dx = other.container.x + other.docks[d][0] - px;
+                    const dy = other.container.y + other.docks[d][1] - py;
+                    if (dx * dx + dy * dy < safeDock * safeDock) return true;
+                }
+            }
+            return false;
+        };
+        const isClear = (x, y) =>
+            !nearDock(x, y) &&
+            !others.some(
+                o =>
+                    x < o.right + margin &&
+                    x + width > o.left - margin &&
+                    y < o.bottom + margin &&
+                    y + height > o.top - margin
+            );
+        let x0 = null;
+        let top0 = top;
+        for (let row = 0; row < 40 && x0 === null; row++) {
+            const y = top + row * step;
+            if (view && y + height > view.bottom) break;
+            for (let col = 0; col < 40; col++) {
+                const x = left + col * (width + margin);
+                if (view && x + width > view.right) break;
+                if (isClear(x, y)) {
+                    x0 = x;
+                    top0 = y;
+                    break;
+                }
+            }
+        }
+        if (x0 === null && view) {
+            // The visible area is crowded. Overlapping a block is fine, so look for any visible
+            // spot away from every dock.
+            for (let y = top; y + height <= view.bottom && x0 === null; y += 10) {
+                for (let x = left; x + width <= view.right; x += 10) {
+                    if (!nearDock(x, y)) {
+                        x0 = x;
+                        top0 = y;
+                        break;
+                    }
+                }
+            }
+        }
+        if (x0 === null) {
+            // Nothing visible is safe: go just to the right of everything instead.
+            x0 = Math.max(left, ...others.map(o => o.right + 2 * margin));
+        }
+        return { dx: x0 - mineBox.left, dy: top0 - mineBox.top };
+    }
+
+    /**
+     * Place a block just made from the palette by keyboard: below the last block of the stack
+     * the user was in when it fits there, otherwise in free space on the screen. Tells the
+     * user where it went and moves focus to it.
+     * @param {number} blk - Index of the new block (its drag group is already computed).
+     * @private
+     * @returns {Promise<void>}
+     */
+    async _placeBlockForKeyboard(blk) {
+        const blocks = this.activity.blocks;
+        const block = blocks.blockList[blk];
+        if (!block || !block.container) return;
+        this._pendingKeyboardFocus = blk;
+
+        // A macro is built in chunks; wait until all of it exists and is connected.
+        for (let tries = 0; blocks._loadCounter > 0 && tries < 100; tries++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        // Undo may have trashed this stack while the wait ran.
+        if (block.trash) {
+            if (this._pendingKeyboardFocus === blk) this._pendingKeyboardFocus = null;
+            return;
+        }
+
+        const moveGroup = (dx, dy) => {
+            blocks.findDragGroup(blk);
+            for (const id of blocks.dragGroup) {
+                blocks.moveBlockRelative(id, dx, dy);
+            }
+        };
+
+        // blockMoved() reads and clears the start of the drag in progress, which belongs to whoever
+        // is dragging a block, not to this placement. Set it aside so the placement neither makes
+        // an undo record from it nor takes it away from the drag.
+        const moveWithoutDragStart = async () => {
+            const { dragStartX, dragStartY } = blocks;
+            blocks.dragStartX = undefined;
+            blocks.dragStartY = undefined;
+            try {
+                await blocks.blockMoved(blk);
+            } finally {
+                if (blocks.dragStartX === undefined && blocks.dragStartY === undefined) {
+                    blocks.dragStartX = dragStartX;
+                    blocks.dragStartY = dragStartY;
+                }
+            }
+        };
+
+        const anchor = this._findKeyboardAnchor();
+        let attachedTo = null;
+        // Only a block that joins a stack from above fits the anchor's bottom dock. A value block
+        // moved there could land on, and replace, an argument of some other block.
+        const flowTop = ["out", "vspaceout", "caseout"];
+        if (
+            anchor !== null &&
+            block.docks &&
+            block.docks[0] &&
+            flowTop.includes(block.docks[0][2])
+        ) {
+            const anchorBlock = blocks.blockList[anchor];
+            const dock = anchorBlock.docks[anchorBlock.docks.length - 1];
+            moveGroup(
+                anchorBlock.container.x + dock[0] - (block.container.x + block.docks[0][0]),
+                anchorBlock.container.y + dock[1] - (block.container.y + block.docks[0][1])
+            );
+            await moveWithoutDragStart();
+            if (block.connections && block.connections[0] === anchor) {
+                attachedTo = anchor;
+            }
+        }
+        if (attachedTo === null) {
+            blocks.findDragGroup(blk);
+            const { dx, dy } = this._findKeyboardFreeSpot(blk);
+            moveGroup(dx, dy);
+            await moveWithoutDragStart();
+        }
+
+        this._lastWorkspaceBlock = blk;
+        if (typeof announceToScreenReader === "function") {
+            const label =
+                typeof block.getAccessibleLabel === "function" ? block.getAccessibleLabel() : "";
+            // A stack ends in a hidden connector with no accessible element, so name the visible
+            // block it hangs from.
+            let labelBlock = attachedTo !== null ? blocks.blockList[attachedTo] : null;
+            for (
+                let guard = 0;
+                guard < 10 &&
+                labelBlock &&
+                ["hidden", "hiddennoflow"].includes(labelBlock.name) &&
+                blocks.blockList[labelBlock.connections[0]];
+                guard++
+            ) {
+                labelBlock = blocks.blockList[labelBlock.connections[0]];
+            }
+            const anchorLabel =
+                labelBlock && typeof labelBlock.getAccessibleLabel === "function"
+                    ? labelBlock.getAccessibleLabel()
+                    : "";
+            announceToScreenReader(
+                attachedTo !== null
+                    ? _("Added %s, after %s").replace("%s", label).replace("%s", anchorLabel)
+                    : _("Added %s on its own").replace("%s", label)
+            );
+        }
+        // The accessible element is made after the artwork loads, so wait a little for it. Stop if
+        // the block is gone or the user has already moved on to another block.
+        const focusWhenReady = tries => {
+            if (block.trash || this._pendingKeyboardFocus !== blk) return;
+            const el = document.getElementById("accessible-block-" + blk);
+            if (el && typeof el.focus === "function") {
+                el.focus();
+                this._pendingKeyboardFocus = null;
+            } else if (tries < 40) {
+                setTimeout(() => focusWhenReady(tries + 1), 50);
+            }
+        };
+        setTimeout(() => focusWhenReady(0), 0);
     }
 
     deltaY(dy) {
@@ -661,22 +980,37 @@ class Palettes {
             element.style.top = this.top + "px";
             element.style.transition = "transform 0.3s ease";
 
-            element.innerHTML = `<div style="height:fit-content">
-                    <table width="${1.5 * this.cellSize}" bgcolor="white">
-                        <thead>
-                            <tr role="tablist" aria-label="${_("Palette Categories")}"></tr>
-                        </thead>
-                    </table>
-                    <table width ="${4.5 * this.cellSize}" bgcolor="white">
-                        <thead>
-                            <tr>
-                                <td style="width:28px"></td>
-                            </tr>
-                        </thead>
-                        <tbody></tbody>
-                    </table>
-                </div>`;
+            const containerDiv = document.createElement("div");
+            containerDiv.style.height = "fit-content";
 
+            const table1 = document.createElement("table");
+            table1.setAttribute("width", 1.5 * this.cellSize);
+            table1.setAttribute("bgcolor", "white");
+            table1.setAttribute("role", "presentation");
+            const thead1 = document.createElement("thead");
+            thead1.setAttribute("role", "presentation");
+            const tr1 = document.createElement("tr");
+            tr1.setAttribute("role", "tablist");
+            tr1.setAttribute("aria-label", _("Palette Categories"));
+            thead1.appendChild(tr1);
+            table1.appendChild(thead1);
+            containerDiv.appendChild(table1);
+
+            const table2 = document.createElement("table");
+            table2.setAttribute("width", 4.5 * this.cellSize);
+            table2.setAttribute("bgcolor", "white");
+            const thead2 = document.createElement("thead");
+            const tr2 = document.createElement("tr");
+            const td2 = document.createElement("td");
+            td2.style.width = "28px";
+            tr2.appendChild(td2);
+            thead2.appendChild(tr2);
+            const tbody2 = document.createElement("tbody");
+            table2.appendChild(thead2);
+            table2.appendChild(tbody2);
+            containerDiv.appendChild(table2);
+
+            element.appendChild(containerDiv);
             element.childNodes[0].style.border = `1px solid ${platformColor.selectorSelected}`;
 
             document.body.appendChild(element);
@@ -747,7 +1081,8 @@ class Palettes {
         td.style.position = "relative";
         td.style.backgroundColor = platformColor.paletteBackground;
         td.setAttribute("role", "tab");
-        td.setAttribute("aria-label", _(MULTIPALETTES[i]));
+        td.setAttribute("aria-label", MULTIPALETTENAMES[i]);
+        td.setAttribute("aria-selected", i === 0 ? "true" : "false");
         td.tabIndex = i === 0 ? 0 : -1; // Make only the first tab focusable by default
 
         td.appendChild(
@@ -765,7 +1100,7 @@ class Palettes {
         cover.style.position = "absolute";
         cover.style.zIndex = "10";
         cover.style.top = "0";
-        cover.style.width = "100%";
+        cover.classList.add("mb-w-full");
         cover.style.height = "1px";
         cover.style.background = platformColor.paletteLabelBackground;
 
@@ -811,6 +1146,7 @@ class Palettes {
                 );
                 tr.children[j].children[1].style.background = platformColor.paletteLabelBackground;
             }
+            tr.children[j].setAttribute("aria-selected", j === i ? "true" : "false");
             tr.children[j].children[0].src = img.src;
         }
     }
@@ -838,7 +1174,9 @@ class Palettes {
     getSearchPos() {
         return {
             x: this.cellSize * this.activity.turtleBlocksScale * 1.5,
-            y: (this.top + this.cellSize * 0.95) * this.activity.turtleBlocksScale
+            y:
+                (this.top + this.cellSize * 0.95 + (this.activity.toolbarHeight || 0)) *
+                this.activity.turtleBlocksScale
         };
     }
 
@@ -927,11 +1265,17 @@ class Palettes {
         img.style.boxSizing = "content-box";
         img.style.width = `${this.cellSize}px`;
         img.style.height = `${this.cellSize}px`;
+        img.style.flexShrink = "0";
         label.textContent = toTitleCase(_(name));
         label.style.color = platformColor.paletteText;
         row.style.borderBottom = "1px solid #0CAFFF";
         label.style.fontSize = localStorage.kanaPreference === "kana" ? "12px" : "16px";
         label.style.padding = "4px";
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        label.style.whiteSpace = "nowrap";
+        label.style.maxWidth = "75px";
+        label.style.display = "inline-block";
         row.style.display = "flex";
         row.style.flexDirection = "row";
         row.style.alignItems = "center";
@@ -968,10 +1312,16 @@ class Palettes {
         img.style.boxSizing = "content-box";
         img.style.width = `${this.cellSize}px`;
         img.style.height = `${this.cellSize}px`;
+        img.style.flexShrink = "0";
         label.textContent = toTitleCase(_(name));
         label.style.color = platformColor.paletteText;
         label.style.fontSize = localStorage.kanaPreference === "kana" ? "12px" : "16px";
         label.style.padding = "4px";
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        label.style.whiteSpace = "nowrap";
+        label.style.maxWidth = "75px";
+        label.style.display = "inline-block";
         row.style.display = "flex";
         row.style.flexDirection = "row";
         row.style.alignItems = "center";
@@ -1019,6 +1369,9 @@ class Palettes {
         // Hide the menu buttons and the palettes themselves.
 
         this.activity.hideSearchWidget(true);
+        if (this.activePalette !== null) {
+            this.lastActivePalette = this.activePalette;
+        }
         this.activePalette = null;
 
         if (docById("PaletteBody"))
@@ -1279,6 +1632,9 @@ class PaletteModel {
             case "grid":
                 label = _("Grid").toLowerCase();
                 break;
+            case "turtlekey":
+                label = _("pen size");
+                break;
             case "text":
                 label = _("text");
                 break;
@@ -1384,7 +1740,7 @@ class PaletteModel {
             label != null
         ) {
             if (getTextWidth(label, "bold 20pt Sans") > TEXTWIDTH) {
-                label = label.substr(0, STRINGLEN) + "...";
+                label = label.slice(0, STRINGLEN) + "...";
             }
         }
 
@@ -1520,20 +1876,62 @@ class Palette {
         this._hideMenuItems();
     }
 
+    /**
+     * Vertical scroll offset of the open block list, negative when scrolled
+     * down. Kept in the sign convention of the pre-HTML palette so the
+     * keyboard controller's Home handler (which passes -scrollDiff) still
+     * scrolls back to the top.
+     * @returns {number}
+     */
+    get scrollDiff() {
+        const items = docById("PaletteBody_items");
+        return items ? -items.scrollTop : 0;
+    }
+
+    /**
+     * Scroll the open block list. A positive direction moves the list down
+     * (revealing blocks above), a negative one moves it up.
+     * @param {number} direction - signed pixel amount
+     * @param {number} scrollSpeed - multiplier
+     * @returns {void}
+     */
+    scrollEvent(direction, scrollSpeed) {
+        const items = docById("PaletteBody_items");
+        if (!items) {
+            return;
+        }
+        items.scrollTop -= direction * scrollSpeed;
+    }
+
     showMenu(createHeader) {
         const palDiv = docById("palette");
         palDiv.childNodes[0].style.borderRight = "0";
-        if (docById("PaletteBody")) docById("PaletteBody").remove();
+        const existingPalBody = docById("PaletteBody");
+        if (existingPalBody) {
+            existingPalBody.remove();
+        }
         const palBody = document.createElement("table");
         palBody.id = "PaletteBody";
         const palBodyHeight = window.innerHeight - this.palettes.top - this.palettes.cellSize - 26;
 
-        // palBody.innerHTML = `<thead></thead><tbody style = "display: block; height: ${palBodyHeight}px; overflow: auto; overflow-x: hidden;" id="PaletteBody_items" class="PalScrol"></tbody>`;
+        const thead = document.createElement("thead");
+        thead.style.boxSizing = "border-box";
+        thead.style.padding = "8px";
 
-        palBody.insertAdjacentHTML(
-            "afterbegin",
-            `<thead></thead><tbody style = "display: block;   width: 100% ; height:auto ; max-height: ${palBodyHeight}px;  overflow: auto; overflow-x: hidden;" id="PaletteBody_items" class="PalScrol"></tbody>`
-        );
+        const tbody = document.createElement("tbody");
+        tbody.id = "PaletteBody_items";
+        tbody.className = "PalScrol";
+        tbody.style.boxSizing = "border-box";
+        tbody.style.padding = "8px";
+        tbody.style.display = "block";
+        tbody.classList.add("mb-w-full");
+        tbody.style.height = "auto";
+        tbody.style.maxHeight = `${palBodyHeight}px`;
+        tbody.style.overflow = "auto";
+        tbody.style.overflowX = "hidden";
+
+        palBody.appendChild(thead);
+        palBody.appendChild(tbody);
 
         palBody.style.minWidth = "180px";
         palBody.style.background = platformColor.paletteBackground;
@@ -1542,26 +1940,21 @@ class Palette {
         palBody.style.left = `${palDiv.offsetLeft + palDiv.children[0].offsetWidth}px`;
         palBody.style.top = `${palDiv.offsetTop}px`;
         palBody.style.zIndex = palDiv.style.zIndex;
-
         palBody.style.border = `1px solid ${platformColor.selectorSelected}`;
-        [palBody.childNodes[0], palBody.childNodes[1]].forEach(item => {
-            item.style.boxSizing = "border-box";
-            item.style.padding = "8px";
-        });
+
         palDiv.parentNode.appendChild(palBody);
 
         this.menuContainer = palBody;
 
         if (createHeader) {
-            let header = this.menuContainer.children[0];
-            header = header.insertRow();
-            header.style.backgroundColor = platformColor.paletteLabelBackground;
+            const headerTable = thead.insertRow ? thead : this.menuContainer.children[0];
+            const headerRow = headerTable.insertRow();
+            headerRow.style.backgroundColor = platformColor.paletteLabelBackground;
             const headerCell = document.createElement("td");
             headerCell.style.cssText =
                 "width: 100%; height: 42px; box-sizing: border-box; display: flex; flex-direction: row; align-items: center; justify-content: space-between;";
-            header.appendChild(headerCell);
-            header = header.children[0];
-            header.style.padding = "8px";
+            headerCell.style.padding = "8px";
+            headerRow.appendChild(headerCell);
 
             const labelImg = makePaletteIcons(
                 PALETTEICONS[this.name],
@@ -1571,13 +1964,13 @@ class Palette {
             labelImg.style.borderRadius = "4px";
             labelImg.style.padding = "2px";
             labelImg.style.backgroundColor = platformColor.paletteBackground;
-            header.appendChild(labelImg);
+            headerCell.appendChild(labelImg);
 
             const label = document.createElement("span");
             label.textContent = toTitleCase(_(this.name));
             label.style.fontWeight = "bold";
             label.style.color = platformColor.textColor;
-            header.appendChild(label);
+            headerCell.appendChild(label);
 
             const closeDownImg = document.createElement("span");
             closeDownImg.style.height = `${this.palettes.cellSize}px`;
@@ -1598,7 +1991,7 @@ class Palette {
             closeImg.onmouseover = () => (document.body.style.cursor = "pointer");
             closeImg.onmouseleave = () => (document.body.style.cursor = "default");
             closeDownImg.appendChild(closeImg);
-            header.appendChild(closeDownImg);
+            headerCell.appendChild(closeDownImg);
         }
 
         this._showMenuItems();
@@ -1606,13 +1999,22 @@ class Palette {
             return;
         }
         const paletteItems = docById("PaletteBody_items");
-        paletteItems.style.height = `${window.innerHeight - paletteItems.getBoundingClientRect().top}px`;
+        if (paletteItems) {
+            const height = `calc(100vh - ${paletteItems.getBoundingClientRect().top}px)`;
+            paletteItems.style.height = height;
+            paletteItems.style.maxHeight = height;
+        }
 
-        // Close palette menu on outside click
-        // Remove any existing outside-click listener
-        if (this._outsideClickListener) {
-            document.removeEventListener("click", this._outsideClickListener);
-            this._outsideClickListener = null;
+        // Close palette menu on outside click.
+        // Only one menu is open at a time, so drop the listener of every
+        // palette, not just this one. Otherwise the menu that was open before
+        // still listens, and the click that opened this one closes it again.
+        for (const name in this.palettes.dict) {
+            const palette = this.palettes.dict[name];
+            if (palette && palette._outsideClickListener) {
+                document.removeEventListener("click", palette._outsideClickListener);
+                palette._outsideClickListener = null;
+            }
         }
 
         this._outsideClickListener = event => {
@@ -1634,7 +2036,10 @@ class Palette {
         if (this.name === "search" && this.activity.hideSearchWidget !== null) {
             this.activity.hideSearchWidget(true);
         }
-        if (docById("PaletteBody")) docById("PaletteBody").remove();
+        const palBody = docById("PaletteBody");
+        if (palBody) {
+            palBody.remove();
+        }
     }
 
     _showMenuItems() {
@@ -1698,17 +2103,28 @@ class Palette {
                     img.style.top = pageY - halfH + "px";
                 };
 
+                let rAFId = null;
+                let ticking = false;
+                let lastX, lastY;
                 const onMouseMove = e => {
                     e.preventDefault();
-                    let x, y;
-                    if (e.type === "touchmove") {
-                        x = e.touches[0].clientX;
-                        y = e.touches[0].clientY;
+                    if (e.type === "touchstart" || e.type === "touchmove") {
+                        const touch = e.touches && e.touches[0];
+                        if (touch) {
+                            lastX = touch.pageX !== undefined ? touch.pageX : touch.clientX;
+                            lastY = touch.pageY !== undefined ? touch.pageY : touch.clientY;
+                        }
                     } else {
-                        x = e.pageX;
-                        y = e.pageY;
+                        lastX = e.pageX;
+                        lastY = e.pageY;
                     }
-                    moveAt(x, y);
+                    if (!ticking) {
+                        ticking = true;
+                        rAFId = window.requestAnimationFrame(() => {
+                            moveAt(lastX, lastY);
+                            ticking = false;
+                        });
+                    }
                 };
                 onMouseMove(event);
 
@@ -1716,12 +2132,21 @@ class Palette {
                 document.addEventListener("mousemove", onMouseMove);
 
                 const that = this;
-                const up = event => {
+                let cancel;
+                const up = (event, cancelled = false) => {
                     document.body.style.cursor = "default";
                     document.removeEventListener("mousemove", onMouseMove);
                     document.removeEventListener("touchmove", onMouseMove);
-                    img.onmouseup = null;
-                    img.ontouchend = null;
+                    document.removeEventListener("mouseup", up);
+                    document.removeEventListener("touchend", up);
+                    document.removeEventListener("touchcancel", cancel);
+
+                    if (rAFId) {
+                        window.cancelAnimationFrame(rAFId);
+                        rAFId = null;
+                        ticking = false;
+                        moveAt(lastX, lastY);
+                    }
 
                     const x = parseInt(img.style.left, 10);
                     const y = parseInt(img.style.top, 10);
@@ -1730,6 +2155,8 @@ class Palette {
                     img.style.zIndex = zInd;
                     document.body.removeChild(img);
                     itemCell.appendChild(img);
+
+                    if (cancelled) return;
 
                     // if (!x || !y) return;
 
@@ -1744,9 +2171,11 @@ class Palette {
                             that.activity.blocksContainer.y
                     );
                 };
+                cancel = () => up(null, true);
 
-                img.ontouchend = up;
-                img.onmouseup = up;
+                document.addEventListener("mouseup", up);
+                document.addEventListener("touchend", up);
+                document.addEventListener("touchcancel", cancel);
             };
 
             img.ontouchstart = down;
@@ -1986,6 +2415,17 @@ class Palette {
     }
 
     _makeBlockFromProtoblock(protoblk, moved, blkname, event, saveX, saveY) {
+        // Prevent block creation from triggering a 'move' undo action
+        // by clearing the palette block's drag start coordinates
+        this.activity.blocks.dragStartX = undefined;
+        this.activity.blocks.dragStartY = undefined;
+
+        // Consume the request made by _activateCurrentNavItem, so a later mouse drag is unaffected.
+        const placeByKeyboard = Boolean(this.palettes && this.palettes._keyboardPlaceRequested);
+        if (this.palettes) {
+            this.palettes._keyboardPlaceRequested = false;
+        }
+
         let newBlock;
         const __myCallback = newBlock => {
             // Move the drag group under the cursor.
@@ -1993,9 +2433,50 @@ class Palette {
             for (const blockId of this.activity.blocks.dragGroup) {
                 this.activity.blocks.moveBlockRelative(blockId, saveX, saveY);
             }
-            // Dock with other blocks if needed
-            this.activity.blocks.blockMoved(newBlock);
+            if (placeByKeyboard) {
+                placeForKeyboard(newBlock);
+            } else {
+                // Dock with other blocks if needed
+                this.activity.blocks.blockMoved(newBlock);
+            }
             this.activity.blocks.checkBounds();
+        };
+        const placeForKeyboard = blk => {
+            this.palettes._placeBlockForKeyboard(blk).catch(error => {
+                if (typeof ErrorHandler !== "undefined" && ErrorHandler.recoverable) {
+                    ErrorHandler.recoverable(error, { operation: "keyboardPaletteBlockPlace" });
+                }
+            });
+        };
+        // A macro asked for while another load is running is only queued, so the stack found right
+        // after the call is some other one. Wait for this load to finish, then find its own root,
+        // and use that one root for everything done with the new stack.
+        const withMacroRoot = (queued, loadToken, run) => {
+            const blocks = this.activity.blocks;
+            // Straight after loadNewBlocks() the new stack is the last block. Later, other blocks
+            // may have been added, so use the block the loader says its load started at.
+            const rootNow = firstBlock =>
+                blocks.findTopBlock(
+                    Number.isInteger(firstBlock) ? firstBlock : blocks.blockList.length - 1
+                );
+            if (!queued) {
+                run(rootNow());
+                return;
+            }
+            const stopWaiting = () => {
+                pubsub.off("finishedLoading", onFinished);
+                pubsub.off("loadFailed", onFailed);
+            };
+            const onFinished = data => {
+                if (!data || data.token !== loadToken) return;
+                stopWaiting();
+                run(rootNow(data.firstBlock));
+            };
+            const onFailed = data => {
+                if (data && data.token === loadToken) stopWaiting();
+            };
+            pubsub.on("finishedLoading", onFinished);
+            pubsub.on("loadFailed", onFailed);
         };
         const initializeStatusMatrix = topBlk => {
             if (blkname !== "status") {
@@ -2086,7 +2567,7 @@ class Palette {
                 // Check if a status block already exists
                 for (let blk = 0; blk < this.activity.blocks.blockList.length; blk++) {
                     const block = this.activity.blocks.blockList[blk];
-                    if (block.name === "status" && !block.trash) {
+                    if (block?.name === "status" && !block.trash) {
                         return;
                     }
                 }
@@ -2110,23 +2591,40 @@ class Palette {
             }
 
             if (macroExpansion !== null) {
-                this.activity.blocks.loadNewBlocks(macroExpansion);
-                const thisBlock = this.activity.blocks.blockList.length - 1;
-                const topBlk = this.activity.blocks.findTopBlock(thisBlock);
-                // Ensure that the newly created block is not under
-                // the palette.
-                if (
-                    this.activity.blocks.blockList[topBlk].container.x <
-                    this.activity.palettes.paletteWidth * 2
-                ) {
-                    this.activity.blocks.moveBlock(
-                        topBlk,
-                        this.activity.palettes.paletteWidth * 2,
-                        this.activity.blocks.blockList[topBlk].container.y
-                    );
-                }
+                const queued = Boolean(this.activity.blocks._loadInProgress);
+                const loadToken = this.activity.blocks.loadNewBlocks(macroExpansion);
+                withMacroRoot(queued, loadToken, topBlk => {
+                    // Ensure that the newly created block is not under
+                    // the palette.
+                    if (
+                        !placeByKeyboard &&
+                        this.activity.blocks.blockList[topBlk].container.x <
+                            this.activity.palettes.paletteWidth * 2
+                    ) {
+                        this.activity.blocks.moveBlock(
+                            topBlk,
+                            this.activity.palettes.paletteWidth * 2,
+                            this.activity.blocks.blockList[topBlk].container.y
+                        );
+                    }
+                    if (placeByKeyboard) {
+                        placeForKeyboard(topBlk);
+                    }
 
-                initializeStatusMatrix(topBlk);
+                    initializeStatusMatrix(topBlk);
+
+                    // Add block creation to the undo history
+                    if (
+                        this.activity.blocks.actionHistory &&
+                        !this.activity.blocks.isUndoingOrRedoing
+                    ) {
+                        this.activity.blocks.actionHistory.push({
+                            type: "restore",
+                            blockId: topBlk
+                        });
+                        this.activity.blocks.redoActionHistory = [];
+                    }
+                });
             } else if (this.name === "myblocks") {
                 // If we are on the myblocks palette, it is a macro.
                 const macroName = blkname.replace("macro_", "");
@@ -2172,39 +2670,74 @@ class Palette {
                 // before loading.
                 obj[0][2] = saveX;
                 obj[0][3] = saveY;
-                this.activity.blocks.loadNewBlocks(obj);
+                const queued = Boolean(this.activity.blocks._loadInProgress);
+                const loadToken = this.activity.blocks.loadNewBlocks(obj);
 
-                const thisBlock = this.activity.blocks.blockList.length - 1;
-                const topBlk = this.activity.blocks.findTopBlock(thisBlock);
-                // Ensure that the newly created block is not under
-                // the palette.
-                if (
-                    this.activity.blocks.blockList[topBlk].container.x <
-                    this.activity.palettes.paletteWidth * 2
-                ) {
-                    this.activity.blocks.moveBlock(
-                        topBlk,
-                        this.activity.palettes.paletteWidth * 2,
-                        this.activity.blocks.blockList[topBlk].container.y
-                    );
-                }
-                // Ensure collapse state of new stack is set properly.
-                setTimeout(() => {
-                    this.activity.blocks.blockList[topBlk].collapseToggle();
-                }, 500);
+                withMacroRoot(queued, loadToken, topBlk => {
+                    // Ensure that the newly created block is not under
+                    // the palette.
+                    if (
+                        !placeByKeyboard &&
+                        this.activity.blocks.blockList[topBlk].container.x <
+                            this.activity.palettes.paletteWidth * 2
+                    ) {
+                        this.activity.blocks.moveBlock(
+                            topBlk,
+                            this.activity.palettes.paletteWidth * 2,
+                            this.activity.blocks.blockList[topBlk].container.y
+                        );
+                    }
+                    if (placeByKeyboard) {
+                        placeForKeyboard(topBlk);
+                    }
+                    // Ensure collapse state of new stack is set properly. If the user has already
+                    // collapsed or expanded it by then, leave their choice alone.
+                    const newStack = this.activity.blocks.blockList[topBlk];
+                    const collapsedAtStart = newStack.collapsed;
+                    setTimeout(() => {
+                        if (!newStack.trash && newStack.collapsed === collapsedAtStart) {
+                            newStack.collapseToggle();
+                        }
+                    }, 500);
+
+                    // Add block creation to the undo history
+                    if (
+                        this.activity.blocks.actionHistory &&
+                        !this.activity.blocks.isUndoingOrRedoing
+                    ) {
+                        this.activity.blocks.actionHistory.push({
+                            type: "restore",
+                            blockId: topBlk
+                        });
+                        this.activity.blocks.redoActionHistory = [];
+                    }
+                });
             } else {
                 newBlock = this._makeBlockFromPalette(protoblk, blkname, __myCallback);
                 // Ensure that the newly created block is not under
                 // the palette.
                 if (
+                    !placeByKeyboard &&
                     this.activity.blocks.blockList[newBlock].container.x <
-                    this.activity.palettes.paletteWidth * 2
+                        this.activity.palettes.paletteWidth * 2
                 ) {
                     this.activity.blocks.moveBlock(
                         newBlock,
                         this.activity.palettes.paletteWidth * 2,
                         this.activity.blocks.blockList[newBlock].container.y
                     );
+                }
+
+                // Add block creation to the undo history
+                if (
+                    this.activity.blocks.actionHistory &&
+                    !this.activity.blocks.isUndoingOrRedoing
+                ) {
+                    this.activity.blocks.actionHistory.push({
+                        type: "restore",
+                        blockId: newBlock
+                    });
+                    this.activity.blocks.redoActionHistory = [];
                 }
             }
         }

@@ -461,8 +461,9 @@ function setupToneBlocks(activity) {
                 instrumentsEffects[turtle][logo.timbre.instrumentName]["distortionActive"] = true;
                 logo.timbre.distortionEffect.push(blk);
                 logo.timbre.distortionParams.push(last(tur.singer.distortionAmount) * 100);
-                instrumentsEffects[turtle][logo.timbre.instrumentName]["distortionAmount"] =
-                    args[0];
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["distortionAmount"] = last(
+                    tur.singer.distortionAmount
+                );
             }
 
             return [args[1], 1];
@@ -536,14 +537,16 @@ function setupToneBlocks(activity) {
 
             const tur = activity.turtles.ithTurtle(turtle);
 
-            if (logo.inTimbre) {
+            if (logo.inTimbre && !logo.stopTurtle) {
                 instrumentsEffects[turtle][logo.timbre.instrumentName]["tremoloActive"] = true;
                 logo.timbre.tremoloEffect.push(blk);
                 logo.timbre.tremoloParams.push(last(tur.singer.tremoloFrequency));
                 instrumentsEffects[turtle][logo.timbre.instrumentName]["tremoloFrequency"] =
                     args[0];
                 logo.timbre.tremoloParams.push(last(tur.singer.tremoloDepth) * 100);
-                instrumentsEffects[turtle][logo.timbre.instrumentName]["tremoloDepth"] = args[1];
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["tremoloDepth"] = last(
+                    tur.singer.tremoloDepth
+                );
             }
 
             return [args[2], 1];
@@ -595,7 +598,7 @@ function setupToneBlocks(activity) {
             Singer.ToneActions.doPhaser(args[0], args[1], args[2], turtle, blk);
             const tur = activity.turtles.ithTurtle(turtle);
 
-            if (logo.inTimbre) {
+            if (logo.inTimbre && !logo.stopTurtle) {
                 instrumentsEffects[turtle][logo.timbre.instrumentName]["phaserActive"] = true;
                 logo.timbre.phaserEffect.push(blk);
                 logo.timbre.phaserParams.push(last(tur.singer.rate));
@@ -666,7 +669,7 @@ function setupToneBlocks(activity) {
             Singer.ToneActions.doChorus(args[0], args[1], args[2], turtle, blk);
             const tur = activity.turtles.ithTurtle(turtle);
 
-            if (logo.inTimbre) {
+            if (logo.inTimbre && !logo.stopTurtle) {
                 instrumentsEffects[turtle][logo.timbre.instrumentName]["chorusActive"] = true;
                 logo.timbre.chorusEffect.push(blk);
                 logo.timbre.chorusParams.push(last(tur.singer.chorusRate));
@@ -674,7 +677,9 @@ function setupToneBlocks(activity) {
                 logo.timbre.chorusParams.push(last(tur.singer.delayTime));
                 instrumentsEffects[turtle][logo.timbre.instrumentName]["delayTime"] = args[1];
                 logo.timbre.chorusParams.push(last(tur.singer.chorusDepth) * 100);
-                instrumentsEffects[turtle][logo.timbre.instrumentName]["chorusDepth"] = args[2];
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["chorusDepth"] = last(
+                    tur.singer.chorusDepth
+                );
             }
 
             return [args[3], 1];
@@ -739,7 +744,22 @@ function setupToneBlocks(activity) {
          * @returns {Array} - An array containing the result of the flow.
          */
         flow(args, logo, turtle, blk) {
+            const tur = activity.turtles.ithTurtle(turtle);
             Singer.ToneActions.doVibrato(args[0], args[1], turtle, blk);
+
+            if (logo.inTimbre) {
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["vibratoActive"] = true;
+                logo.timbre.vibratoEffect.push(blk);
+                logo.timbre.vibratoParams.push(last(tur.singer.vibratoIntensity) * 100);
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["vibratoIntensity"] = last(
+                    tur.singer.vibratoIntensity
+                );
+                logo.timbre.vibratoParams.push(last(tur.singer.vibratoRate));
+                const vibRate = last(tur.singer.vibratoRate);
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["vibratoRate"] = vibRate;
+                instrumentsEffects[turtle][logo.timbre.instrumentName]["vibratoFrequency"] =
+                    vibRate > 0 ? 1 / vibRate : 1 / 16;
+            }
 
             return [args[2], 1];
         }
@@ -846,10 +866,14 @@ function setupToneBlocks(activity) {
          * @returns {*} - The result of the argument.
          */
         arg(logo, turtle, blk) {
+            const connections = activity.blocks.blockList[blk]?.connections;
+            const parentId = connections?.[0];
             if (
                 logo.inStatusMatrix &&
-                activity.blocks.blockList[activity.blocks.blockList[blk].connections[0]].name ===
-                    "print"
+                parentId !== null &&
+                parentId !== undefined &&
+                parentId in activity.blocks.blockList &&
+                activity.blocks.blockList[parentId]?.name === "print"
             ) {
                 logo.statusFields.push([blk, "synthname"]);
             } else {
@@ -1086,33 +1110,40 @@ function setupToneBlocks(activity) {
          * @returns {Array} - The argument values.
          */
         arg(logo, turtle, blk) {
+            const connections = activity.blocks.blockList[blk]?.connections;
+            const parentId = connections?.[0];
             if (
                 logo.inStatusMatrix &&
-                activity.blocks.blockList[activity.blocks.blockList[blk].connections[0]].name ===
-                    "print"
+                parentId !== null &&
+                parentId !== undefined &&
+                parentId in activity.blocks.blockList &&
+                activity.blocks.blockList[parentId]?.name === "print"
             ) {
                 logo.statusFields.push([blk, "customsample"]);
             } else {
                 if (activity.blocks.blockList[blk].value === null) {
                     activity.blocks.blockList[blk].value = ["", "", "do", 4];
                 }
-                const cblk1 = activity.blocks.blockList[blk].connections[1];
-                if (cblk1 !== null) {
-                    if (activity.blocks.blockList[cblk1].value !== null) {
+                const cblk1 = activity.blocks.blockList[blk]?.connections?.[1];
+                if (cblk1 !== null && cblk1 !== undefined) {
+                    if (
+                        activity.blocks.blockList[cblk1]?.value !== null &&
+                        activity.blocks.blockList[cblk1]?.value !== undefined
+                    ) {
                         const namevalue = activity.blocks.blockList[cblk1].value[0];
                         const datavalue = activity.blocks.blockList[cblk1].value[1];
                         activity.blocks.blockList[blk].value[0] = namevalue;
                         activity.blocks.blockList[blk].value[1] = datavalue;
                     }
                 }
-                const cblk2 = activity.blocks.blockList[blk].connections[2];
-                if (cblk2 !== null) {
-                    const svalue = activity.blocks.blockList[cblk2].value;
+                const cblk2 = activity.blocks.blockList[blk]?.connections?.[2];
+                if (cblk2 !== null && cblk2 !== undefined) {
+                    const svalue = activity.blocks.blockList[cblk2]?.value;
                     activity.blocks.blockList[blk].value[2] = svalue;
                 }
-                const cblk3 = activity.blocks.blockList[blk].connections[3];
-                if (cblk3 !== null) {
-                    const ovalue = activity.blocks.blockList[cblk3].value;
+                const cblk3 = activity.blocks.blockList[blk]?.connections?.[3];
+                if (cblk3 !== null && cblk3 !== undefined) {
+                    const ovalue = activity.blocks.blockList[cblk3]?.value;
                     activity.blocks.blockList[blk].value[3] = ovalue;
                 }
                 return activity.blocks.blockList[blk].value;

@@ -19,17 +19,16 @@
 /*
    global
 
-   createjs, DEFAULTVOLUME, delayExecution, importMembers, Painter, Singer,
-   DEFAULTVOICE, retryWithBackoff, base64Encode
+   createjs, DEFAULTVOLUME, importMembers, Painter, Singer,
+   DEFAULTVOICE, retryWithBackoff, base64Encode, escapeHTML
  */
 /* exported Turtle */
 /**
  * Class pertaining to each turtle.
  *
  * @class
- * @classdesc This is the prototype of the Turtles controller which
- * acts as a bridge between the Turtle model and the Turtle view, and
- * serves as a gateway to any external code.
+ * @classdesc This is the prototype of an individual Turtle. It owns per-turtle lifecycle state
+ * and its Singer and Painter components, and acts as a bridge between the Turtle model and view.
  *
  * External code instantiates this class, and can access all the members
  * of TurtleView and TurtleModel.
@@ -59,15 +58,27 @@ class Turtle {
         this.painter = new Painter(this); // for drawing logic
 
         this._waitTime = 0;
-        this.embeddedGraphicsFinished = true;
+        // Number of EmbeddedGraphicsScheduler.schedule() calls for this
+        // turtle that are still in flight (0 means none are pending).
+        this.embeddedGraphicsPending = 0;
+        // Bumped whenever embeddedGraphicsPending is reset (turtle init,
+        // run start). A schedule() call started in an earlier generation
+        // that is still running when a reset happens must not decrement
+        // the new generation's count when it eventually finishes.
+        this.embeddedGraphicsGeneration = 0;
 
         // Widget-related attributes
         this.inSetTimbre = false;
+
+        // A muted mouse runs and keeps time as usual, but its notes and drums
+        // are not heard. Set from the Start block's menu and saved with it.
+        this.muted = false;
 
         this._blinkFinished = true; // whether not blinking or blinking
 
         this._transportTime = null;
         this._transportEventId = null;
+        this.runGeneration = 0;
     }
 
     /**
@@ -135,17 +146,7 @@ class Turtle {
                 that.container.updateCache();
                 that.activity.refreshCanvas();
             },
-            onRetry: attempt => {
-                console.debug(
-                    "Turtle container for " +
-                        that.name +
-                        " not yet ready (attempt " +
-                        (attempt + 1) +
-                        "/" +
-                        MAX_RETRIES +
-                        ")"
-                );
-            },
+            onRetry: attempt => {},
             maxRetries: MAX_RETRIES,
             initialDelay: INITIAL_DELAY,
             errorMessage:
@@ -161,7 +162,13 @@ class Turtle {
     stopBlink() {
         // eslint-disable-next-line eqeqeq
         if (this._blinkTimeout != null || !this._blinkFinished) {
-            clearTimeout(this._blinkTimeout);
+            const timerManager =
+                this.activity && this.activity.logo ? this.activity.logo._timerManager : null;
+            if (timerManager && typeof timerManager.clearTimeout === "function") {
+                timerManager.clearTimeout(this._blinkTimeout);
+            } else {
+                clearTimeout(this._blinkTimeout);
+            }
             this._blinkTimeout = null;
 
             this.container.visible = true;
@@ -174,13 +181,11 @@ class Turtle {
      * Causes turtle to blink (toggle turtle's visibility) every 100 ms.
      */
 
-    async blink(duration, volume) {
+    blink(duration, volume) {
         // Suppress blinking when using cursorout and cursorover
         // sensors to prevent multiple triggers.
         if ("CursorOver" + this.id in this.listeners || "CursorOut" + this.id in this.listeners)
             return;
-
-        this._blinkTimeout = null;
 
         // No time to blink for really short notes. (t = 1 / duration)
         if (duration > 16) {
@@ -192,10 +197,18 @@ class Turtle {
 
         this.container.visible = false;
         this.activity.refreshCanvas();
-        this._blinkTimeout = await delayExecution(100);
-        this._blinkFinished = true;
-        this.container.visible = true;
-        this.activity.refreshCanvas();
+        const finishBlink = () => {
+            this._blinkTimeout = null;
+            this._blinkFinished = true;
+            this.container.visible = true;
+            this.activity.refreshCanvas();
+        };
+        const timerManager =
+            this.activity && this.activity.logo ? this.activity.logo._timerManager : null;
+        this._blinkTimeout =
+            timerManager && typeof timerManager.setTimeout === "function"
+                ? timerManager.setTimeout(finishBlink, 100)
+                : setTimeout(finishBlink, 100);
     }
 
     /**
@@ -209,130 +222,48 @@ class Turtle {
         this.endOfClampSignals = {};
         this.butNotThese = {};
 
-        this.embeddedGraphicsFinished = true;
+        this.embeddedGraphicsPending = 0;
+        this.embeddedGraphicsGeneration += 1;
 
         this.inSetTimbre = false;
 
-        this.painter.cp1x = 0;
-        this.painter.cp1y = 100;
-        this.painter.cp2x = 100;
-        this.painter.cp2y = 100;
+        // Clean up pending delay timers on this turtle before reinitializing
+        if (this.delayTimeout !== null && typeof this.delayTimeout !== "undefined") {
+            if (this.activity && this.activity.logo && this.activity.logo._timerManager) {
+                this.activity.logo._timerManager.clearTimeout(this.delayTimeout);
+            } else if (typeof clearTimeout === "function") {
+                clearTimeout(this.delayTimeout);
+            }
+            this.delayTimeout = null;
+        }
 
-        /** @deprecated */ this.singer.attack = [];
-        /** @deprecated */ this.singer.decay = [];
-        /** @deprecated */ this.singer.sustain = [];
-        /** @deprecated */ this.singer.release = [];
+        // Clean up active audio voices and pending unhighlight timers for this turtle before reinitializing
+        if (this.singer) {
+            if (typeof this.singer.killAllVoices === "function") {
+                this.singer.killAllVoices();
+            }
+            if (this.singer._unhighlightTimers) {
+                if (this.activity && this.activity.logo && this.activity.logo._timerManager) {
+                    for (const blk in this.singer._unhighlightTimers) {
+                        this.activity.logo._timerManager.clearTimeout(
+                            this.singer._unhighlightTimers[blk]
+                        );
+                    }
+                }
+                this.singer._unhighlightTimers = {};
+            }
+        }
 
-        this.singer.scalarTransposition = 0;
-        this.singer.scalarTranspositionValues = [];
-        this.singer.transposition = 0;
-        this.singer.transpositionValues = [];
-        this.singer.transpositionRatios = [];
-
-        this.singer.register = 0;
-        this.singer.beatFactor = 1;
-        this.singer.dotCount = 0;
-        this.singer.noteBeat = {};
-        this.singer.noteValue = {};
-        this.singer.oscList = {};
-        this.singer.noteDrums = {};
-        this.singer.notePitches = {};
-        this.singer.noteOctaves = {};
-        this.singer.noteCents = {};
-        this.singer.noteHertz = {};
-        this.singer.noteBeatValues = {};
-        this.singer.embeddedGraphics = {};
-        this.singer.lastNotePlayed = null;
-        this.singer.previousNotePlayed = null;
-        this.singer.noteStatus = null;
-        this.singer.noteDirection = 0;
-        this.singer.pitchNumberOffset = 39;
-        this.singer.currentOctave = 4;
-        this.singer.inHarmonic = [];
-        this.singer.partials = [];
-        this.singer.inNeighbor = [];
-        this.singer.neighborStepPitch = [];
-        this.singer.neighborNoteValue = [];
-        this.singer.inDefineMode = false;
-        this.singer.defineMode = [];
-
-        this.singer.notesPlayed = [0, 1];
-        this.singer.whichNoteToCount = 1;
-        this.singer.movable = false;
-
-        this.singer.bpm = [];
-        this.singer.previousTurtleTime = 0;
-        this.singer.turtleTime = 0;
-        this.singer.pushedNote = false;
-        this.singer.duplicateFactor = 1;
-        this.singer.inDuplicate = false;
-        this.singer.skipFactor = 1;
-        this.singer.skipIndex = 0;
-        this.singer.instrumentNames = [DEFAULTVOICE];
-        this.singer.inCrescendo = [];
-        this.singer.crescendoDelta = [];
-        this.singer.crescendoInitialVolume = { DEFAULTVOICE: [DEFAULTVOLUME] };
-        this.singer.intervals = [];
-        this.singer.semitoneIntervals = [];
-        this.singer.chordIntervals = [];
-        this.singer.ratioIntervals = [];
-        this.singer.staccato = [];
-        this.singer.glide = [];
-        this.singer.glideOverride = 0;
-        this.singer.swing = [];
-        this.singer.swingTarget = [];
-        this.singer.swingCarryOver = 0;
-        this.singer.tie = false;
-        this.singer.tieNotePitches = [];
-        this.singer.tieNoteExtras = [];
-        this.singer.tieCarryOver = 0;
-        this.singer.tieFirstDrums = [];
-        this.singer.drift = 0;
-        this.singer.maxLagCorrectionRatio = 0.25;
-        this.singer.drumStyle = [];
-        this.singer.voices = [];
-        this.singer.backward = [];
-
-        this.singer.vibratoIntensity = [];
-        this.singer.vibratoRate = [];
-        this.singer.distortionAmount = [];
-        this.singer.tremoloFrequency = [];
-        this.singer.tremoloDepth = [];
-        this.singer.rate = [];
-        this.singer.octaves = [];
-        this.singer.baseFrequency = [];
-        this.singer.chorusRate = [];
-        this.singer.delayTime = [];
-        this.singer.chorusDepth = [];
-        this.singer.neighborArgNote1 = [];
-        this.singer.neighborArgNote2 = [];
-        this.singer.neighborArgBeat = [];
-        this.singer.neighborArgCurrentBeat = [];
-
-        this.singer.inNoteBlock = [];
-        this.singer.multipleVoices = false;
-        this.singer.invertList = [];
-        this.singer.beatList = [];
-        this.singer.factorList = [];
-        this.singer.keySignature = "C " + "major";
-        this.singer.pitchDrumTable = {};
-        this.singer.defaultStrongBeats = false;
-
-        this.singer.pickup = 0;
-        this.singer.beatsPerMeasure = 4; // default is 4/4 time
-        this.singer.noteValuePerBeat = 4;
-        this.singer.currentBeat = 0;
-        this.singer.currentMeasure = 0;
-
-        this.singer.justCounting = [];
-        this.singer.justMeasuring = [];
-        this.singer.firstPitch = [];
-        this.singer.lastPitch = [];
-        this.singer.suppressOutput = suppressOutput;
-
-        this.singer.dispatchFactor = 1;
-
-        this.singer.runningFromEvent = false;
+        // Reset child components via their own canonical lifecycles
+        if (this.painter && typeof this.painter.reset === "function") {
+            this.painter.reset();
+        }
+        if (this.singer && typeof this.singer.reset === "function") {
+            this.singer.reset(suppressOutput);
+            if (typeof DEFAULTVOICE !== "undefined") {
+                this.singer.instrumentNames = [DEFAULTVOICE];
+            }
+        }
     }
 
     // ================================ CONTROLLER ============================
@@ -435,6 +366,20 @@ class Turtle {
      */
     get parameterQueue() {
         return this._parameterQueue;
+    }
+
+    /**
+     * @param {number[]} boundaries
+     */
+    set actionBoundaries(boundaries) {
+        this._actionBoundaries = boundaries;
+    }
+
+    /**
+     * @returns {number[]}
+     */
+    get actionBoundaries() {
+        return this._actionBoundaries;
     }
 
     /**
@@ -655,6 +600,7 @@ Turtle.TurtleModel = class {
         this._parentFlowQueue = [];
         this._unhighlightQueue = [];
         this._parameterQueue = [];
+        this._actionBoundaries = [];
 
         this._listeners = {}; // Event listeners
         // When we leave a clamp block, we need to dispatch a signal
@@ -662,6 +608,8 @@ Turtle.TurtleModel = class {
         // Don't dispatch these signals (when exiting note counter or
         // interval measure).
         this.butNotThese = {};
+        // Calculate blocks running their action inside this turtle's flow
+        this.calculating = 0;
 
         // Used to halt runtime during input
         this.delayTimeout = null;
@@ -689,7 +637,10 @@ Turtle.TurtleModel = class {
         // eslint-disable-next-line eqeqeq
         if (startBlock != null) {
             startBlock.overrideName = this._name;
-            startBlock.collapseText.text = this._name;
+            // eslint-disable-next-line eqeqeq
+            if (startBlock.collapseText != null) {
+                startBlock.collapseText.text = this._name;
+            }
             startBlock.regenerateArtwork(false);
             startBlock.value = this._turtles.getIndexOfTurtle(this);
         }
@@ -725,6 +676,11 @@ Turtle.TurtleView = class {
 
         this._canvas = document.getElementById("overlayCanvas");
         this._ctx = this._canvas.getContext("2d");
+
+        // Bumped on every doShowImage call so a slower, overlapping request
+        // can tell -- once its await resolves -- that a newer one already
+        // won and back off instead of clobbering it.
+        this._imageRequestId = 0;
     }
 
     /**
@@ -742,10 +698,21 @@ Turtle.TurtleView = class {
         }
 
         const gifAnimator = this.activity.gifAnimator;
+        const animatorGeneration = gifAnimator ? gifAnimator.generation : undefined;
+        const requestId = ++this._imageRequestId;
 
         // HARD CLEANUP: kill previous GIF before loading a new one
         if (this._activeGifId && gifAnimator) {
             gifAnimator.stopAnimation(this._activeGifId);
+
+            // Drop this turtle's own bookkeeping record for the GIF we just
+            // stopped, too -- stopAnimation() only frees GIFAnimator's side.
+            // Left in place, it lingers in _media until an explicit "clear"
+            // (many looping-animation projects never call one), and every
+            // turtle move iterates the whole array via _updateMediaPositions().
+            this._media = this._media.filter(
+                item => !(item.type === "gif" && item.id === this._activeGifId)
+            );
 
             //Clear the old GIF pixels from overlay canvas
             const ctx = this._ctx;
@@ -774,8 +741,21 @@ Turtle.TurtleView = class {
                     this.orientation
                 );
 
+                if (gifAnimator.generation !== animatorGeneration) {
+                    return;
+                }
+
                 // If animation was created successfully
                 if (gifId !== null) {
+                    // A newer doShowImage call already ran while we were
+                    // awaiting createAnimation -- it owns _activeGifId/_media
+                    // now, so stop the animation we just created and bail
+                    // out instead of clobbering the newer request's state.
+                    if (requestId !== this._imageRequestId) {
+                        gifAnimator.stopAnimation(gifId);
+                        return;
+                    }
+
                     // Register as the ONLY active GIF for this turtle
                     this._activeGifId = gifId;
 
@@ -798,6 +778,15 @@ Turtle.TurtleView = class {
         //original static image code (for non-GIFs or static GIFs)
         const image = new Image();
         image.onload = () => {
+            // Same overlap guard as the GIF path above: don't add a stale
+            // static image on top of whatever a newer request set up.
+            if (
+                requestId !== this._imageRequestId ||
+                (gifAnimator && gifAnimator.generation !== animatorGeneration)
+            ) {
+                return;
+            }
+
             const bitmap = new createjs.Bitmap(image);
             this.imageContainer.addChild(bitmap);
             this._media.push(bitmap);
@@ -919,12 +908,39 @@ Turtle.TurtleView = class {
      * @param width - resize decoration by width
      */
     resizeDecoration(scale, width) {
-        this._decorationBitmap.x = width - (30 * scale) / 2;
+        if (!this._decorationBitmap) {
+            return;
+        }
+        const w = width !== undefined ? width : this._startBlock ? this._startBlock.width : 0;
+        this._decorationBitmap.x = w - (30 * scale) / 2;
         this._decorationBitmap.y = (20 * scale) / 2; // Use 20 to match doTurtleShell
         this._decorationBitmap.scaleX =
             this._decorationBitmap.scaleY =
             this._decorationBitmap.scale =
                 (this._decorationBaseScale * scale) / 2;
+    }
+
+    /**
+     * Converts a non-string display value into text without invoking own
+     * properties that may shadow Object.prototype.toString (such as a
+     * dictionary key named "toString") or crashing on null-prototype objects.
+     *
+     * @param  {*} value - non-string value to format
+     * @returns {string} string representation safe to render
+     */
+    static _formatDisplayText(value) {
+        if (typeof value !== "object") {
+            return String(value);
+        }
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== null && typeof proto.toString === "function") {
+            try {
+                return proto.toString.call(value);
+            } catch {
+                return Object.prototype.toString.call(value);
+            }
+        }
+        return Object.prototype.toString.call(value);
     }
 
     /**
@@ -934,12 +950,21 @@ Turtle.TurtleView = class {
      * @param  myText - string of text to be displayed
      */
     doShowText(size, myText) {
-        if (myText === null) {
+        if (
+            myText === null ||
+            myText === undefined ||
+            size === null ||
+            size === undefined ||
+            typeof size === "object"
+        ) {
             return;
         }
 
-        const textList = typeof myText !== "string" ? [myText.toString()] : myText.split("\\n");
-        const textSize = size.toString() + "px " + this.painter.font;
+        const textList =
+            typeof myText !== "string"
+                ? [Turtle.TurtleView._formatDisplayText(myText)]
+                : myText.split("\\n");
+        const textSize = String(size) + "px " + this.painter.font;
 
         // Skip wrapping for rotated text.
         const isRotated = this.orientation % 360 !== 0;
@@ -995,6 +1020,8 @@ Turtle.TurtleView = class {
                 const xScaled = text.x * this.turtles.scale;
                 const yScaled = text.y * this.turtles.scale;
                 const sizeScaled = size * this.turtles.scale;
+                // Both come from the user, so escape them: a bare "&" or "<"
+                // makes the whole SVG invalid and nothing of it renders.
                 this.painter.svgOutput +=
                     '<text x="' +
                     xScaled +
@@ -1003,14 +1030,15 @@ Turtle.TurtleView = class {
                     '" fill="' +
                     this.painter.canvasColor +
                     '" font-family = "' +
-                    this.painter.font +
+                    escapeHTML(this.painter.font) +
                     '" font-size = "' +
                     sizeScaled +
                     '">' +
-                    lineContent +
+                    escapeHTML(lineContent) +
                     "</text>";
             }
         }
+        this.activity.artworkRevision = (this.activity.artworkRevision || 0) + 1;
         this.activity.refreshCanvas();
     }
 
@@ -1026,6 +1054,10 @@ Turtle.TurtleView = class {
         const img = new Image();
 
         img.onload = () => {
+            if (this._skinChanged) {
+                return;
+            }
+
             const bitmap = new createjs.Bitmap(img);
 
             this._bitmap = bitmap;
@@ -1038,19 +1070,29 @@ Turtle.TurtleView = class {
             const startBlock = this._startBlock;
             // eslint-disable-next-line eqeqeq
             if (useTurtleArtwork && startBlock != null) {
+                // eslint-disable-next-line eqeqeq
+                if (this._decorationBitmap != null) {
+                    startBlock.container.removeChild(this._decorationBitmap);
+                }
                 startBlock.updateCache();
                 this._decorationBitmap = this._bitmap.clone();
+                this._decorationBitmap.regX = 0;
+                this._decorationBitmap.regY = 0;
+                this._decorationBitmap.rotation = 0;
                 startBlock.container.addChild(this._decorationBitmap);
                 this._decorationBitmap.name = "decoration";
                 const width = startBlock.width;
-                const offset = 40;
+                const offset = 30;
+
+                const baseScale = img.width ? 27.5 / img.width : 0.5;
+                this._decorationBaseScale = baseScale;
 
                 this._decorationBitmap.x = width - (offset * startBlock.protoblock.scale) / 2;
-                this._decorationBitmap.y = (35 * startBlock.protoblock.scale) / 2;
+                this._decorationBitmap.y = (20 * startBlock.protoblock.scale) / 2;
                 this._decorationBitmap.scaleX =
                     this._decorationBitmap.scaleY =
                     this._decorationBitmap.scale =
-                        (0.5 * startBlock.protoblock.scale) / 2;
+                        (baseScale * startBlock.protoblock.scale) / 2;
                 startBlock.updateCache();
             }
 

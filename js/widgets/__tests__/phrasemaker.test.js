@@ -23,6 +23,7 @@
 // --- Global Mocks ---
 
 global._ = msg => msg;
+global.announceToScreenReader = jest.fn();
 global.last = arr => arr[arr.length - 1];
 global.LCD = (a, b) => (a * b) / gcd(a, b);
 function gcd(a, b) {
@@ -74,7 +75,8 @@ global.PhraseMakerAudio = {
     collectNotesToPlay: jest.fn(),
     __playNote: jest.fn(),
     _playChord: jest.fn(),
-    _processGraphics: jest.fn()
+    _processGraphics: jest.fn(),
+    clearPlaybackTimers: jest.fn()
 };
 window.PhraseMakerAudio = global.PhraseMakerAudio;
 global.DEFAULTVOICE = "electronic synth";
@@ -178,6 +180,7 @@ global.window = {
     }
 };
 
+const domDocument = global.document;
 global.document = {
     createElement: jest.fn(() => ({
         style: {},
@@ -500,6 +503,48 @@ describe("PhraseMaker Widget", () => {
             expect(activity.turtles.ithTurtle).toHaveBeenCalledWith(1);
         });
 
+        test("keeps the turtle that ran the block for the graphics rows (#9330)", () => {
+            const pm = new PhraseMaker(mockDeps);
+            const turtles = [0, 1].map(() => ({
+                singer: { beatsPerMeasure: 4, noteValuePerBeat: 4, keySignature: "C major" }
+            }));
+            const activity = { turtles: { ithTurtle: jest.fn(i => turtles[i]) } };
+
+            callInitPartial(pm, activity, 1);
+
+            expect(pm._turtle).toBe(turtles[1]);
+        });
+
+        test("keeps that turtle when the widget rebuilds itself (sort, add row, ...)", () => {
+            const pm = new PhraseMaker(mockDeps);
+            const turtles = [
+                { singer: { beatsPerMeasure: 4, noteValuePerBeat: 4, keySignature: "C major" } },
+                { singer: { beatsPerMeasure: 3, noteValuePerBeat: 4, keySignature: "C major" } }
+            ];
+            const activity = { turtles: { ithTurtle: jest.fn(i => turtles[i]) } };
+            callInitPartial(pm, activity, 1);
+
+            // _sort, _restartGrid, pitchBlockAdded and adding a row call init(this.activity).
+            callInitPartial(pm, activity, undefined);
+
+            expect(pm._turtle).toBe(turtles[1]);
+            // The meter is still read from that turtle: 3/4.
+            expect(pm._measureLimit).toBeCloseTo(0.75);
+        });
+
+        test("takes the turtle the block gives on a new run", () => {
+            const pm = new PhraseMaker(mockDeps);
+            const turtles = [0, 1].map(() => ({
+                singer: { beatsPerMeasure: 4, noteValuePerBeat: 4, keySignature: "C major" }
+            }));
+            const activity = { turtles: { ithTurtle: jest.fn(i => turtles[i]) } };
+            callInitPartial(pm, activity, 1);
+
+            callInitPartial(pm, activity, 0);
+
+            expect(pm._turtle).toBe(turtles[0]);
+        });
+
         test("falls back to 4/4 when singer meter is not yet initialized", () => {
             const pm = new PhraseMaker(mockDeps);
             // meterByIndex is empty: beats/noteValue are undefined, || 4 applies
@@ -646,7 +691,7 @@ describe("PhraseMaker Widget", () => {
 
         phraseMaker.activity = {
             turtles: { ithTurtle: () => ({ singer: { keySignature: 0 } }) },
-            logo: { tupletRhythms: [] }
+            logo: { tupletRhythms: [], synth: { inTemperament: "equal" } }
         };
 
         phraseMaker._sort();
@@ -678,7 +723,7 @@ describe("PhraseMaker Widget", () => {
         phraseMaker._deps.noteToFrequency = jest.fn(() => 392);
         phraseMaker.activity = {
             turtles: { ithTurtle: () => ({ singer: { keySignature: 0 } }) },
-            logo: { tupletRhythms: [] }
+            logo: { tupletRhythms: [], synth: { inTemperament: "equal" } }
         };
 
         phraseMaker._sort();
@@ -686,6 +731,28 @@ describe("PhraseMaker Widget", () => {
         expect(phraseMaker.sorted).toBe(true);
         // Marked columns in the preserved row (original row index 0) should contain [0, 1] (column indices), NOT row index 1
         expect(phraseMaker._markedColsInRow[0]).toEqual([0, 1]);
+        expect(phraseMaker.rowLabels).toEqual(["sol"]);
+        expect(phraseMaker.rowArgs).toEqual([4]);
+        expect(phraseMaker.columnBlocksMap).toEqual([[0]]);
+    });
+    test("_sort orders arc before setxy using the secondary graphics list", () => {
+        phraseMaker.init = jest.fn();
+        phraseMaker.makeClickable = jest.fn();
+        phraseMaker.stylePhraseMaker = jest.fn();
+        phraseMaker.rowLabels = ["arc", "C", "setxy"];
+        phraseMaker.rowArgs = [90, 4, 0];
+        phraseMaker._rows = [{ cells: [] }, { cells: [] }, { cells: [] }];
+        phraseMaker._noteStored = ["arc", "C4", "setxy"];
+        phraseMaker.columnBlocksMap = [[0], [1], [2]];
+
+        phraseMaker.activity = {
+            turtles: { ithTurtle: () => ({ singer: { keySignature: 0 } }) },
+            logo: { tupletRhythms: [], synth: { inTemperament: "equal" } }
+        };
+
+        phraseMaker._sort();
+
+        expect(phraseMaker.rowLabels).toEqual(["C", "arc", "setxy"]);
     });
     test("makeClickable safely handles sorted rows when cells are undefined", () => {
         phraseMaker.sorted = true;
@@ -714,7 +781,7 @@ describe("PhraseMaker Widget", () => {
     });
     test("recalculateBlocks calls PhraseMakerUtils", () => {
         phraseMaker.activity = {
-            logo: { tupletRhythms: [] }
+            logo: { tupletRhythms: [], synth: { inTemperament: "equal" } }
         };
 
         const result = phraseMaker.recalculateBlocks();
@@ -962,6 +1029,60 @@ describe("PhraseMaker Widget", () => {
 
         expect(phraseMaker._update).toHaveBeenCalled();
     });
+    test("_updateTupletValue safely handles out-of-bounds or invalid noteToDivide", () => {
+        phraseMaker._mapNotesBlocks = jest.fn(() => [0]);
+        phraseMaker._restartGrid = jest.fn();
+        phraseMaker._syncMarkedBlocks = jest.fn();
+        phraseMaker._update = jest.fn();
+
+        phraseMaker.activity = {
+            logo: {
+                tupletRhythms: [["notes", 0, 4, 4]]
+            }
+        };
+
+        expect(() => phraseMaker._updateTupletValue(-1, 1, 3)).not.toThrow();
+        expect(() => phraseMaker._updateTupletValue(5, 1, 3)).not.toThrow();
+        expect(() => phraseMaker._updateTupletValue(NaN, 1, 3)).not.toThrow();
+        expect(() => phraseMaker._updateTupletValue("invalid", 1, 3)).not.toThrow();
+        expect(phraseMaker._update).not.toHaveBeenCalled();
+
+        phraseMaker.activity = null;
+        expect(() => phraseMaker._updateTupletValue(0, 1, 3)).not.toThrow();
+    });
+    test("_updateTupletValue handles multiple rhythms when noteToDivide > 0", () => {
+        phraseMaker._mapNotesBlocks = jest.fn(() => [0, 1]);
+        phraseMaker._restartGrid = jest.fn();
+        phraseMaker._syncMarkedBlocks = jest.fn();
+        phraseMaker._update = jest.fn();
+
+        phraseMaker._colBlocks = [
+            [0, 0],
+            [0, 1],
+            [1, 0],
+            [1, 1]
+        ];
+
+        phraseMaker.activity = {
+            logo: {
+                tupletRhythms: [
+                    ["notes", 0, 4, 4],
+                    ["notes", 1, 4, 4]
+                ]
+            }
+        };
+
+        // Increase path with noteToDivide = 1 (exercises i < noteToDivide loop for i = 0)
+        expect(() => phraseMaker._updateTupletValue(1, 2, 3)).not.toThrow();
+        expect(phraseMaker._update).toHaveBeenCalledWith(1, null, 3, "stupletvalue");
+        expect(phraseMaker.activity.logo.tupletRhythms[1]).toEqual(["notes", 1, 4, 4, 4]);
+
+        // Decrease path with noteToDivide = 1
+        phraseMaker._update.mockClear();
+        expect(() => phraseMaker._updateTupletValue(1, 3, 2)).not.toThrow();
+        expect(phraseMaker._update).toHaveBeenCalledWith(1, null, 2, "stupletvalue");
+        expect(phraseMaker.activity.logo.tupletRhythms[1]).toEqual(["notes", 1, 4, 4]);
+    });
     test("_tieNotes merges note durations", async () => {
         phraseMaker._readjustNotesBlocks = jest.fn();
         phraseMaker._syncMarkedBlocks = jest.fn();
@@ -986,6 +1107,177 @@ describe("PhraseMaker Widget", () => {
         await phraseMaker._tieNotes({ id: 0 }, { id: 2 });
 
         expect(phraseMaker._readjustNotesBlocks).toHaveBeenCalled();
+    });
+    test("_tieNotes parses string DOM IDs numerically across single and multi-digit columns", async () => {
+        phraseMaker._readjustNotesBlocks = jest.fn();
+        phraseMaker._syncMarkedBlocks = jest.fn();
+        phraseMaker._restartGrid = jest.fn();
+
+        phraseMaker._colBlocks = Array.from({ length: 11 }, (_, idx) => [0, idx]);
+        phraseMaker.activity = {
+            logo: {
+                tupletRhythms: Array.from({ length: 11 }, (_, idx) => ["notes", idx, 4])
+            }
+        };
+
+        await phraseMaker._tieNotes({ id: "2" }, { id: "10" });
+
+        expect(phraseMaker.activity.logo.tupletRhythms).toHaveLength(3);
+        expect(phraseMaker.activity.logo.tupletRhythms[0]).toEqual(["notes", 0, 4]);
+        expect(phraseMaker.activity.logo.tupletRhythms[1]).toEqual(["notes", 1, 4]);
+        expect(phraseMaker.activity.logo.tupletRhythms[2][0]).toBe("notes");
+        expect(phraseMaker.activity.logo.tupletRhythms[2][1]).toBe(2);
+        expect(phraseMaker.activity.logo.tupletRhythms[2][2]).toBeCloseTo(4 / 9);
+        expect(phraseMaker._blockMapHelper).toEqual([
+            [[0, 0], [0]],
+            [[0, 1], [1]],
+            [[0, 2], [2]],
+            [[0, 3], [2]],
+            [[0, 4], [2]],
+            [[0, 5], [2]],
+            [[0, 6], [2]],
+            [[0, 7], [2]],
+            [[0, 8], [2]],
+            [[0, 9], [2]],
+            [[0, 10], [2]]
+        ]);
+        expect(phraseMaker._readjustNotesBlocks).toHaveBeenCalledTimes(1);
+    });
+    test("_tieNotes merges adjacent 9 and 10 string IDs without duplicating columns", async () => {
+        phraseMaker._readjustNotesBlocks = jest.fn();
+        phraseMaker._syncMarkedBlocks = jest.fn();
+        phraseMaker._restartGrid = jest.fn();
+
+        phraseMaker._colBlocks = Array.from({ length: 11 }, (_, idx) => [0, idx]);
+        phraseMaker.activity = {
+            logo: {
+                tupletRhythms: Array.from({ length: 11 }, (_, idx) => ["notes", idx, 4])
+            }
+        };
+
+        await phraseMaker._tieNotes({ id: "9" }, { id: "10" });
+
+        expect(phraseMaker.activity.logo.tupletRhythms).toHaveLength(10);
+        expect(phraseMaker.activity.logo.tupletRhythms[9]).toEqual(["notes", 9, 2]);
+    });
+    test("_tieNotes treats reverse and forward string ID selection identically", async () => {
+        const makeFixture = () => {
+            const pm = phraseMaker;
+            pm._readjustNotesBlocks = jest.fn();
+            pm._syncMarkedBlocks = jest.fn();
+            pm._restartGrid = jest.fn();
+            pm._colBlocks = Array.from({ length: 11 }, (_, idx) => [0, idx]);
+            pm.activity = {
+                logo: {
+                    tupletRhythms: Array.from({ length: 11 }, (_, idx) => ["notes", idx, 4])
+                }
+            };
+        };
+
+        makeFixture();
+        await phraseMaker._tieNotes({ id: "10" }, { id: "2" });
+        const reverseRhythms = phraseMaker.activity.logo.tupletRhythms;
+
+        makeFixture();
+        await phraseMaker._tieNotes({ id: "2" }, { id: "10" });
+        expect(reverseRhythms).toEqual(phraseMaker.activity.logo.tupletRhythms);
+    });
+    test("_tieNotes remaps surviving columns after a mid-phrase selection (12 cols)", async () => {
+        phraseMaker._readjustNotesBlocks = jest.fn();
+        phraseMaker._syncMarkedBlocks = jest.fn();
+        phraseMaker._restartGrid = jest.fn();
+
+        phraseMaker._colBlocks = Array.from({ length: 12 }, (_, idx) => [0, idx]);
+        phraseMaker.activity = {
+            logo: {
+                tupletRhythms: [
+                    ...Array.from({ length: 11 }, (_, idx) => ["notes", idx, 4]),
+                    ["notes", 11, 8]
+                ]
+            }
+        };
+
+        await phraseMaker._tieNotes({ id: "2" }, { id: "10" });
+
+        expect(phraseMaker.activity.logo.tupletRhythms).toHaveLength(4);
+        expect(phraseMaker.activity.logo.tupletRhythms[3]).toEqual(["notes", 11, 8]);
+        expect(phraseMaker._blockMapHelper[11]).toEqual([[0, 11], [3]]);
+        expect(phraseMaker._readjustNotesBlocks).toHaveBeenCalledTimes(1);
+    });
+    test.each([
+        [
+            "non-numeric ID",
+            {
+                activity: {
+                    logo: {
+                        tupletRhythms: [
+                            ["notes", 0, 4],
+                            ["notes", 1, 4]
+                        ]
+                    }
+                },
+                down: { id: "" },
+                up: { id: "1" }
+            }
+        ],
+        [
+            "out-of-range upper ID",
+            {
+                activity: {
+                    logo: {
+                        tupletRhythms: [
+                            ["notes", 0, 4],
+                            ["notes", 1, 4]
+                        ]
+                    }
+                },
+                down: { id: "0" },
+                up: { id: "5" }
+            }
+        ],
+        [
+            "negative lower ID",
+            {
+                activity: {
+                    logo: {
+                        tupletRhythms: [
+                            ["notes", 0, 4],
+                            ["notes", 1, 4]
+                        ]
+                    }
+                },
+                down: { id: "-1" },
+                up: { id: "1" }
+            }
+        ],
+        [
+            "empty tupletRhythms",
+            { activity: { logo: { tupletRhythms: [] } }, down: { id: "0" }, up: { id: "0" } }
+        ],
+        [
+            "non-array tupletRhythms",
+            { activity: { logo: { tupletRhythms: null } }, down: { id: "0" }, up: { id: "1" } }
+        ],
+        ["missing activity", { activity: null, down: { id: "0" }, up: { id: "1" } }]
+    ])("_tieNotes returns early without side effects for %s", async (_label, spec) => {
+        phraseMaker._readjustNotesBlocks = jest.fn();
+        phraseMaker._syncMarkedBlocks = jest.fn();
+        phraseMaker._restartGrid = jest.fn();
+        phraseMaker._blockMapHelper = ["sentinel"];
+        const initialSnapshot = Array.isArray(spec.activity?.logo?.tupletRhythms)
+            ? spec.activity.logo.tupletRhythms.map(entry => [...entry])
+            : spec.activity?.logo?.tupletRhythms;
+        phraseMaker.activity = spec.activity;
+
+        await phraseMaker._tieNotes(spec.down, spec.up);
+
+        expect(phraseMaker._readjustNotesBlocks).not.toHaveBeenCalled();
+        expect(phraseMaker._syncMarkedBlocks).not.toHaveBeenCalled();
+        expect(phraseMaker._restartGrid).not.toHaveBeenCalled();
+        expect(phraseMaker._blockMapHelper).toEqual(["sentinel"]);
+        if (spec.activity?.logo) {
+            expect(spec.activity.logo.tupletRhythms).toEqual(initialSnapshot);
+        }
     });
     test("_setNoteCell handles pitch and hertz", () => {
         phraseMaker._noteStored = ["C4", "440"];
@@ -1144,6 +1436,58 @@ describe("PhraseMaker Widget", () => {
 
         phraseMaker._setNoteCell(0, 0, phraseMaker._rows[0].cells[0], true);
     });
+    test("_setNoteCell detects graphics block from MATRIXGRAPHICS", () => {
+        phraseMaker._noteStored = ["forward"];
+        phraseMaker.rowLabels = ["forward"];
+
+        phraseMaker._rows = [{ cells: [{ getAttribute: jest.fn(() => 1), style: {} }] }];
+
+        phraseMaker._deps.Singer = { defaultBPMFactor: 1 };
+        phraseMaker._deps.getDrumName = jest.fn(() => null);
+
+        global.PhraseMakerUtils = {
+            MATRIXSYNTHS: [],
+            MATRIXGRAPHICS: ["forward", "back", "right", "left"],
+            MATRIXGRAPHICS2: ["arc", "setxy"]
+        };
+
+        phraseMaker.activity = {
+            logo: {
+                synth: { trigger: jest.fn() }
+            }
+        };
+
+        phraseMaker._setNoteCell(0, 0, phraseMaker._rows[0].cells[0], true);
+
+        // synth.trigger must NOT be called for a graphics block
+        expect(phraseMaker.activity.logo.synth.trigger).not.toHaveBeenCalled();
+    });
+    test("_setNoteCell detects graphics block from MATRIXGRAPHICS2", () => {
+        phraseMaker._noteStored = ["arc"];
+        phraseMaker.rowLabels = ["arc"];
+
+        phraseMaker._rows = [{ cells: [{ getAttribute: jest.fn(() => 1), style: {} }] }];
+
+        phraseMaker._deps.Singer = { defaultBPMFactor: 1 };
+        phraseMaker._deps.getDrumName = jest.fn(() => null);
+
+        global.PhraseMakerUtils = {
+            MATRIXSYNTHS: [],
+            MATRIXGRAPHICS: ["forward", "back", "right", "left"],
+            MATRIXGRAPHICS2: ["arc", "setxy"]
+        };
+
+        phraseMaker.activity = {
+            logo: {
+                synth: { trigger: jest.fn() }
+            }
+        };
+
+        phraseMaker._setNoteCell(0, 0, phraseMaker._rows[0].cells[0], true);
+
+        // synth.trigger must NOT be called for a graphics block
+        expect(phraseMaker.activity.logo.synth.trigger).not.toHaveBeenCalled();
+    });
     test("_clear resets matrix safely", () => {
         phraseMaker.rowLabels = ["C"];
         phraseMaker._rows = [
@@ -1194,13 +1538,77 @@ describe("PhraseMaker Widget", () => {
 
         phraseMaker.makeClickable();
     });
+    test("makeClickable uses currentTarget cell when mousedown/mouseup fires on nested anchor", () => {
+        const anchorDown = { id: "" };
+        const anchorUp = { id: "" };
+        const listeners0 = {};
+        const listeners10 = {};
+        const cell0 = {
+            id: "2",
+            style: {},
+            setAttribute: jest.fn(),
+            addEventListener: jest.fn((evt, cb) => {
+                listeners0[evt] = cb;
+            }),
+            removeEventListener: jest.fn(),
+            getAttribute: jest.fn()
+        };
+        const cell10 = {
+            id: "10",
+            style: {},
+            setAttribute: jest.fn(),
+            addEventListener: jest.fn((evt, cb) => {
+                listeners10[evt] = cb;
+            }),
+            removeEventListener: jest.fn(),
+            getAttribute: jest.fn()
+        };
+        phraseMaker.rowLabels = ["C"];
+        phraseMaker._rows = [{ cells: [cell0, cell10] }];
+        phraseMaker._noteValueRow = { cells: [cell0, cell10] };
+        phraseMaker._tupletValueRow = { cells: [] };
+        phraseMaker._notesToPlay = [
+            [["C"], 4],
+            [["C"], 4]
+        ];
+        phraseMaker._colBlocks = [
+            [0, 0],
+            [0, 1]
+        ];
+        phraseMaker._rowBlocks = [0];
+        phraseMaker._rowMap = [0];
+        phraseMaker._rowOffset = [0];
+        phraseMaker._blockMap = { 0: [] };
+        phraseMaker.blockNo = 0;
+        phraseMaker._tieNotes = jest.fn();
+
+        phraseMaker.makeClickable();
+
+        listeners0.mousedown({ target: anchorDown, currentTarget: cell0 });
+        listeners10.mouseup({ target: anchorUp, currentTarget: cell10 });
+
+        expect(phraseMaker._tieNotes).toHaveBeenCalledWith(cell0, cell10);
+
+        // Same-cell click on nested anchor must open submenu with the td index and alt, not tie
+        cell0.parentElement = { children: [cell0, cell10] };
+        cell0.getAttribute = jest.fn(attr => (attr === "alt" ? "16" : null));
+        phraseMaker._tieNotes.mockClear();
+        phraseMaker._createpiesubmenu = jest.fn();
+
+        listeners0.mousedown({ target: anchorDown, currentTarget: cell0 });
+        listeners0.mouseup({ target: anchorDown, currentTarget: cell0 });
+
+        expect(phraseMaker._tieNotes).not.toHaveBeenCalled();
+        expect(phraseMaker._createpiesubmenu).toHaveBeenCalledWith(0, "16", "rhythmnote");
+    });
     test("audio proxy methods execute", () => {
         global.PhraseMakerAudio = {
             playAll: jest.fn(),
             collectNotesToPlay: jest.fn(),
             __playNote: jest.fn(),
             _playChord: jest.fn(),
-            _processGraphics: jest.fn()
+            _processGraphics: jest.fn(),
+            clearPlaybackTimers: jest.fn()
         };
 
         global.PhraseMakerUI = {
@@ -1282,7 +1690,10 @@ describe("PhraseMaker Widget", () => {
         expect(phraseMaker.activity.blocks.loadNewBlocks).toHaveBeenCalled();
     });
     test("_save wires lastConnection identically across all block types (characterization)", () => {
-        global.PhraseMakerAudio = { collectNotesToPlay: jest.fn() };
+        global.PhraseMakerAudio = {
+            collectNotesToPlay: jest.fn(),
+            clearPlaybackTimers: jest.fn()
+        };
 
         phraseMaker._rows = [];
         phraseMaker._rowBlocks = [];
@@ -1382,6 +1793,48 @@ describe("PhraseMaker Widget", () => {
 
         expect(phraseMaker.activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(2);
     });
+    test("_save keeps a double sharp or flat and its octave", () => {
+        global.PhraseMakerAudio = {
+            collectNotesToPlay: jest.fn(),
+            clearPlaybackTimers: jest.fn()
+        };
+        phraseMaker._rows = [];
+        phraseMaker._rowBlocks = [];
+        phraseMaker._colBlocks = [];
+        phraseMaker._blockMap = {};
+        phraseMaker._rowMap = [];
+        phraseMaker._rowOffset = [];
+        phraseMaker.lyricsON = false;
+        phraseMaker._notesToPlay = [
+            [["D♯♯4"], 4],
+            [["E♭♭5"], 4],
+            [["C♯4"], 4]
+        ];
+        phraseMaker._outputAsTuplet = Array(3).fill([1, 4]);
+        phraseMaker._deps.getDrumName = jest.fn(() => null);
+        phraseMaker._deps.isCustomTemperament = jest.fn(() => false);
+        phraseMaker._deps.SOLFEGECONVERSIONTABLE = { "C♯": "do♯", "D♯": "re♯", "E♭": "mi♭" };
+        phraseMaker.activity = {
+            blocks: { palettes: { dict: {} }, loadNewBlocks: jest.fn() },
+            refreshCanvas: jest.fn(),
+            textMsg: jest.fn(),
+            logo: { synth: { inTemperament: "equal31" } }
+        };
+
+        phraseMaker._save();
+
+        const stack = phraseMaker.activity.blocks.loadNewBlocks.mock.calls[0][0];
+        const pitches = stack
+            .filter(b => b[1] === "pitch")
+            .map(b => [stack[b[4][1]][1][1].value, stack[b[4][2]][1][1].value]);
+        // Before, these were re♯ / mi♭ with octave "♯" / "♭" (NaN).
+        expect(pitches).toEqual([
+            ["re♯♯", 4],
+            ["mi♭♭", 5],
+            ["do♯", 4]
+        ]);
+    });
+
     test("_save covers 7-block tuplet branch", () => {
         phraseMaker._rows = [];
         phraseMaker._rowBlocks = [];
@@ -1491,6 +1944,7 @@ describe("PhraseMaker Widget", () => {
             MATRIXSYNTHS: []
         };
 
+        let phraseMakerTable;
         global.window.widgetWindows = {
             windowFor: jest.fn().mockReturnValue({
                 clear: jest.fn(),
@@ -1503,7 +1957,9 @@ describe("PhraseMaker Widget", () => {
                 }),
                 getWidgetBody: jest.fn().mockReturnValue({
                     appendChild: jest.fn(),
-                    append: jest.fn()
+                    append: jest.fn(element => {
+                        phraseMakerTable = element;
+                    })
                 }),
                 sendToCenter: jest.fn(),
                 destroy: jest.fn()
@@ -1513,9 +1969,25 @@ describe("PhraseMaker Widget", () => {
             calculateNoteWidth: jest.fn(() => 80),
             resetMatrix: jest.fn()
         };
-        phraseMaker.init(mockActivity);
+        phraseMaker._ = jest.fn(label => `translated ${label}`);
+        const originalCreateElement = global.document.createElement;
+        const originalCreateTextNode = global.document.createTextNode;
+        global.document.createElement = domDocument.createElement.bind(domDocument);
+        global.document.createTextNode = domDocument.createTextNode.bind(domDocument);
+        try {
+            phraseMaker.init(mockActivity);
+            phraseMaker.widgetWindow.onclose();
+        } finally {
+            global.document.createElement = originalCreateElement;
+            global.document.createTextNode = originalCreateTextNode;
+        }
 
+        expect(phraseMaker._stopOrCloseClicked).toBe(true);
         expect(mockActivity.textMsg).toHaveBeenCalled();
+        expect(phraseMaker._).toHaveBeenCalledWith("Lyrics");
+        const lyricsLabelCell = phraseMakerTable.querySelector("#lyricRow > td:nth-child(2)");
+        expect(lyricsLabelCell).not.toBeNull();
+        expect(lyricsLabelCell.textContent).toBe("translated Lyrics");
     });
     test("isInitial ensures the first-open message fires only once across repeated init() calls", () => {
         const mockActivity = {
@@ -1608,6 +2080,243 @@ describe("PhraseMaker Widget", () => {
 
         expect(mockActivity.textMsg).toHaveBeenCalledTimes(1);
         expect(phraseMaker.isInitial).toBe(false);
+    });
+
+    test("init shows the Export button only outside beginner mode", () => {
+        const exportButtonCount = (beginnerMode, stored) => {
+            const pm = new PhraseMaker(mockDeps);
+            const mockActivity = {
+                beginnerMode,
+                turtles: {
+                    ithTurtle: jest.fn(() => ({
+                        singer: { beatsPerMeasure: 4, noteValuePerBeat: 4, keySignature: 0 }
+                    }))
+                },
+                logo: {
+                    tupletRhythms: [["notes", 0, 4]],
+                    synth: {
+                        inTemperament: "equal",
+                        stopSound: jest.fn(),
+                        stop: jest.fn(),
+                        loadSynth: jest.fn()
+                    }
+                },
+                blocks: { protoBlockDict: { forward: { staticLabels: ["Forward"] } } },
+                canvas: { width: 800, height: 600 },
+                getStageScale: jest.fn(() => 1),
+                hideMsgs: jest.fn(),
+                textMsg: jest.fn()
+            };
+            const addButton = jest.fn().mockReturnValue({
+                onclick: null,
+                innerHTML: "",
+                style: {},
+                setAttribute: jest.fn()
+            });
+
+            pm._rows = [];
+            pm._headcols = [];
+            pm._labelcols = [];
+            pm._blockMap = {};
+            pm.blockNo = 0;
+            pm.rowLabels = ["C", "kick", "forward"];
+            pm.rowArgs = [4, 4, 100];
+            pm._deps.getDrumName = jest.fn(name => (name === "kick" ? "kick" : null));
+            pm.lyricsON = true;
+
+            global.PhraseMakerUtils = {
+                MATRIXGRAPHICS: ["forward"],
+                MATRIXGRAPHICS2: [],
+                MATRIXSYNTHS: []
+            };
+            global.window.widgetWindows = {
+                windowFor: jest.fn().mockReturnValue({
+                    clear: jest.fn(),
+                    show: jest.fn(),
+                    addButton,
+                    getWidgetBody: jest.fn().mockReturnValue({
+                        appendChild: jest.fn(),
+                        append: jest.fn()
+                    }),
+                    sendToCenter: jest.fn(),
+                    destroy: jest.fn()
+                })
+            };
+            global.PhraseMakerUI = {
+                calculateNoteWidth: jest.fn(() => 80),
+                resetMatrix: jest.fn()
+            };
+
+            if (stored === undefined) {
+                localStorage.removeItem("beginnerMode");
+            } else {
+                localStorage.setItem("beginnerMode", stored);
+            }
+            pm.init(mockActivity);
+            return addButton.mock.calls.filter(call => call[0] === "export-button.svg").length;
+        };
+
+        try {
+            // The toolbar saves the mode as the string "true" or "false", never a
+            // boolean, so the saved string must not decide whether Export shows.
+            expect(exportButtonCount(true, "true")).toBe(0);
+            expect(exportButtonCount(false, "false")).toBe(1);
+            // A first-time user has nothing saved yet but starts in beginner mode.
+            expect(exportButtonCount(true, undefined)).toBe(0);
+        } finally {
+            localStorage.removeItem("beginnerMode");
+        }
+    });
+
+    test("announces widget opened to screen readers only on genuine first open", () => {
+        const mockActivity = {
+            turtles: {
+                ithTurtle: jest.fn(() => ({
+                    singer: {
+                        beatsPerMeasure: 4,
+                        noteValuePerBeat: 4,
+                        keySignature: 0
+                    }
+                }))
+            },
+            logo: {
+                tupletRhythms: [["notes", 0, 4]],
+                synth: {
+                    inTemperament: "equal",
+                    stopSound: jest.fn(),
+                    stop: jest.fn(),
+                    loadSynth: jest.fn()
+                }
+            },
+            blocks: {
+                protoBlockDict: {
+                    forward: { staticLabels: ["Forward"] }
+                }
+            },
+            canvas: { width: 800, height: 600 },
+            getStageScale: jest.fn(() => 1),
+            hideMsgs: jest.fn(),
+            textMsg: jest.fn()
+        };
+
+        phraseMaker._rows = [];
+        phraseMaker._headcols = [];
+        phraseMaker._labelcols = [];
+        phraseMaker._blockMap = {};
+        phraseMaker.blockNo = 0;
+        phraseMaker.rowLabels = ["C", "kick", "forward"];
+        phraseMaker.rowArgs = [4, 4, 100];
+        phraseMaker._deps.getDrumName = jest.fn(name => (name === "kick" ? "kick" : null));
+        phraseMaker.lyricsON = true;
+
+        global.PhraseMakerUtils = {
+            MATRIXGRAPHICS: ["forward"],
+            MATRIXGRAPHICS2: [],
+            MATRIXSYNTHS: []
+        };
+
+        global.window.widgetWindows = {
+            windowFor: jest.fn().mockReturnValue({
+                clear: jest.fn(),
+                show: jest.fn(),
+                addButton: jest.fn().mockReturnValue({
+                    onclick: null,
+                    innerHTML: "",
+                    style: {},
+                    setAttribute: jest.fn()
+                }),
+                getWidgetBody: jest.fn().mockReturnValue({
+                    appendChild: jest.fn(),
+                    append: jest.fn()
+                }),
+                sendToCenter: jest.fn(),
+                destroy: jest.fn()
+            })
+        };
+        global.PhraseMakerUI = {
+            calculateNoteWidth: jest.fn(() => 80),
+            resetMatrix: jest.fn()
+        };
+
+        global.announceToScreenReader.mockClear();
+        phraseMaker.init(mockActivity);
+        expect(global.announceToScreenReader).toHaveBeenCalledWith("Phrase Maker opened");
+
+        global.announceToScreenReader.mockClear();
+        phraseMaker._rows = [];
+        phraseMaker._headcols = [];
+        phraseMaker._labelcols = [];
+        phraseMaker._blockMap = {};
+        phraseMaker.init(mockActivity);
+        expect(global.announceToScreenReader).not.toHaveBeenCalled();
+    });
+
+    test("init starts from the cells saved with the project, until this session has its own", () => {
+        const savedCells = [[2, [23, 0], 0]];
+        const mockActivity = {
+            turtles: {
+                ithTurtle: jest.fn(() => ({
+                    singer: { beatsPerMeasure: 4, noteValuePerBeat: 4, keySignature: 0 }
+                }))
+            },
+            logo: {
+                tupletRhythms: [["notes", 0, 4]],
+                synth: {
+                    inTemperament: "equal",
+                    stopSound: jest.fn(),
+                    stop: jest.fn(),
+                    loadSynth: jest.fn()
+                }
+            },
+            blocks: {
+                protoBlockDict: {},
+                blockList: { 7: { name: "matrix", matrixCells: savedCells } }
+            },
+            canvas: { width: 800, height: 600 },
+            getStageScale: jest.fn(() => 1),
+            hideMsgs: jest.fn(),
+            textMsg: jest.fn()
+        };
+        const open = () => {
+            phraseMaker._rows = [];
+            phraseMaker._headcols = [];
+            phraseMaker._labelcols = [];
+            phraseMaker.init(mockActivity);
+        };
+
+        phraseMaker.blockNo = 7;
+        phraseMaker.rowLabels = ["C"];
+        phraseMaker.rowArgs = [4];
+        global.PhraseMakerUtils = { MATRIXGRAPHICS: [], MATRIXGRAPHICS2: [], MATRIXSYNTHS: [] };
+        global.window.widgetWindows = {
+            windowFor: jest.fn().mockReturnValue({
+                clear: jest.fn(),
+                show: jest.fn(),
+                addButton: jest.fn().mockReturnValue({
+                    onclick: null,
+                    innerHTML: "",
+                    style: {},
+                    setAttribute: jest.fn()
+                }),
+                getWidgetBody: jest.fn().mockReturnValue({
+                    appendChild: jest.fn(),
+                    append: jest.fn()
+                }),
+                sendToCenter: jest.fn(),
+                destroy: jest.fn()
+            })
+        };
+        global.PhraseMakerUI = { calculateNoteWidth: jest.fn(() => 80), resetMatrix: jest.fn() };
+
+        phraseMaker._blockMap = {};
+        open();
+        expect(phraseMaker._blockMap[7]).toEqual([[2, [23, 0], 0]]);
+        // A copy, so changing the matrix doesn't change the loaded project data.
+        expect(phraseMaker._blockMap[7][0]).not.toBe(savedCells[0]);
+
+        phraseMaker._blockMap = { 7: [[5, [23, 1], 0]] };
+        open();
+        expect(phraseMaker._blockMap[7]).toEqual([[5, [23, 1], 0]]);
     });
     test("_createColumnPieSubmenu executes", () => {
         phraseMaker.platformColor = {
@@ -1738,6 +2447,62 @@ describe("PhraseMaker Widget", () => {
         };
 
         phraseMaker._blockReplace(0, 1);
+    });
+
+    describe("_export", () => {
+        const originalOpen = global.window.open;
+
+        afterEach(() => {
+            global.window.open = originalOpen;
+        });
+
+        test("shows a warning and returns safely when the popup is blocked", () => {
+            global.window.open = jest.fn().mockReturnValue(null);
+            phraseMaker.activity = { errorMsg: jest.fn() };
+
+            expect(() => phraseMaker._export()).not.toThrow();
+
+            expect(phraseMaker.activity.errorMsg).toHaveBeenCalledTimes(1);
+            expect(phraseMaker.activity.errorMsg).toHaveBeenCalledWith(
+                expect.stringContaining("export window")
+            );
+        });
+
+        test("builds the export document without warning when the popup succeeds", () => {
+            const createdElements = {};
+            const makeCell = () => ({ style: {}, appendChild: jest.fn(), setAttribute: jest.fn() });
+            const makeRow = () => ({ insertCell: jest.fn(makeCell) });
+            const exportTableMock = {
+                createTHead: jest.fn(() => ({ insertRow: jest.fn(makeRow) }))
+            };
+            const exportDocumentMock = {
+                createElement: jest.fn(tag => {
+                    const element = { style: {}, appendChild: jest.fn(), setAttribute: jest.fn() };
+                    (createdElements[tag] ||= []).push(element);
+                    return element;
+                }),
+                getElementById: jest.fn(id =>
+                    id === "exportTable" ? exportTableMock : { download: "", href: "" }
+                ),
+                head: { appendChild: jest.fn() },
+                body: { appendChild: jest.fn() },
+                documentElement: { outerHTML: "<html></html>" },
+                close: jest.fn()
+            };
+            global.window.open = jest.fn().mockReturnValue({ document: exportDocumentMock });
+            phraseMaker.activity = { errorMsg: jest.fn() };
+            phraseMaker._noteValueRow = { cells: [] };
+            phraseMaker._generateDataURI = jest.fn(() => "data:text/html;base64,mock");
+            phraseMaker._ = jest.fn(label => `translated ${label}`);
+
+            expect(() => phraseMaker._export()).not.toThrow();
+
+            expect(phraseMaker.activity.errorMsg).not.toHaveBeenCalled();
+            expect(exportDocumentMock.close).toHaveBeenCalled();
+            expect(createdElements.title[0].textContent).toBe("translated Music Matrix");
+            expect(createdElements.H3[0].textContent).toBe("translated Music Matrix");
+            expect(createdElements.a[0].textContent).toBe("translated Download Matrix");
+        });
     });
 
     describe("refreshRowForBlock", () => {
@@ -2021,6 +2786,27 @@ describe("PhraseMaker Widget", () => {
             phraseMaker._tupletValueRow = mockTable.insertRow();
             phraseMaker._noteValueRow = mockTable.insertRow();
             phraseMaker._rows = [firstRow];
+        });
+
+        test("addTuplet paints arc and setxy cells with the graphics background", () => {
+            global.PhraseMakerUtils.MATRIXGRAPHICS2 = ["arc", "setxy"];
+            const arcRow = mockTable.insertRow();
+            arcRow.insertCell();
+            const setxyRow = mockTable.insertRow();
+            setxyRow.insertCell();
+            phraseMaker.rowLabels = ["arc", "setxy"];
+            phraseMaker._rows = [arcRow, setxyRow];
+
+            phraseMaker.addTuplet([[1, 4], [8]]);
+
+            const arcCell = arcRow.cells[arcRow.cells.length - 1];
+            const setxyCell = setxyRow.cells[setxyRow.cells.length - 1];
+            expect(arcCell.getAttribute("cellColor")).toBe(
+                phraseMaker.platformColor.graphicsBackground
+            );
+            expect(setxyCell.getAttribute("cellColor")).toBe(
+                phraseMaker.platformColor.graphicsBackground
+            );
         });
 
         test("addTuplet initializes tuplet labels and inserts filler cells on first invocation", () => {
@@ -2394,7 +3180,8 @@ describe("PhraseMaker Widget", () => {
                 collectNotesToPlay: jest.fn(),
                 __playNote: jest.fn(),
                 _playChord: jest.fn(),
-                _processGraphics: jest.fn()
+                _processGraphics: jest.fn(),
+                clearPlaybackTimers: jest.fn()
             };
             global.PhraseMakerUI = {
                 resetMatrix: jest.fn(),
@@ -2559,13 +3346,6 @@ describe("PhraseMaker Widget", () => {
             phraseMaker._colBlocks = [[1, 4]];
 
             expect(phraseMaker._notesBlocks.length).toBe(2);
-        });
-
-        test("_removePitchBlock removes specified pitch block index", () => {
-            phraseMaker._rowBlocks = [5, 6, 7];
-            phraseMaker._rowMap = [0, 1, 2];
-
-            expect(phraseMaker._rowBlocks).toContain(6);
         });
 
         test("_deleteRhythmBlock and _addRhythmBlock manage rhythm stack", () => {
@@ -2787,10 +3567,128 @@ describe("PhraseMaker Widget", () => {
             expect(phraseMaker.docById).toHaveBeenCalled();
         });
 
+        test("_createMatrixGraphicsPieSubmenu offers whole-number values for pen rows", () => {
+            // set color, set shade, set hue, set grey and set translucency share one
+            // value list; the chosen label becomes the block's text and parseInt value.
+            phraseMaker.activity.blocks.blockList[0].name = "setshade";
+
+            phraseMaker._createMatrixGraphicsPieSubmenu(0, "graphicsblocks", 0);
+
+            const labels = phraseMaker._pitchWheel.createWheel.mock.calls[0][0];
+            expect(labels).toEqual([
+                "0",
+                "10",
+                "20",
+                "30",
+                "40",
+                "50",
+                "60",
+                "70",
+                "80",
+                "90",
+                "100"
+            ]);
+            for (const label of labels) {
+                expect(String(parseInt(label, 10))).toBe(label);
+            }
+        });
+
         test("_createMatrixGraphics2PieSubmenu sets up secondary graphics menu", () => {
             phraseMaker._createMatrixGraphics2PieSubmenu(0, 0);
 
             expect(phraseMaker.docById).toHaveBeenCalled();
+        });
+
+        test("_createMatrixGraphicsPieSubmenu handles detached argument without crashing", () => {
+            const cell = { ...phraseMaker._labelcols[0], appendChild: jest.fn() };
+            phraseMaker._labelcols = [cell];
+            phraseMaker._headcols = [cell];
+            phraseMaker.activity.blocks.blockList[0].name = "forward";
+            phraseMaker.activity.blocks.blockList[0].connections = [null, null];
+            phraseMaker.rowArgs = [100];
+            phraseMaker.rowLabels = ["forward"];
+
+            expect(() => {
+                phraseMaker._createMatrixGraphicsPieSubmenu(0, "graphicsblocks", 0);
+            }).not.toThrow();
+            expect(phraseMaker.blockValue).toBe("100");
+            expect(phraseMaker._pitchWheel.createWheel).toHaveBeenCalled();
+
+            phraseMaker._blockLabelsWheel.selectedNavItemIndex = 0;
+            phraseMaker._blockLabelsWheel.navItems[0].title = "forward";
+            phraseMaker._pitchWheel.selectedNavItemIndex = 0;
+            phraseMaker._pitchWheel.navItems[0].title = "25";
+            expect(() => {
+                phraseMaker._pitchWheel.navItems[0].navigateFunction();
+            }).not.toThrow();
+            expect(phraseMaker.rowArgs[0]).toBe(25);
+        });
+
+        test("_createMatrixGraphics2PieSubmenu handles detached arguments without crashing", () => {
+            const cell = { ...phraseMaker._labelcols[0], appendChild: jest.fn() };
+            phraseMaker._labelcols = [cell];
+            phraseMaker._headcols = [cell];
+            phraseMaker.activity.blocks.blockList[0].name = "arc";
+            phraseMaker.activity.blocks.blockList[0].connections = [null, null, null];
+            phraseMaker.rowArgs = [[90, 50]];
+            phraseMaker.rowLabels = ["arc"];
+
+            expect(() => {
+                phraseMaker._createMatrixGraphics2PieSubmenu(0, 0);
+            }).not.toThrow();
+            expect(phraseMaker.xblockValue).toEqual(["90", "x"]);
+            expect(phraseMaker.yblockValue).toEqual(["50", "y"]);
+            expect(phraseMaker._blockLabelsWheel2.createWheel).toHaveBeenCalled();
+            expect(phraseMaker._pitchWheel.createWheel).toHaveBeenCalled();
+
+            phraseMaker._blockLabelsWheel.selectedNavItemIndex = 0;
+            phraseMaker._blockLabelsWheel2.selectedNavItemIndex = 0;
+            phraseMaker._blockLabelsWheel2.navItems[0].title = "30";
+            phraseMaker._pitchWheel.selectedNavItemIndex = 0;
+            phraseMaker._pitchWheel.navItems[0].title = "60";
+            expect(() => {
+                phraseMaker._blockLabelsWheel2.navItems[0].navigateFunction();
+                phraseMaker._pitchWheel.navItems[0].navigateFunction();
+            }).not.toThrow();
+            expect(phraseMaker.rowArgs[0]).toEqual([30, 60]);
+        });
+
+        test("graphics pie submenus fall back cleanly for non-array rowArgs and undefined arg value", () => {
+            phraseMaker.activity.blocks.blockList[0].name = "arc";
+            phraseMaker.activity.blocks.blockList[0].connections = [null, 1, null];
+            phraseMaker.activity.blocks.blockList[1].value = undefined;
+            phraseMaker.rowArgs = [42];
+
+            phraseMaker._createMatrixGraphics2PieSubmenu(0, 0);
+            expect(phraseMaker.xblockValue).toEqual(["0", "x"]);
+            expect(phraseMaker.yblockValue).toEqual(["0", "y"]);
+
+            phraseMaker.activity.blocks.blockList[0].name = "forward";
+            phraseMaker.activity.blocks.blockList[0].connections = [null, 1];
+            phraseMaker.rowArgs = [75];
+            phraseMaker._createMatrixGraphicsPieSubmenu(0, "graphicsblocks", 0);
+            expect(phraseMaker.blockValue).toBe("75");
+        });
+
+        test("graphics pie submenus do not open blank wheelDiv when parent block or mapping is missing", () => {
+            const wheelDiv = phraseMaker.docById("wheelDivptm");
+            wheelDiv.style.display = "none";
+            wheelDiv.textContent = "untouched";
+            phraseMaker._blockLabelsWheel = { createWheel: jest.fn() };
+            phraseMaker.activity.blocks.blockList = [];
+            const setupSpy = jest.spyOn(phraseMaker, "_setupWheelDiv");
+
+            phraseMaker._createMatrixGraphicsPieSubmenu(0, "graphicsblocks", 0);
+            phraseMaker._createMatrixGraphics2PieSubmenu(0, 0);
+
+            phraseMaker.columnBlocksMap = [];
+            phraseMaker._createMatrixGraphics2PieSubmenu(0, null);
+            phraseMaker._createMatrixGraphicsPieSubmenu(0, "graphicsblocks", null);
+
+            expect(setupSpy).not.toHaveBeenCalled();
+            expect(wheelDiv.style.display).toBe("none");
+            expect(wheelDiv.textContent).toBe("untouched");
+            expect(phraseMaker._blockLabelsWheel.createWheel).not.toHaveBeenCalled();
         });
     });
 
@@ -2838,6 +3736,7 @@ describe("PhraseMaker Widget", () => {
             phraseMaker = new PhraseMaker({
                 _: msg => msg,
                 getDrumName: jest.fn(() => null),
+                isCustomTemperament: jest.fn(() => false),
                 noteToFrequency: jest.fn(note =>
                     note === "sol4" ? 392 : note === "mi4" ? 329 : 440
                 ),
@@ -2855,7 +3754,8 @@ describe("PhraseMaker Widget", () => {
                     }))
                 },
                 logo: {
-                    tupletRhythms: []
+                    tupletRhythms: [],
+                    synth: { inTemperament: "equal" }
                 }
             };
 
@@ -2892,6 +3792,119 @@ describe("PhraseMaker Widget", () => {
             expect(phraseMaker._markedColsInRow).toBeDefined();
             expect(phraseMaker._markedColsInRow[0]).toEqual([0]);
             expect(phraseMaker._markedColsInRow[1]).toEqual([]);
+        });
+
+        test("_sort preserves separate octaves and their pitch blocks", () => {
+            phraseMaker.rowLabels = ["G", "G", "E"];
+            phraseMaker.rowArgs = [4, 5, 4];
+            phraseMaker._noteStored = ["G4", "G5", "E4"];
+            phraseMaker.columnBlocksMap = [[1], [2], [3]];
+            phraseMaker._rows = [
+                { cells: [{ style: { backgroundColor: "black" } }] },
+                { cells: [{ style: { backgroundColor: "white" } }] },
+                { cells: [{ style: { backgroundColor: "black" } }] }
+            ];
+            phraseMaker._deps.noteToFrequency = note => ({ G4: 392, G5: 784, E4: 330 })[note];
+            const blockList = [
+                { name: "matrix", connections: [null, 1, null] },
+                { name: "pitch", connections: [0, 4, 5, 2], trash: false },
+                { name: "pitch", connections: [1, 6, 7, 3], trash: false },
+                { name: "pitch", connections: [2, 8, 9, null], trash: false }
+            ];
+            const originalBlocks = JSON.parse(JSON.stringify(blockList));
+            phraseMaker.activity.blocks = {
+                blockList,
+                sendStackToTrash: block => {
+                    block.trash = true;
+                },
+                adjustDocks: jest.fn(),
+                clampBlocksToCheck: []
+            };
+            phraseMaker.activity.refreshCanvas = jest.fn();
+
+            expect(() => phraseMaker._sort()).not.toThrow();
+
+            expect(phraseMaker.rowLabels).toEqual(["G", "G", "E"]);
+            expect(phraseMaker.rowArgs).toEqual([5, 4, 4]);
+            expect(phraseMaker._rowMap).toEqual([1, 0, 2]);
+            expect(phraseMaker._sortedRowMap).toEqual([0, 1, 2]);
+            expect(phraseMaker._noteStored).toEqual(["G5", "G4", "E4"]);
+            expect(phraseMaker.columnBlocksMap).toEqual([[2], [1], [3]]);
+            expect(phraseMaker._markedColsInRow).toEqual([[0], [], [0]]);
+            expect(blockList).toEqual(originalBlocks);
+        });
+
+        describe("rows by the pitch they play", () => {
+            const { noteToFrequency } = jest.requireActual("../../utils/musicutils");
+
+            const sortRows = (temperament, rows, synth = {}) => {
+                phraseMaker.rowLabels = rows.map(([label]) => label);
+                phraseMaker.rowArgs = rows.map(([, arg]) => arg);
+                phraseMaker._noteStored = rows.map(([label, arg, stored]) => stored ?? arg);
+                phraseMaker.columnBlocksMap = rows.map((_row, i) => [i, "pitch"]);
+                phraseMaker._rows = rows.map(() => ({ cells: [] }));
+                phraseMaker._deps.noteToFrequency = noteToFrequency;
+                phraseMaker.activity.turtles.ithTurtle = () => ({
+                    singer: { keySignature: "C major" }
+                });
+                phraseMaker.activity.logo.synth = { inTemperament: temperament, ...synth };
+                phraseMaker._sort();
+                return phraseMaker.rowLabels.map((label, i) => label + phraseMaker.rowArgs[i]);
+            };
+            const threeRows = [
+                ["re♯", 4, "D♯4"],
+                ["mi♭", 4, "E♭4"],
+                ["mi", 4, "E4"]
+            ];
+
+            test.each(["equal19", "equal31", "1/4 comma meantone"])(
+                "D♯ and E♭ keep their own rows in %s",
+                temperament => {
+                    expect(sortRows(temperament, threeRows)).toEqual(["mi4", "mi♭4", "re♯4"]);
+                }
+            );
+
+            test.each(["equal", "just intonation"])("D♯ and E♭ share a row in %s", temperament => {
+                expect(sortRows(temperament, threeRows)).toEqual(["mi4", "re♯4"]);
+            });
+
+            test("every Hertz row is kept, in order with the pitches", () => {
+                const rows = [
+                    ["hertz", 392],
+                    ["hertz", 500],
+                    ["mi", 4, "E4"],
+                    ["hertz", 392]
+                ];
+                expect(sortRows("equal", rows)).toEqual(["hertz500", "hertz392", "mi4"]);
+            });
+
+            test("a custom temperament's rows are placed where its synth plays them", () => {
+                phraseMaker._deps.isCustomTemperament = () => true;
+                // Its E♭ is above its E; it has no F, so F goes where 12 EDO puts it.
+                const hertz = { "E4": 300, "E♭4": 320 };
+                const rows = [
+                    ["mi", 4, "E4"],
+                    ["mi♭", 4, "E♭4"],
+                    ["fa", 4, "F4"]
+                ];
+                expect(
+                    sortRows("my tuning", rows, { getCustomFrequency: note => hertz[note] })
+                ).toEqual(["fa4", "mi♭4", "mi4"]);
+            });
+        });
+
+        test("_sort preserves array rowArgs for 2-arg graphics rows while converting scalar args", () => {
+            phraseMaker.rowLabels = ["arc", "forward"];
+            phraseMaker.rowArgs = [[90, 50], "100"];
+            phraseMaker._noteStored = ["arc: 90: 50", "forward: 100"];
+            phraseMaker.columnBlocksMap = [
+                [0, "arc"],
+                [1, "forward"]
+            ];
+
+            phraseMaker._sort();
+
+            expect(phraseMaker.rowArgs).toEqual([100, [90, 50]]);
         });
     });
 
@@ -2942,6 +3955,227 @@ describe("PhraseMaker Widget", () => {
             expect(phraseMaker._history.length).toBe(1);
         });
     });
+
+    describe("handleClose", () => {
+        test("cleans up state and calls PhraseMakerAudio.clearPlaybackTimers on close", () => {
+            phraseMaker.activity = {
+                isInputON: true,
+                logo: {
+                    synth: {
+                        stopSound: jest.fn(),
+                        stop: jest.fn()
+                    }
+                },
+                hideMsgs: jest.fn()
+            };
+            phraseMaker.playingNow = true;
+            phraseMaker._instrumentName = "piano";
+            phraseMaker._rowOffset = [1];
+            phraseMaker._rowMap = [2, 0, 1];
+            phraseMaker.widgetWindow = {
+                destroy: jest.fn()
+            };
+
+            global.PhraseMakerAudio.clearPlaybackTimers.mockClear();
+
+            phraseMaker.handleClose();
+
+            expect(phraseMaker._stopOrCloseClicked).toBe(true);
+            expect(phraseMaker.playingNow).toBe(false);
+            expect(phraseMaker._rowOffset).toEqual([]);
+            expect(phraseMaker._rowMap).toEqual([0, 1, 2]);
+            expect(phraseMaker.activity.isInputON).toBe(false);
+            expect(phraseMaker.activity.hideMsgs).toHaveBeenCalled();
+            expect(global.PhraseMakerAudio.clearPlaybackTimers).toHaveBeenCalledWith(phraseMaker);
+            expect(phraseMaker.activity.logo.synth.stop).toHaveBeenCalled();
+            expect(phraseMaker.activity.logo.synth.stopSound).toHaveBeenCalledWith(0, "piano");
+            expect(phraseMaker.widgetWindow.destroy).toHaveBeenCalled();
+        });
+        test("resets activity.isInputON when closed via close button while typing in lyrics input (#10570)", () => {
+            const frame = document.createElement("div");
+            const widgetBody = document.createElement("div");
+            const closeBtn = document.createElement("button");
+            frame.append(closeBtn, widgetBody);
+            document.body.appendChild(frame);
+
+            const mockActivity = {
+                isInputON: false,
+                turtles: {
+                    ithTurtle: jest.fn(() => ({
+                        singer: {
+                            beatsPerMeasure: 4,
+                            noteValuePerBeat: 4,
+                            keySignature: 0
+                        }
+                    }))
+                },
+                logo: {
+                    tupletRhythms: [["notes", 0, 4]],
+                    synth: {
+                        inTemperament: "equal",
+                        stopSound: jest.fn(),
+                        stop: jest.fn(),
+                        loadSynth: jest.fn()
+                    }
+                },
+                blocks: {
+                    protoBlockDict: {
+                        forward: { staticLabels: ["Forward"] }
+                    }
+                },
+                canvas: { width: 800, height: 600 },
+                getStageScale: jest.fn(() => 1),
+                hideMsgs: jest.fn(),
+                textMsg: jest.fn()
+            };
+
+            phraseMaker._rows = [];
+            phraseMaker._headcols = [];
+            phraseMaker._labelcols = [];
+            phraseMaker._blockMap = {};
+            phraseMaker.blockNo = 0;
+            phraseMaker.rowLabels = ["C", "kick", "forward"];
+            phraseMaker.rowArgs = [4, 4, 100];
+            phraseMaker._deps.getDrumName = jest.fn(name => (name === "kick" ? "kick" : null));
+            phraseMaker.lyricsON = true;
+
+            global.PhraseMakerUtils = {
+                MATRIXGRAPHICS: ["forward"],
+                MATRIXGRAPHICS2: [],
+                MATRIXSYNTHS: []
+            };
+            global.PhraseMakerUI = {
+                calculateNoteWidth: jest.fn(() => 80),
+                resetMatrix: jest.fn()
+            };
+
+            const winMock = {
+                clear: jest.fn(),
+                show: jest.fn(),
+                addButton: jest.fn(() => document.createElement("button")),
+                getWidgetBody: jest.fn(() => widgetBody),
+                getWidgetFrame: jest.fn(() => frame),
+                sendToCenter: jest.fn(),
+                close() {
+                    if (typeof this.onclose === "function") {
+                        this.onclose();
+                    }
+                },
+                destroy: jest.fn(() => {
+                    frame.remove();
+                })
+            };
+            closeBtn.onclick = () => winMock.close();
+            global.window.widgetWindows = {
+                windowFor: jest.fn(() => winMock)
+            };
+
+            try {
+                phraseMaker.init(mockActivity);
+                const lyricsInput = widgetBody.querySelector(".pm-lyrics-input");
+                expect(lyricsInput).not.toBeNull();
+
+                lyricsInput.focus();
+                expect(mockActivity.isInputON).toBe(true);
+
+                closeBtn.click();
+
+                expect(mockActivity.isInputON).toBe(false);
+                expect(phraseMaker._stopOrCloseClicked).toBe(true);
+                expect(phraseMaker._lyricsInputs).toEqual([]);
+                expect(winMock.destroy).toHaveBeenCalledTimes(1);
+                expect(document.body.contains(frame)).toBe(false);
+            } finally {
+                frame.remove();
+            }
+        });
+        test("preserves activity.isInputON when another widget text input holds focus on close (#10570)", () => {
+            const externalInput = document.createElement("input");
+            document.body.appendChild(externalInput);
+            externalInput.focus();
+
+            const ownedInput = document.createElement("input");
+            phraseMaker._lyricsInputs = [ownedInput];
+            phraseMaker.activity = {
+                isInputON: true,
+                logo: {
+                    synth: {
+                        stopSound: jest.fn(),
+                        stop: jest.fn()
+                    }
+                },
+                hideMsgs: jest.fn()
+            };
+            phraseMaker.widgetWindow = {
+                getWidgetFrame: jest.fn(() => document.createElement("div")),
+                destroy: jest.fn()
+            };
+
+            try {
+                phraseMaker.handleClose();
+                expect(phraseMaker.activity.isInputON).toBe(true);
+            } finally {
+                externalInput.remove();
+            }
+        });
+        test("preserves activity.isInputON when another lock-owning window remains open on close (#10570)", () => {
+            const previousWidgetWindows = window.widgetWindows;
+            window.widgetWindows = {
+                isEditableElement: jest.fn(() => false),
+                hasActiveInputLock: jest.fn(() => true)
+            };
+
+            const ownedInput = document.createElement("input");
+            const frame = document.createElement("div");
+            frame.appendChild(ownedInput);
+            document.body.appendChild(frame);
+            ownedInput.focus();
+            expect(document.activeElement).toBe(ownedInput);
+
+            phraseMaker._lyricsInputs = [ownedInput];
+            phraseMaker.activity = {
+                isInputON: true,
+                logo: {
+                    synth: {
+                        stopSound: jest.fn(),
+                        stop: jest.fn()
+                    }
+                },
+                hideMsgs: jest.fn()
+            };
+            phraseMaker.widgetWindow = {
+                getWidgetFrame: jest.fn(() => frame),
+                destroy: jest.fn()
+            };
+
+            try {
+                phraseMaker.handleClose();
+                expect(window.widgetWindows.hasActiveInputLock).toHaveBeenCalledWith(
+                    phraseMaker.widgetWindow
+                );
+                expect(phraseMaker.activity.isInputON).toBe(true);
+            } finally {
+                frame.remove();
+                window.widgetWindows = previousWidgetWindows;
+            }
+        });
+        test("announces widget closed to screen readers", () => {
+            phraseMaker.activity = {
+                logo: {
+                    synth: {
+                        stopSound: jest.fn(),
+                        stop: jest.fn()
+                    }
+                },
+                hideMsgs: jest.fn()
+            };
+            phraseMaker.widgetWindow = { destroy: jest.fn() };
+
+            global.announceToScreenReader.mockClear();
+            phraseMaker.handleClose();
+            expect(global.announceToScreenReader).toHaveBeenCalledWith("Phrase Maker closed");
+        });
+    });
 });
 
 describe("PhraseMaker.dependencies", () => {
@@ -2954,5 +4188,647 @@ describe("PhraseMaker.dependencies", () => {
             "widgets/PhraseMakerAudio",
             "widgets/phrasemaker"
         ]);
+    });
+});
+
+describe("PhraseMaker Pie Submenus, Export, and Grid Interactions", () => {
+    let phraseMaker;
+
+    const createFakeWheel = (defaultTitle = "C") => {
+        const items = Array.from({ length: 15 }, (_, idx) => ({
+            title: idx === 0 ? defaultTitle : String(idx),
+            navigateFunction: null,
+            setTooltip: jest.fn(),
+            navItem: { hide: jest.fn(), show: jest.fn() }
+        }));
+        return {
+            createWheel: jest.fn(labels => {
+                if (Array.isArray(labels)) {
+                    labels.forEach((lbl, idx) => {
+                        if (items[idx]) {
+                            items[idx].title = lbl;
+                        }
+                    });
+                }
+            }),
+            navigateWheel: jest.fn(),
+            removeWheel: jest.fn(),
+            setTooltips: jest.fn(),
+            navItems: items,
+            colors: [],
+            animatetime: 0,
+            slicePathFunction: null,
+            slicePathCustom: {},
+            sliceSelectedPathCustom: {},
+            sliceInitPathCustom: {},
+            selectedNavItemIndex: 0,
+            raphael: {}
+        };
+    };
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        global.PhraseMakerUtils = {
+            generateDataURI: jest.fn(str => "data:text/html;base64," + str),
+            recalculateBlocks: jest.fn(() => [
+                [4, 1],
+                [8, 2]
+            ]),
+            MATRIXGRAPHICS: [
+                "forward",
+                "back",
+                "right",
+                "left",
+                "setheading",
+                "setcolor",
+                "setshade",
+                "sethue",
+                "setgrey",
+                "settranslucency",
+                "setpensize"
+            ],
+            MATRIXGRAPHICS2: ["arc", "setxy"],
+            MATRIXSYNTHS: ["sine", "triangle", "sawtooth", "square", "hertz"]
+        };
+        phraseMaker = new PhraseMaker({
+            platformColor: {
+                ...global.platformColor,
+                paletteColors: {
+                    pitch: ["#a00", "#b00"],
+                    drum: ["#0a0"],
+                    turtle: ["#00a", "#00b"]
+                },
+                exitWheelcolors: ["#ccc"],
+                pitchWheelcolors: ["#eee"],
+                accidentalsWheelcolors: ["#ddd"],
+                accidentalsWheelcolorspush: "#fff",
+                octavesWheelcolors: ["#bbb"],
+                piemenuVoicesColors: ["#aaa"],
+                blockLabelsWheelcolors: ["#999"],
+                graphicWheelcolors: ["#888"]
+            },
+            docById: global.docById,
+            _: global._,
+            wheelnav: jest.fn(() => createFakeWheel()),
+            slicePath: jest.fn(() => ({
+                DonutSlice: jest.fn(),
+                DonutSliceCustomization: jest.fn(() => ({}))
+            })),
+            DEFAULTVOICE: "electronic synth",
+            last: arr => arr[arr.length - 1],
+            LCD: (a, b) => a * b,
+            calcNoteValueToDisplay: jest.fn(() => "1/4"),
+            getDrumName: jest.fn(() => null),
+            getDrumIcon: jest.fn(() => ""),
+            getDrumSynthName: jest.fn(() => "kick"),
+            noteIsSolfege: jest.fn(() => false),
+            isCustomTemperament: jest.fn(() => false),
+            i18nSolfege: jest.fn(s => s),
+            getNote: jest.fn((lbl, oct) => [lbl, oct]),
+            parseNoteString: jest.fn(note => [note.slice(0, -1), Number(note.slice(-1))]),
+            noteToFrequency: jest.fn(() => 440),
+            delayExecution: jest.fn(() => Promise.resolve()),
+            getTemperament: jest.fn(() => ({ pitchNumber: 12 })),
+            docBySelector: jest.fn(() => []),
+            Singer: {
+                setSynthVolume: jest.fn(),
+                RhythmActions: { getNoteValue: jest.fn(() => 0.25) }
+            },
+            PhraseMakerUtils: global.PhraseMakerUtils,
+            PhraseMakerGrid: global.PhraseMakerGrid,
+            PhraseMakerUI: global.PhraseMakerUI,
+            PhraseMakerAudio: global.PhraseMakerAudio,
+            DRUMS: ["kick", "snare"]
+        });
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    describe("_export with full matrix rows and tuplets", () => {
+        const originalOpen = global.window.open;
+
+        afterEach(() => {
+            global.window.open = originalOpen;
+        });
+
+        test("exports all row label variants and tuplet rows", () => {
+            const createdCells = [];
+            const makeCell = () => {
+                const c = {
+                    style: {},
+                    textContent: "",
+                    width: "",
+                    colSpan: 1,
+                    height: "",
+                    appendChild: jest.fn(),
+                    setAttribute: jest.fn()
+                };
+                createdCells.push(c);
+                return c;
+            };
+            const makeRow = () => ({ insertCell: jest.fn(makeCell) });
+            const exportTableMock = {
+                createTHead: jest.fn(() => ({ insertRow: jest.fn(makeRow) }))
+            };
+            const exportDocumentMock = {
+                createElement: jest.fn(tag => ({
+                    tagName: tag,
+                    style: {},
+                    textContent: "",
+                    appendChild: jest.fn(),
+                    setAttribute: jest.fn()
+                })),
+                createTextNode: jest.fn(t => t),
+                getElementById: jest.fn(id =>
+                    id === "exportTable" ? exportTableMock : { download: "", href: "" }
+                ),
+                head: { appendChild: jest.fn() },
+                body: { appendChild: jest.fn() },
+                documentElement: { outerHTML: "<html><body>Matrix</body></html>" },
+                close: jest.fn()
+            };
+            global.window.open = jest.fn().mockReturnValue({ document: exportDocumentMock });
+
+            phraseMaker._deps.getDrumName = jest.fn(lbl => (lbl === "kick" ? "Kick Drum" : null));
+            phraseMaker._deps.noteIsSolfege = jest.fn(lbl => lbl === "sol");
+            phraseMaker._generateDataURI = jest.fn(() => "data:text/html;base64,ok");
+            phraseMaker._cellScale = 1;
+            phraseMaker.rowLabels = [
+                "kick",
+                "http://example.com/sound.mp3",
+                "sine",
+                "forward",
+                "arc",
+                "sol",
+                "C"
+            ];
+            phraseMaker.rowArgs = [-1, -1, 440, 100, [50, 90], 4, 4];
+            phraseMaker.activity = {
+                errorMsg: jest.fn(),
+                blocks: {
+                    protoBlockDict: {
+                        forward: { staticLabels: ["forward"] },
+                        arc: { staticLabels: ["arc"] }
+                    }
+                }
+            };
+
+            const makeSourceCell = widthAttr => ({
+                style: { backgroundColor: "black", width: "40px" },
+                width: widthAttr,
+                colSpan: 1,
+                childNodes: [{ cloneNode: jest.fn(() => ({ cloned: true })) }]
+            });
+
+            phraseMaker._rows = phraseMaker.rowLabels.map(() => ({
+                cells: [makeSourceCell(""), makeSourceCell("50px")]
+            }));
+            phraseMaker._matrixHasTuplets = true;
+            phraseMaker._tupletNoteValueRow = { cells: [makeSourceCell("")] };
+            phraseMaker._tupletValueRow = { cells: [makeSourceCell("30px")] };
+            phraseMaker._noteValueRow = { cells: [makeSourceCell("")] };
+
+            phraseMaker._export();
+
+            expect(exportDocumentMock.close).toHaveBeenCalled();
+            expect(phraseMaker._generateDataURI).toHaveBeenCalledWith(
+                "<html><body>Matrix</body></html>"
+            );
+            expect(createdCells.length).toBe(27);
+            expect(createdCells[0].textContent).toBe("Kick Drum");
+            expect(createdCells[3].textContent).toBe("http://example.com/sound.mp3");
+            expect(createdCells[6].textContent).toBe(440);
+            expect(phraseMaker.activity.errorMsg).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("_createAddRowPieSubmenu and pitchBlockAdded", () => {
+        test("creates add-row wheel, handles exit, and adds each row type", () => {
+            const wheelDiv = { textContent: "", style: { display: "" } };
+            const addNotesEl = { getBoundingClientRect: jest.fn(() => ({ x: 50, y: 60 })) };
+            phraseMaker.docById = jest.fn(id => (id === "addnotes" ? addNotesEl : wheelDiv));
+            phraseMaker._setupWheelDiv = jest.fn();
+            phraseMaker._configureExitWheel = jest.fn();
+            phraseMaker._addNotesBlockBetween = jest.fn();
+            phraseMaker._mapNotesBlocks = jest.fn(() => []);
+            phraseMaker.init = jest.fn();
+            phraseMaker.addTuplet = jest.fn();
+            phraseMaker.addNotes = jest.fn();
+            phraseMaker.makeClickable = jest.fn();
+            phraseMaker.pitchBlockAdded = jest.fn();
+            phraseMaker.blockNo = 0;
+            phraseMaker.columnBlocksMap = [[10]];
+            phraseMaker.rowLabels = ["C"];
+            phraseMaker.rowArgs = [4];
+            phraseMaker._rowBlocks = [10];
+
+            phraseMaker.activity = {
+                canvas: { width: 800, height: 600 },
+                getStageScale: jest.fn(() => 1),
+                blocks: {
+                    blockList: [{}, {}, {}],
+                    loadNewBlocks: jest.fn()
+                },
+                logo: {
+                    tupletRhythms: [
+                        ["simple", 0, 1, 2],
+                        ["rest", 4, 1]
+                    ],
+                    tupletParams: [[3, 2]]
+                }
+            };
+
+            phraseMaker._createAddRowPieSubmenu();
+
+            expect(phraseMaker._menuWheel.createWheel).toHaveBeenCalled();
+            expect(phraseMaker._exitWheel.navItems[0].navigateFunction).toBeDefined();
+
+            // Trigger each menu item: pitch (0), hertz (1), drum (2), graphics (3), pen (4)
+            for (let idx = 0; idx < 5; idx++) {
+                if (idx === 1) {
+                    // Test aboveBlock !== this.blockNo branch
+                    phraseMaker._mapNotesBlocks = jest.fn(() => [10]);
+                }
+                phraseMaker._menuWheel.selectedNavItemIndex = idx;
+                phraseMaker._menuWheel.navItems[idx].navigateFunction();
+            }
+
+            expect(phraseMaker.activity.blocks.loadNewBlocks).toHaveBeenCalledTimes(5);
+            expect(phraseMaker.rowLabels).toEqual(["sol", "setcolor", "forward", "", "hertz", "C"]);
+            expect(phraseMaker.rowArgs).toEqual([4, 0, 100, -1, 392, 4]);
+            expect(phraseMaker.addTuplet).toHaveBeenCalled();
+            expect(phraseMaker.addNotes).toHaveBeenCalled();
+            expect(phraseMaker.makeClickable).toHaveBeenCalledTimes(5);
+
+            // Run timers for _addNotesBlockBetween and pitchBlockAdded
+            jest.runAllTimers();
+            expect(phraseMaker._addNotesBlockBetween).toHaveBeenCalledTimes(5);
+            expect(phraseMaker.pitchBlockAdded).toHaveBeenCalled();
+
+            // Trigger exit wheel
+            phraseMaker._exitWheel.navItems[0].navigateFunction();
+            expect(wheelDiv.style.display).toBe("none");
+            expect(phraseMaker._menuWheel.removeWheel).toHaveBeenCalled();
+        });
+
+        test("pitchBlockAdded retries until block appears then opens column pie submenu", () => {
+            phraseMaker.init = jest.fn();
+            phraseMaker.columnBlocksMap = [[5]];
+            phraseMaker._createColumnPieSubmenu = jest.fn();
+
+            // First call: block 99 not found, retries once, then we populate columnBlocksMap
+            phraseMaker.pitchBlockAdded(99, 0);
+            jest.advanceTimersByTime(300);
+            expect(phraseMaker._createColumnPieSubmenu).not.toHaveBeenCalled();
+
+            phraseMaker.columnBlocksMap = [[5], [99]];
+            jest.advanceTimersByTime(300);
+            expect(phraseMaker._createColumnPieSubmenu).toHaveBeenCalledWith(
+                1,
+                "pitchblocks",
+                true
+            );
+        });
+
+        test("pitchBlockAdded stops retrying after reaching the retry limit", () => {
+            phraseMaker.init = jest.fn();
+            phraseMaker.columnBlocksMap = [[5]];
+            phraseMaker._createColumnPieSubmenu = jest.fn();
+
+            phraseMaker.pitchBlockAdded(99, 0);
+            for (let attempt = 0; attempt < 6; attempt++) {
+                jest.advanceTimersByTime(300);
+            }
+
+            expect(phraseMaker.init).toHaveBeenCalledTimes(6);
+            expect(phraseMaker._createColumnPieSubmenu).toHaveBeenCalledWith(
+                1,
+                "pitchblocks",
+                true
+            );
+
+            jest.advanceTimersByTime(1000);
+            expect(phraseMaker.init).toHaveBeenCalledTimes(6);
+        });
+    });
+
+    describe("_createMatrixGraphics2PieSubmenu", () => {
+        test("updates 2-arg graphics block values and creates replacement block", async () => {
+            const wheelDiv = { textContent: "", style: { display: "" } };
+            phraseMaker.docById = jest.fn(() => wheelDiv);
+            phraseMaker._setupWheelDiv = jest.fn();
+            phraseMaker._configureExitWheel = jest.fn();
+            phraseMaker._blockReplace = jest.fn();
+            phraseMaker._cellScale = 1;
+            phraseMaker.columnBlocksMap = [[0]];
+            phraseMaker.rowLabels = ["arc"];
+            phraseMaker.rowArgs = [[50, 90]];
+            phraseMaker._noteStored = [""];
+            phraseMaker._headcols = [{ textContent: "", appendChild: jest.fn() }];
+            phraseMaker._labelcols = [
+                {
+                    textContent: "",
+                    style: {},
+                    appendChild: jest.fn(),
+                    getBoundingClientRect: jest.fn(() => ({ x: 10, y: 20 }))
+                }
+            ];
+
+            const makeArgBlock = val => ({
+                value: val,
+                text: { text: String(val) },
+                container: { children: [{}], setChildIndex: jest.fn() },
+                updateCache: jest.fn()
+            });
+
+            phraseMaker.activity = {
+                canvas: { width: 800, height: 600 },
+                getStageScale: jest.fn(() => 1),
+                blocks: {
+                    protoBlockDict: {
+                        arc: { staticLabels: ["arc"] },
+                        setxy: { staticLabels: ["setxy"] }
+                    },
+                    blockList: [
+                        { name: "arc", connections: [null, 1, 2] },
+                        makeArgBlock(50),
+                        makeArgBlock(90)
+                    ],
+                    loadNewBlocks: jest.fn()
+                }
+            };
+
+            phraseMaker._createMatrixGraphics2PieSubmenu(0, null);
+            phraseMaker._blockLabelsWheel2.selectedNavItemIndex = 0;
+            phraseMaker._blockLabelsWheel2.navItems[0].navigateFunction();
+            phraseMaker._pitchWheel.selectedNavItemIndex = 0;
+            phraseMaker._pitchWheel.navItems[0].navigateFunction();
+
+            expect(phraseMaker.activity.blocks.blockList[1].value).toBe(0);
+            expect(phraseMaker.activity.blocks.blockList[1].text.text).toBe("0");
+            expect(phraseMaker.activity.blocks.blockList[2].value).toBe(10);
+            expect(phraseMaker.activity.blocks.blockList[2].text.text).toBe("10");
+            expect(phraseMaker.rowArgs[0]).toEqual([0, 10]);
+            expect(phraseMaker._labelcols[0].appendChild).toHaveBeenCalled();
+
+            // Test setxy branch and creating a new block via __selectionChanged(undefined)
+            phraseMaker.activity.blocks.blockList[0].name = "setxy";
+            phraseMaker._createMatrixGraphics2PieSubmenu(0, 0);
+            const blockLabelsWheel = phraseMaker._blockLabelsWheel;
+            blockLabelsWheel.selectedNavItemIndex = 1;
+            // Prevent infinite recursion when _createMatrixGraphics2PieSubmenu is called after replace
+            const spy = jest
+                .spyOn(phraseMaker, "_createMatrixGraphics2PieSubmenu")
+                .mockImplementation(() => {});
+            await blockLabelsWheel.navItems[0].navigateFunction();
+            expect(phraseMaker.activity.blocks.loadNewBlocks).toHaveBeenCalled();
+            expect(phraseMaker._blockReplace).toHaveBeenCalled();
+            spy.mockRestore();
+
+            phraseMaker._exitWheel.navItems[0].navigateFunction();
+            expect(wheelDiv.style.display).toBe("none");
+        });
+    });
+
+    describe("_createMatrixGraphicsPieSubmenu", () => {
+        test("handles graphicsblocks and synthsblocks updates and replacements", async () => {
+            const wheelDiv = { textContent: "", style: { display: "" } };
+            const exitTitle = { children: [{ textContent: "" }] };
+            phraseMaker.docById = jest.fn(id =>
+                id === "wheelnav-_exitWheel-title-1" ? exitTitle : wheelDiv
+            );
+            phraseMaker._setupWheelDiv = jest.fn();
+            phraseMaker._configureExitWheel = jest.fn();
+            phraseMaker._blockReplace = jest.fn();
+            phraseMaker._cellScale = 1;
+            phraseMaker.columnBlocksMap = [[0]];
+            phraseMaker.rowLabels = ["forward"];
+            phraseMaker.rowArgs = [100];
+            phraseMaker._noteStored = [""];
+            phraseMaker._headcols = [{ textContent: "", appendChild: jest.fn() }];
+            phraseMaker._labelcols = [
+                {
+                    textContent: "",
+                    style: {},
+                    appendChild: jest.fn(),
+                    getBoundingClientRect: jest.fn(() => ({ x: 10, y: 20 }))
+                }
+            ];
+
+            const protoBlockDict = {};
+            [...PhraseMakerUtils.MATRIXGRAPHICS, ...PhraseMakerUtils.MATRIXSYNTHS].forEach(n => {
+                protoBlockDict[n] = { staticLabels: [n] };
+            });
+
+            phraseMaker.activity = {
+                canvas: { width: 800, height: 600 },
+                getStageScale: jest.fn(() => 1),
+                blocks: {
+                    protoBlockDict,
+                    blockList: [
+                        { name: "forward", connections: [null, 1] },
+                        {
+                            value: 100,
+                            text: { text: "100" },
+                            container: { children: [{}], setChildIndex: jest.fn() },
+                            updateCache: jest.fn()
+                        }
+                    ],
+                    loadNewBlocks: jest.fn()
+                }
+            };
+
+            // Exercise various graphicsblocks branches
+            for (const blockName of ["forward", "right", "setheading", "setpensize", "setcolor"]) {
+                phraseMaker.activity.blocks.blockList[0].name = blockName;
+                phraseMaker._createMatrixGraphicsPieSubmenu(0, "graphicsblocks", null);
+            }
+
+            // Test __enterArgValue -> __selectionChanged(true)
+            global.lastIndex = 0;
+            phraseMaker._pitchWheel.selectedNavItemIndex = 0;
+            phraseMaker._pitchWheel.navItems[0].navigateFunction();
+            expect(phraseMaker.activity.blocks.blockList[1].value).toBe(0);
+            expect(phraseMaker.activity.blocks.blockList[1].text.text).toBe("0");
+            expect(phraseMaker.rowArgs[0]).toBe(0);
+            expect(phraseMaker.activity.blocks.blockList[1].updateCache).toHaveBeenCalled();
+
+            // Test __selectionChanged(undefined) for graphicsblocks
+            const spy = jest
+                .spyOn(phraseMaker, "_createMatrixGraphicsPieSubmenu")
+                .mockImplementation(() => {});
+            phraseMaker._blockLabelsWheel.selectedNavItemIndex = 0;
+            await phraseMaker._blockLabelsWheel.navItems[0].navigateFunction();
+            expect(phraseMaker.activity.blocks.loadNewBlocks).toHaveBeenCalled();
+            expect(phraseMaker._blockReplace).toHaveBeenCalled();
+            spy.mockRestore();
+
+            // Test synthsblocks branch and exit
+            phraseMaker.activity.blocks.blockList[0].name = "hertz";
+            phraseMaker._createMatrixGraphicsPieSubmenu(0, "synthsblocks", 0);
+            phraseMaker._pitchWheel.selectedNavItemIndex = 0;
+            phraseMaker._pitchWheel.navItems[0].navigateFunction();
+            phraseMaker._exitWheel.navItems[0].navigateFunction();
+            expect(wheelDiv.style.display).toBe("none");
+        });
+    });
+
+    describe("_createColumnPieSubmenu preview and selection", () => {
+        test("handles pitchblocks and drumblocks preview and selection changes", () => {
+            const wheelDiv = { textContent: "", style: { display: "" } };
+            const exitTitle = { children: [{ textContent: "" }] };
+            phraseMaker.docById = jest.fn(id =>
+                id === "wheelnav-_exitWheel-title-1" ? exitTitle : wheelDiv
+            );
+            phraseMaker._setupWheelDiv = jest.fn();
+            phraseMaker._configureExitWheel = jest.fn();
+            phraseMaker._repaintRowCells = jest.fn();
+            phraseMaker._noteBlocks = false;
+            phraseMaker.columnBlocksMap = [[0]];
+            phraseMaker.rowLabels = ["C"];
+            phraseMaker.rowArgs = [4];
+            phraseMaker._labelcols = [
+                {
+                    getBoundingClientRect: jest.fn(() => ({ x: 10, y: 20 })),
+                    style: {}
+                }
+            ];
+            phraseMaker._noteValueRow = {
+                cells: [{ getBoundingClientRect: jest.fn(() => ({ x: 0, y: 0 })) }]
+            };
+
+            const mockTurtle = {
+                singer: { keySignature: 0, instrumentNames: [] }
+            };
+            phraseMaker.activity = {
+                canvas: { width: 800, height: 600 },
+                getStageScale: jest.fn(() => 1),
+                errorMsg: jest.fn(),
+                turtles: { ithTurtle: jest.fn(() => mockTurtle) },
+                logo: {
+                    synth: {
+                        inTemperament: "equal",
+                        setMasterVolume: jest.fn(),
+                        trigger: jest.fn(),
+                        createDefaultSynth: jest.fn(),
+                        loadSynth: jest.fn(),
+                        start: jest.fn()
+                    }
+                },
+                blocks: {
+                    blockList: [
+                        { connections: [null, 1, 2] },
+                        {
+                            value: "C",
+                            text: { text: "C" },
+                            container: { children: [{}], setChildIndex: jest.fn() },
+                            updateCache: jest.fn(),
+                            connections: [0],
+                            blocks: { setPitchOctave: jest.fn() }
+                        },
+                        { value: 4 }
+                    ]
+                }
+            };
+
+            global.SHARP = "#";
+            global.FLAT = "b";
+
+            phraseMaker._createColumnPieSubmenu(0, "pitchblocks");
+            phraseMaker._accidentalsWheel.navItems[0].title = "#";
+            phraseMaker._octavesWheel.navItems[0].title = "5";
+            phraseMaker._pitchWheel.navItems[0].navigateFunction();
+
+            expect(phraseMaker.activity.logo.synth.trigger).toHaveBeenCalled();
+            expect(phraseMaker.rowLabels[0]).toBe("ti#");
+            expect(phraseMaker.rowArgs[0]).toBe(5);
+            expect(phraseMaker._repaintRowCells).toHaveBeenCalledWith(0, "pitchblocks");
+
+            // Now test drumblocks (both unloaded and already loaded instrument)
+            phraseMaker._createColumnPieSubmenu(0, "drumblocks");
+            phraseMaker._pitchWheel.navItems[0].title = "electronic synth";
+            phraseMaker._pitchWheel.navItems[0].navigateFunction();
+            jest.advanceTimersByTime(500);
+            expect(phraseMaker.activity.logo.synth.createDefaultSynth).toHaveBeenCalled();
+
+            // Second trigger when already in instrumentNames
+            phraseMaker.activity.logo.synth.start.mockClear();
+            phraseMaker._pitchWheel.navItems[0].navigateFunction();
+            jest.advanceTimersByTime(10);
+            expect(phraseMaker.activity.logo.synth.start).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe("makeClickable mouse handlers and blockMap restoration", () => {
+        test("handles mousedown, mouseover, mouseup and unsorted blockMap restoration", () => {
+            const cell0 = {
+                style: { backgroundColor: "white" },
+                getAttribute: jest.fn(attr => {
+                    if (attr === "data-i") return "0";
+                    if (attr === "data-j") return "0";
+                    if (attr === "cellColor") return "white";
+                    return null;
+                }),
+                setAttribute: jest.fn()
+            };
+
+            phraseMaker.sorted = false;
+            phraseMaker.blockNo = 0;
+            phraseMaker._noteBlocks = false;
+            phraseMaker.rowLabels = ["C"];
+            phraseMaker._noteValueRow = { cells: [] };
+            phraseMaker._tupletValueRow = { cells: [] };
+            phraseMaker._rows = [{ cells: [cell0] }];
+            phraseMaker._notesToPlay = [[["R"]]];
+            phraseMaker._setNotes = jest.fn();
+            phraseMaker._setNoteCell = jest.fn();
+            phraseMaker._rowBlocks = [1000011];
+            phraseMaker._rowMap = [0];
+            phraseMaker._rowOffset = [0];
+            phraseMaker._colBlocks = [[5, 0]];
+            phraseMaker._blockMap = [[[11, [5, 0], 0]]];
+
+            phraseMaker.makeClickable();
+
+            expect(cell0.style.backgroundColor).toBe("black");
+            expect(phraseMaker._setNoteCell).toHaveBeenCalledWith(0, 0, cell0, false, null);
+
+            // mousedown toggles black -> white
+            cell0.onmousedown({ target: cell0 });
+            expect(cell0.style.backgroundColor).toBe("white");
+            expect(phraseMaker._setNotes).toHaveBeenCalledWith(0, 0, false);
+
+            // mouseover while mouse is down toggles white -> black
+            cell0.onmouseover({ target: cell0 });
+            expect(cell0.style.backgroundColor).toBe("black");
+            expect(phraseMaker._setNotes).toHaveBeenCalledWith(0, 0, true);
+
+            // mouseover toggles black -> white while still down
+            cell0.onmouseover({ target: cell0 });
+            expect(cell0.style.backgroundColor).toBe("white");
+
+            // mouseup stops dragging
+            cell0.onmouseup();
+            cell0.onmouseover({ target: cell0 });
+            expect(cell0.style.backgroundColor).toBe("white");
+
+            // mousedown on white toggles white -> black
+            cell0.onmousedown({ target: cell0 });
+            expect(cell0.style.backgroundColor).toBe("black");
+
+            // Test _noteBlocks = true branch with missing row/col matches
+            phraseMaker._noteBlocks = true;
+            phraseMaker._blockMap = [
+                [
+                    [999, [5, 0], 0], // rIdx === null
+                    [11, [999, 0], 0], // c === -1
+                    [11, [5, 0], 0] // match
+                ]
+            ];
+            phraseMaker.makeClickable();
+            expect(phraseMaker._setNoteCell).toHaveBeenCalledTimes(2);
+        });
     });
 });

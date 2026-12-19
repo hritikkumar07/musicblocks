@@ -12,13 +12,37 @@
 /*
    global
 
-   _, FlowBlock, NOINPUTERRORMSG, Singer, ValueBlock, mixedNumber,
+   _, FlowBlock, NOINPUTERRORMSG, NANERRORMSG, Singer, ValueBlock, mixedNumber,
    FlowClampBlock, DEFAULTDRUM, i18nSolfege
  */
 
 /* exported setupRhythmBlocks */
 
 function setupRhythmBlocks(activity) {
+    const isPositiveFiniteReciprocal = val =>
+        typeof val === "number" && Number.isFinite(val) && val > 0 && Number.isFinite(1 / val);
+
+    const resolveNoteValue = (raw, blk, fallback) => {
+        if (raw === null || typeof raw !== "number") {
+            activity.errorMsg(NOINPUTERRORMSG, blk);
+            return fallback;
+        }
+        if (!Number.isFinite(raw)) {
+            activity.errorMsg(NANERRORMSG, blk);
+            return fallback;
+        }
+        if (raw <= 0) {
+            activity.errorMsg(_("Note value must be greater than 0."), blk);
+            const abs = Math.abs(raw);
+            return isPositiveFiniteReciprocal(abs) ? abs : fallback;
+        }
+        if (!Number.isFinite(1 / raw)) {
+            activity.errorMsg(_("Note value must be greater than 0."), blk);
+            return fallback;
+        }
+        return raw;
+    };
+
     /**
      * Represents a block that provides the value (e.g., 1/4 note) of the note being played.
      * @class
@@ -188,15 +212,13 @@ function setupRhythmBlocks(activity) {
         flow(args, logo, turtle, blk, receivedArg) {
             if (args[1] === undefined) return;
 
-            if (args[0] === null || typeof args[0] !== "number")
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-            else if (args[0] <= 0) activity.errorMsg(_("Note value must be greater than 0."), blk);
-            const value =
-                args[0] === null || typeof args[0] !== "number" ? 1 / 4 : Math.abs(args[0]);
+            const value = resolveNoteValue(args[0], blk, 200);
 
-            Singer.RhythmActions.playNote(value, "osctime", turtle, blk);
-
-            return [args[1], 1];
+            // A rejected note queues no child flow, so its contents cannot
+            // write into an enclosing note.
+            return Singer.RhythmActions.playNote(value, "osctime", turtle, blk) === false
+                ? [null, 0]
+                : [args[1], 1];
         }
     }
 
@@ -303,7 +325,8 @@ function setupRhythmBlocks(activity) {
         flow(args, logo, turtle, blk) {
             const tur = activity.turtles.ithTurtle(turtle);
 
-            tur.singer.swing.push(1 / args[0]);
+            const swingValue = isPositiveFiniteReciprocal(args[0]) ? args[0] : 1 / 24;
+            tur.singer.swing.push(1 / swingValue);
             tur.singer.swingTarget.push(null);
 
             tur.singer.swingCarryOver = 0;
@@ -387,16 +410,19 @@ function setupRhythmBlocks(activity) {
             if (
                 args[0] === null ||
                 typeof args[0] !== "number" ||
-                args[0] <= 0 ||
                 args[1] === null ||
-                typeof args[1] !== "number" ||
-                args[1] <= 0
-            )
+                typeof args[1] !== "number"
+            ) {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
-            const arg0 =
-                args[0] === null || typeof args[0] !== "number" || args[0] <= 0 ? 1 / 24 : args[0];
-            const arg1 =
-                args[1] === null || typeof args[1] !== "number" || args[1] <= 0 ? 1 / 8 : args[1];
+            } else if (!Number.isFinite(args[0]) || !Number.isFinite(args[1])) {
+                activity.errorMsg(NANERRORMSG, blk);
+            } else if (args[0] <= 0 || !Number.isFinite(1 / args[0])) {
+                activity.errorMsg(_("Swing value must be greater than 0."), blk);
+            } else if (args[1] <= 0 || !Number.isFinite(1 / args[1])) {
+                activity.errorMsg(_("Note value must be greater than 0."), blk);
+            }
+            const arg0 = isPositiveFiniteReciprocal(args[0]) ? args[0] : 1 / 24;
+            const arg1 = isPositiveFiniteReciprocal(args[1]) ? args[1] : 1 / 8;
 
             Singer.RhythmActions.addSwing(arg0, arg1, turtle, blk);
 
@@ -446,15 +472,60 @@ function setupRhythmBlocks(activity) {
          * @returns {Array} An array containing the queue block information.
          */
         flow(args, logo, turtle, blk) {
+            // Guard: nothing to do if the clamp body is empty.
+            // Matches the same guard used in MultiplyBeatFactorBlock, RhythmicDot2Block, etc.
+            if (args[1] === undefined) return;
+
+            // Validate type: skip factor must be a number.
+            if (args[0] === null || typeof args[0] !== "number") {
+                activity.errorMsg(NOINPUTERRORMSG, blk);
+                return;
+            }
+
+            const rawArg = args[0];
+
+            // Reject non-finite values: NaN passes typeof === "number" and rawArg <= 0,
+            // displaying "Rounded down to NaN." and corrupting skipFactor; Infinity adds
+            // Infinity and leaves skipFactor as NaN on teardown (Infinity - Infinity).
+            if (!Number.isFinite(rawArg)) {
+                activity.errorMsg(NANERRORMSG, blk);
+                return;
+            }
+
+            // Validate sign: negative or zero skip factors invert or disable the skip logic,
+            // corrupting singer.skipFactor across all notes for this turtle.
+            if (rawArg <= 0) {
+                activity.errorMsg(_("Skip factor must be a positive number greater than 0."), blk);
+                return;
+            }
+
+            // Enforce integer: fractional skip factors break the integer-modulo check used
+            // in Singer.processNote to decide which notes to skip. Floor and warn the user.
+            const arg = Math.floor(rawArg);
+            if (arg !== rawArg) {
+                activity.errorMsg(
+                    _("Skip factor must be a whole number. Rounded down to %s.").replace(/%s/, arg),
+                    blk
+                );
+            }
+
             const tur = activity.turtles.ithTurtle(turtle);
-            const arg = args[0] === null ? 0 : args[0];
             tur.singer.skipFactor += arg;
 
-            const listenerName = "_skip_" + turtle;
+            // Each clamp counts its notes from zero, so an identical clamp (or the
+            // next pass of a Repeat) skips the same notes. The enclosing count is
+            // saved and resumed, including the notes counted inside this clamp.
+            const outerSkipIndex = tur.singer.skipIndex;
+            tur.singer.skipIndex = 0;
+
+            const listenerName = "_skip_" + turtle + "_" + blk;
             logo.setDispatchBlock(blk, turtle, listenerName);
 
-            const __listener = event => {
+            // Use the validated, floored `arg` so the listener undoes exactly
+            // what was added above — no residual drift in skipFactor.
+            const __listener = () => {
                 tur.singer.skipFactor -= arg;
+                tur.singer.skipIndex = outerSkipIndex + tur.singer.skipIndex;
             };
 
             logo.setTurtleListener(turtle, listenerName, __listener);
@@ -513,8 +584,11 @@ function setupRhythmBlocks(activity) {
             if (args[1] === undefined) return;
 
             let factor = args[0];
-            if (factor === null || typeof factor !== "number" || factor <= 0) {
+            if (factor === null || typeof factor !== "number") {
                 activity.errorMsg(NOINPUTERRORMSG, blk);
+                factor = 2;
+            } else if (factor <= 0) {
+                activity.errorMsg(_("Multiply note value must be greater than 0."), blk);
                 factor = 2;
             }
 
@@ -618,7 +692,14 @@ function setupRhythmBlocks(activity) {
             const newDotFactor = 2 - 1 / Math.pow(2, tur.singer.dotCount);
             tur.singer.beatFactor /= newDotFactor;
 
-            const listenerName = "_dot_" + turtle;
+            const baseListenerName = "_dot_" + turtle + "_" + blk;
+            let listenerName = baseListenerName;
+            if (tur && tur.listeners) {
+                let suffix = 1;
+                while (listenerName in tur.listeners) {
+                    listenerName = baseListenerName + "_" + suffix++;
+                }
+            }
             logo.setDispatchBlock(blk, turtle, listenerName);
 
             const __listener = event => {
@@ -1073,15 +1154,13 @@ function setupRhythmBlocks(activity) {
             // Should never happen, but if it does, nothing to do
             if (args[1] === undefined) return;
 
-            if (args[0] === null || typeof args[0] !== "number")
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-            else if (args[0] <= 0) activity.errorMsg(_("Note value must be greater than 0."), blk);
-            const value =
-                args[0] === null || typeof args[0] !== "number" ? 1 / 4 : Math.abs(args[0]);
+            const value = resolveNoteValue(args[0], blk, 4);
 
-            Singer.RhythmActions.playNote(value, "note", turtle, blk);
-
-            return [args[1], 1];
+            // A rejected note queues no child flow, so its contents cannot
+            // write into an enclosing note.
+            return Singer.RhythmActions.playNote(value, "note", turtle, blk) === false
+                ? [null, 0]
+                : [args[1], 1];
         }
     }
 
@@ -1144,23 +1223,21 @@ function setupRhythmBlocks(activity) {
             // Should never happen, but if it does, nothing to do
             if (args[1] === undefined) return;
 
-            if (args[0] === null || typeof args[0] !== "number")
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-            else if (args[0] <= 0) activity.errorMsg(_("Note value must be greater than 0."), blk);
-
-            const value =
-                args[0] === null || typeof args[0] !== "number" ? 1 / 4 : Math.abs(args[0]);
+            const value = resolveNoteValue(args[0], blk, 1 / 4);
 
             const tur = activity.turtles.ithTurtle(turtle);
             if (tur.singer.inNoteBlock.length > 0) {
-                tur.singer.delayedNotes.push([blk, value]);
+                tur.singer.delayedNotes.push([blk, value, last(tur.singer.inNoteBlock)]);
             }
             // If we are in the phrasemaker, we need to push a rhythm entry.
             if (logo.inMatrix && value > 0) {
                 logo.tupletRhythms.push(["individual", 1, 1 / value]);
             }
-            Singer.RhythmActions.playNote(value, "newnote", turtle, blk);
-            return [args[1], 1];
+            // A rejected note queues no child flow, so its contents cannot
+            // write into an enclosing note.
+            return Singer.RhythmActions.playNote(value, "newnote", turtle, blk) === false
+                ? [null, 0]
+                : [args[1], 1];
         }
     }
 

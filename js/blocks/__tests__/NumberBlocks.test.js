@@ -161,7 +161,8 @@ global.MathUtility = {
     },
     doOneOf: (a, b) => a,
     doRandom: (a, b, octave) => a,
-    doMinus: (a, b) => Number(a) - Number(b)
+    doMinus: (a, b) => Number(a) - Number(b),
+    clampNumber: (a, min, max) => Math.max(min, Math.min(a, max))
 };
 
 global.calcOctave = (currentOctave, val, lastNote, noteValue) => currentOctave + parseInt(val, 10);
@@ -241,6 +242,20 @@ describe("setupNumberBlocks", () => {
             logo.inStatusMatrix = false;
         });
 
+        it("should return safely when status-matrix parent is missing (isInStatusMatrix safety)", () => {
+            activity.blocks.blockList[300] = {
+                connections: [null, 302],
+                name: "int"
+            };
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            const intBlock = createdBlocks["int"];
+            const result = intBlock.arg(logo, 0, 300, null);
+            expect(result).toBe(0);
+            expect(logo.statusFields.length).toBe(0);
+            logo.inStatusMatrix = false;
+        });
+
         it("should call errorMsg and return 0 when MathUtility.doInt throws", () => {
             activity.blocks.blockList[100] = { connections: [null, "c1"] };
             logo.parseArg = jest.fn(() => "not-a-number");
@@ -252,6 +267,74 @@ describe("setupNumberBlocks", () => {
             expect(activity.errorMsg).toHaveBeenCalledWith(global.NANERRORMSG, 100);
             expect(result).toEqual(0);
             global.MathUtility.doInt = x => Math.floor(Number(x));
+        });
+    });
+
+    describe("ClampBlock", () => {
+        it("should push to statusFields when inStatusMatrix is true", () => {
+            activity.blocks.blockList[310] = {
+                connections: [311, "c1", "c2", "c3"],
+                name: "clampNumber"
+            };
+            activity.blocks.blockList[311] = { name: "print" };
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            const clampBlock = createdBlocks["clampNumber"];
+            clampBlock.arg(logo, 0, 310, null);
+            expect(logo.statusFields).toContainEqual([310, "clampNumber"]);
+            logo.inStatusMatrix = false;
+        });
+
+        it("should handle string inputs by parsing them without truncating fractions", () => {
+            activity.blocks.blockList[110] = { connections: [null, "c1", "c2", "c3"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return "100.75"; // val
+                if (c === "c2") return "0.5"; // min
+                if (c === "c3") return "50.25"; // max
+            });
+            const clampBlock = createdBlocks["clampNumber"];
+            const result = clampBlock.arg(logo, 0, 110, null);
+            expect(result).toEqual(50.25);
+        });
+
+        it("should reject invalid numeric-prefix strings", () => {
+            activity.blocks.blockList[110] = { connections: [null, "c1", "c2", "c3"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return "5abc"; // val
+                if (c === "c2") return "0"; // min
+                if (c === "c3") return "50"; // max
+            });
+            const clampBlock = createdBlocks["clampNumber"];
+            const result = clampBlock.arg(logo, 0, 110, null);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.NANERRORMSG, 110);
+            expect(result).toEqual(0);
+        });
+
+        it("should reject empty strings", () => {
+            activity.blocks.blockList[110] = { connections: [null, "c1", "c2", "c3"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return "   "; // val
+                if (c === "c2") return "0"; // min
+                if (c === "c3") return "50"; // max
+            });
+            const clampBlock = createdBlocks["clampNumber"];
+            const result = clampBlock.arg(logo, 0, 110, null);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.NANERRORMSG, 110);
+            expect(result).toEqual(0);
+        });
+
+        it("should call errorMsg when clampNumber throws", () => {
+            activity.blocks.blockList[110] = { connections: [null, "c1", "c2", "c3"] };
+            logo.parseArg = jest.fn(() => 5);
+            const originalClampNumber = global.clampNumber;
+            global.clampNumber = () => {
+                throw new Error("NanError");
+            };
+            const clampBlock = createdBlocks["clampNumber"];
+            const result = clampBlock.arg(logo, 0, 110, null);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.NANERRORMSG, 110);
+            expect(result).toEqual(0);
+            global.clampNumber = originalClampNumber;
         });
     });
 
@@ -327,14 +410,35 @@ describe("setupNumberBlocks", () => {
         it("should call errorMsg when MathUtility.doPower throws", () => {
             activity.blocks.blockList[120] = { connections: [null, "c1", "c2"] };
             logo.parseArg = jest.fn(() => 2);
-            global.MathUtility.doPower = () => {
-                throw new Error("NanError");
-            };
-            const powerBlock = createdBlocks["power"];
-            const result = powerBlock.arg(logo, 0, 120, null);
-            expect(activity.errorMsg).toHaveBeenCalledWith(global.NANERRORMSG, 120);
-            expect(result).toEqual(0);
-            global.MathUtility.doPower = (a, b) => Math.pow(Number(a), Number(b));
+            const originalDoPower = global.MathUtility.doPower;
+            try {
+                global.MathUtility.doPower = () => {
+                    throw new Error("NanError");
+                };
+                const powerBlock = createdBlocks["power"];
+                const result = powerBlock.arg(logo, 0, 120, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.NANERRORMSG, 120);
+                expect(result).toEqual(0);
+            } finally {
+                global.MathUtility.doPower = originalDoPower;
+            }
+        });
+
+        it("should call errorMsg with ZERODIVIDEERRORMSG when MathUtility.doPower throws DivByZeroError", () => {
+            activity.blocks.blockList[120] = { connections: [null, "c1", "c2"] };
+            logo.parseArg = jest.fn(() => 0);
+            const originalDoPower = global.MathUtility.doPower;
+            try {
+                global.MathUtility.doPower = () => {
+                    throw new Error("DivByZeroError");
+                };
+                const powerBlock = createdBlocks["power"];
+                const result = powerBlock.arg(logo, 0, 120, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.ZERODIVIDEERRORMSG, 120);
+                expect(result).toEqual(0);
+            } finally {
+                global.MathUtility.doPower = originalDoPower;
+            }
         });
     });
 
@@ -613,6 +717,98 @@ describe("setupNumberBlocks", () => {
             const result = plusBlock.updateParameter(logo, 0, 200);
             expect(result).toEqual(Number(3.14159).toFixed(2));
         });
+
+        const MathUtility = require("../../utils/mathutils");
+
+        it("should show the no-input error instead of crashing when an operand is null", () => {
+            activity.blocks.blockList[200] = { connections: [null, "c1", "c2"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return null;
+                if (c === "c2") return "5";
+            });
+            const defaultDoPlus = global.MathUtility.doPlus;
+            try {
+                global.MathUtility.doPlus = MathUtility.doPlus;
+                const plusBlock = createdBlocks["plus"];
+                const result = plusBlock.arg(logo, 0, 200, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.NOINPUTERRORMSG, 200);
+                expect(result).toEqual("5");
+            } finally {
+                global.MathUtility.doPlus = defaultDoPlus;
+            }
+        });
+
+        it("should show the no-input error instead of crashing when an operand is undefined", () => {
+            activity.blocks.blockList[200] = { connections: [null, "c1", "c2"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return undefined;
+                if (c === "c2") return "5";
+            });
+            const defaultDoPlus = global.MathUtility.doPlus;
+            try {
+                global.MathUtility.doPlus = MathUtility.doPlus;
+                const plusBlock = createdBlocks["plus"];
+                const result = plusBlock.arg(logo, 0, 200, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.NOINPUTERRORMSG, 200);
+                expect(result).toEqual("5");
+            } finally {
+                global.MathUtility.doPlus = defaultDoPlus;
+            }
+        });
+
+        it("should show the no-input error when an operand is null and the other is a number", () => {
+            activity.blocks.blockList[200] = { connections: [null, "c1", "c2"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return null;
+                if (c === "c2") return 5;
+            });
+            const defaultDoPlus = global.MathUtility.doPlus;
+            try {
+                global.MathUtility.doPlus = MathUtility.doPlus;
+                const plusBlock = createdBlocks["plus"];
+                const result = plusBlock.arg(logo, 0, 200, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.NOINPUTERRORMSG, 200);
+                expect(result).toEqual(5);
+            } finally {
+                global.MathUtility.doPlus = defaultDoPlus;
+            }
+        });
+
+        it("should show the no-input error when an operand is undefined and the other is a number", () => {
+            activity.blocks.blockList[200] = { connections: [null, "c1", "c2"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return undefined;
+                if (c === "c2") return 5;
+            });
+            const defaultDoPlus = global.MathUtility.doPlus;
+            try {
+                global.MathUtility.doPlus = MathUtility.doPlus;
+                const plusBlock = createdBlocks["plus"];
+                const result = plusBlock.arg(logo, 0, 200, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.NOINPUTERRORMSG, 200);
+                expect(result).toEqual(5);
+            } finally {
+                global.MathUtility.doPlus = defaultDoPlus;
+            }
+        });
+
+        it("should show the no-input error when an operand is NaN and the other is a number", () => {
+            activity.blocks.blockList[200] = { connections: [null, "c1", "c2"] };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return NaN;
+                if (c === "c2") return 5;
+            });
+            const defaultDoPlus = global.MathUtility.doPlus;
+            try {
+                global.MathUtility.doPlus = MathUtility.doPlus;
+                const plusBlock = createdBlocks["plus"];
+                const result = plusBlock.arg(logo, 0, 200, null);
+                expect(activity.errorMsg).toHaveBeenCalledWith(global.NOINPUTERRORMSG, 200);
+                expect(result).toEqual(5);
+            } finally {
+                global.MathUtility.doPlus = defaultDoPlus;
+            }
+        });
     });
 
     describe("OneOfBlock - extra branches", () => {
@@ -692,6 +888,50 @@ describe("setupNumberBlocks", () => {
             const randomBlock = createdBlocks["random"];
             const result = randomBlock.arg(logo, 0, 220, null);
             expect(result).toEqual(5);
+            global.MathUtility.doRandom = (a, b, octave) => a;
+        });
+
+        it("should handle hspace block with missing parent connection (null hspace parent)", () => {
+            activity.blocks.blockList[220] = {
+                connections: ["hspace_blk", "c1", "c2"]
+            };
+            activity.blocks.blockList["hspace_blk"] = {
+                name: "hspace",
+                connections: [null]
+            };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return 0;
+                if (c === "c2") return 12;
+            });
+            global.MathUtility.doRandom = jest.fn((a, b, octave) =>
+                octave !== undefined ? octave : a
+            );
+            const randomBlock = createdBlocks["random"];
+            const result = randomBlock.arg(logo, 0, 220, null);
+            expect(global.MathUtility.doRandom).toHaveBeenCalledWith(0, 12, undefined);
+            expect(result).toEqual(0);
+            global.MathUtility.doRandom = (a, b, octave) => a;
+        });
+
+        it("should handle pitch block with no octave connection", () => {
+            activity.blocks.blockList[220] = {
+                connections: ["pitch_blk", "c1", "c2"]
+            };
+            activity.blocks.blockList["pitch_blk"] = {
+                name: "pitch",
+                connections: [null, null, null]
+            };
+            logo.parseArg = jest.fn((l, t, c) => {
+                if (c === "c1") return 0;
+                if (c === "c2") return 12;
+            });
+            global.MathUtility.doRandom = jest.fn((a, b, octave) =>
+                octave !== undefined ? octave : a
+            );
+            const randomBlock = createdBlocks["random"];
+            const result = randomBlock.arg(logo, 0, 220, null);
+            expect(global.MathUtility.doRandom).toHaveBeenCalledWith(0, 12, undefined);
+            expect(result).toEqual(0);
             global.MathUtility.doRandom = (a, b, octave) => a;
         });
 

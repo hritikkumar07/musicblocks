@@ -13,30 +13,27 @@
 /*
    global
 
-   last, Tone, getTemperament, pitchToNumber,
+   last, Tone, getTemperament, pitchToNumber, generateNoteNames,
    getNoteFromInterval, FLAT, SHARP, pitchToFrequency, getCustomNote,
-   getOctaveRatio, isCustomTemperament, Singer, DOUBLEFLAT, DOUBLESHARP,
+   getOctaveRatio, getEffectiveOctaveRatio, isCustomTemperament, isEquallyTempered, Singer, DOUBLEFLAT, DOUBLESHARP,
    DEFAULTDRUM, getOscillatorTypes, numberToPitch, platform,
-   getArticulation, piemenuPitches, docById, slicePath, wheelnav, platformColor,
-   DEFAULTVOICE, normalizeNoteAccidentals, parseNoteString, clampNumber
+   getArticulation, stripMicrotonalPrefix,
+   DEFAULTVOICE, normalizeNoteAccidentals, parseNoteString, clampNumber, debugLog,
+   EQUIVALENTFLATS, EQUIVALENTSHARPS
 */
 
 /*
    Global Locations
     - js/utils/utils.js
-        _, last, docById
+        _, last
     - js/utils/musicutils.js
         pitchToNumber, getNoteFromInterval, FLAT, SHARP, pitchToFrequency, getCustomNote,
         isCustomTemperament, DOUBLEFLAT, DOUBLESHARP, DEFAULTDRUM, getOscillatorTypes, numberToPitch,
-        getArticulation, getOctaveRatio, getTemperament, DEFAULTVOICE, parseNoteString
+        getArticulation, stripMicrotonalPrefix, getOctaveRatio, getTemperament, DEFAULTVOICE, parseNoteString
     - js/turtle-singer.js
         Singer
     - js/utils/platformstyle.js
-        platform, platformColor
-    - js/piemenus.js
-        piemenuPitches
-    - js/utils/wheelnav.js
-        wheelnav, slicePath
+        platform
 */
 
 /*
@@ -161,13 +158,27 @@ const DRUMNAMES = [
     //.TRANS: musical instrument
     [_("snare drum"), "snare drum", "images/snaredrum.svg", "sn", "drum"],
     //.TRANS: musical instrument
-    [_("kick drum"), "kick drum", "images/kick.svg", "hh", "drum"],
+    [_("snare hard"), "snare hard", "images/snaredrum.svg", "sn", "drum"],
+    //.TRANS: musical instrument
+    [_("snare soft"), "snare soft", "images/snaredrum.svg", "sn", "drum"],
+    //.TRANS: musical instrument
+    [_("snare roll"), "snare roll", "images/snaredrum.svg", "sn", "drum"],
+    //.TRANS: musical instrument
+    [_("kick drum"), "kick drum", "images/kick.svg", "bd", "drum"],
+    //.TRANS: musical instrument
+    [_("heavy kick"), "heavy kick", "images/kick.svg", "bd", "drum"],
+    //.TRANS: musical instrument
+    [_("bass drum"), "bass drum", "images/kick.svg", "bd", "drum"],
     //.TRANS: musical instrument
     [_("tom tom"), "tom tom", "images/tom.svg", "tomml", "drum"],
     //.TRANS: musical instrument
-    [_("floor tom"), "floor tom", "images/floortom.svg", "tomfl", "drum"],
+    [_("tom hi"), "tom hi", "images/tom.svg", "tomh", "drum"],
     //.TRANS: musical instrument
-    [_("bass drum"), "bass drum", "images/kick.svg", "tomfl", "drum"],
+    [_("tom mid"), "tom mid", "images/tom.svg", "tomml", "drum"],
+    //.TRANS: musical instrument
+    [_("tom lo"), "tom lo", "images/floortom.svg", "tomfl", "drum"],
+    //.TRANS: musical instrument
+    [_("floor tom"), "floor tom", "images/floortom.svg", "tomfl", "drum"],
     //.TRANS: a drum made from an inverted cup
     [_("cup drum"), "cup drum", "images/cup.svg", "hh", "drum"],
     //.TRANS: musical instrument
@@ -176,14 +187,22 @@ const DRUMNAMES = [
     [_("taiko"), "japanese drum", "images/tom.svg", "hh", "drum"],
     //.TRANS: musical instrument
     [_("hi hat"), "hi hat", "images/hihat.svg", "hh", "bell"],
+    //.TRANS: musical instrument
+    [_("cymbal closed"), "cymbal closed", "images/hihat.svg", "hh", "bell"],
+    //.TRANS: musical instrument
+    [_("cymbal open"), "cymbal open", "images/hihat.svg", "hh", "bell"],
+    //.TRANS: musical instrument
+    [_("cymbal pedal"), "cymbal pedal", "images/hihat.svg", "hh", "bell"],
+    //.TRANS: musical instrument
+    [_("finger cymbals"), "finger cymbals", "images/fingercymbals.svg", "cymca", "bell"],
     //.TRANS: a small metal bell
     [_("ride bell"), "ride bell", "images/ridebell.svg", "rb", "bell"],
     //.TRANS: musical instrument
     [_("cow bell"), "cow bell", "images/cowbell.svg", "cb", "bell"],
     //.TRANS: musical instrument
-    [_("triangle bell"), "triangle bell", "images/trianglebell.svg", "tri", "bell"],
+    [_("sonic cowbell"), "sonic cowbell", "images/cowbell.svg", "cb", "bell"],
     //.TRANS: musical instrument
-    [_("finger cymbals"), "finger cymbals", "images/fingercymbals.svg", "cymca", "bell"],
+    [_("triangle bell"), "triangle bell", "images/trianglebell.svg", "tri", "bell"],
     //.TRANS: musical instrument
     // [_('japanese bell'), 'japanese bell', 'images/cowbell.svg', 'hh', 'bell'],
     //.TRANS: a musically tuned set of bells
@@ -277,19 +296,30 @@ const SAMPLE_INFO = {
         "cat": { path: "samples/cat", global: "CAT_SAMPLE" },
         "crash": { path: "samples/crash", global: "CRASH_SAMPLE" },
         "duck": { path: "samples/duck", global: "DUCK_SAMPLE" },
+        "snare drum": { path: "samples/snare", global: "SNARE_SAMPLE" },
+        "snare hard": { path: "samples/snare_hard", global: "SNARE_HARD_SAMPLE" },
+        "snare soft": { path: "samples/snare_soft", global: "SNARE_SOFT_SAMPLE" },
+        "snare roll": { path: "samples/snare_roll", global: "SNARE_ROLL_SAMPLE" },
+        "heavy kick": { path: "samples/heavy_kick", global: "HEAVY_KICK_SAMPLE" },
+        "bass drum": { path: "samples/bassdrum", global: "BASSDRUM_SAMPLE" },
+        "tom hi": { path: "samples/tom_hi", global: "TOM_HI_SAMPLE" },
+        "tom mid": { path: "samples/tom_mid", global: "TOM_MID_SAMPLE" },
+        "tom lo": { path: "samples/tom_lo", global: "TOM_LO_SAMPLE" },
+        "floor tom": { path: "samples/floortom", global: "FLOORTOM_SAMPLE" },
+        "cup drum": { path: "samples/cup", global: "CUP_SAMPLE" },
+        "japanese drum": { path: "samples/japanese_drum", global: "JAPANESE_DRUM_SAMPLE" },
+        "finger cymbals": { path: "samples/fingercymbal", global: "FINGERCYMBAL_SAMPLE" },
+        "cymbal closed": { path: "samples/cymbal_closed", global: "CYMBAL_CLOSED_SAMPLE" },
+        "cymbal open": { path: "samples/cymbal_open", global: "CYMBAL_OPEN_SAMPLE" },
+        "cymbal pedal": { path: "samples/cymbal_pedal", global: "CYMBAL_PEDAL_SAMPLE" },
         "ride bell": { path: "samples/ridebell", global: "RIDEBELL_SAMPLE" },
+        "sonic cowbell": { path: "samples/sonic_cowbell", global: "SONIC_COWBELL_SAMPLE" },
         "triangle bell": { path: "samples/triangle", global: "TRIANGLE_SAMPLE" },
         "chime": { path: "samples/chime", global: "CHIME_SAMPLE" },
         "gong": { path: "samples/gong", global: "GONG_SAMPLE" },
-        "cricket": { path: "samples/cricket", global: "CRICKET_SAMPLE" },
-        "finger cymbals": { path: "samples/fingercymbal", global: "FINGERCYMBAL_SAMPLE" },
-        "slap": { path: "samples/slap", global: "SLAP_SAMPLE" },
-        "japanese drum": { path: "samples/japanese_drum", global: "JAPANESE_DRUM_SAMPLE" },
         "clang": { path: "samples/clang", global: "CLANG_SAMPLE" },
-        "cup drum": { path: "samples/cup", global: "CUP_SAMPLE" },
-        "floor tom": { path: "samples/floortom", global: "FLOORTOM_SAMPLE" },
-        "bass drum": { path: "samples/bassdrum", global: "BASSDRUM_SAMPLE" },
-        "snare drum": { path: "samples/snare", global: "SNARE_SAMPLE" }
+        "slap": { path: "samples/slap", global: "SLAP_SAMPLE" },
+        "cricket": { path: "samples/cricket", global: "CRICKET_SAMPLE" }
     }
 };
 
@@ -338,7 +368,18 @@ const DEFAULTSYNTHVOLUME = {
     "japanese drum": 90,
     "sitar": 100,
     "harmonium": 100,
-    "mandolin": 100
+    "mandolin": 100,
+    "heavy kick": 100,
+    "snare hard": 100,
+    "snare soft": 100,
+    "snare roll": 100,
+    "tom hi": 100,
+    "tom mid": 100,
+    "tom lo": 100,
+    "cymbal closed": 100,
+    "cymbal open": 90,
+    "cymbal pedal": 90,
+    "sonic cowbell": 100
 };
 
 /**
@@ -451,6 +492,14 @@ const instrumentsSource = {};
 // effects chain is still active on the same synth.
 const _effectsInFlight = new WeakMap();
 
+// The output each synth should play into, as last set by routeInstrument().
+const _routedOutput = new WeakMap();
+
+// Resolves true once a URL sample's own buffer has loaded, false if it failed.
+// Waiting on this instead of Tone's global download queue means an unrelated
+// failing or stalled download cannot drop or delay this sample.
+const _sampleReady = new WeakMap();
+
 /**
  * Object containing effects associated with instruments in the timbre widget.
  * @type {Object.<number, Object>}
@@ -518,6 +567,258 @@ const transport = {
 };
 
 /**
+ * Class responsible for loading and managing audio samples (Tone.js samplers).
+ */
+class SampleLoader {
+    constructor() {
+        this.samples = null;
+        // Loads still in flight, by sample name, so concurrent callers share one.
+        this._pendingLoads = {};
+    }
+
+    initStructures() {
+        if (this.samples === null) {
+            this.samples = { voice: {}, drum: {} };
+            // Pre-populate with null to indicate they exist as valid instruments but are not loaded
+            for (const type in SAMPLE_INFO) {
+                for (const name in SAMPLE_INFO[type]) {
+                    this.samples[type][name] = null;
+                }
+            }
+            this.samples.voice["empty"] = () => null;
+        }
+    }
+
+    loadSampleAsync(sampleName) {
+        this.initStructures();
+        if (this._pendingLoads[sampleName]) {
+            return this._pendingLoads[sampleName];
+        }
+
+        const promise = new Promise((resolve, reject) => {
+            let found = false;
+            let sampleType = null;
+            let sampleInfo = null;
+
+            // Find the sample info
+            for (const type in SAMPLE_INFO) {
+                if (SAMPLE_INFO[type][sampleName]) {
+                    sampleType = type;
+                    sampleInfo = SAMPLE_INFO[type][sampleName];
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found) {
+                // If not found in SAMPLE_INFO, it might be a built-in or custom synth, so we resolve immediately
+                resolve();
+                return;
+            }
+
+            if (this.samples[sampleType][sampleName] !== null) {
+                // Already loaded
+                resolve();
+                return;
+            }
+
+            // Load the sample module using require
+            requirejs(
+                [sampleInfo.path],
+                () => {
+                    try {
+                        const sampleData = window[sampleInfo.global];
+                        if (sampleData) {
+                            this.samples[sampleType][sampleName] = sampleData();
+                            resolve();
+                        } else {
+                            console.error(
+                                `Global variable ${sampleInfo.global} not found for sample ${sampleName}`
+                            );
+                            reject(`Sample global not found: ${sampleName}`);
+                        }
+                    } catch (e) {
+                        console.error(`Error processing sample ${sampleName}:`, e);
+                        reject(e);
+                    }
+                },
+                err => {
+                    console.error(`Failed to load sample module for ${sampleName}:`, err);
+                    reject(err);
+                }
+            );
+        });
+
+        this._pendingLoads[sampleName] = promise;
+        const settle = () => {
+            if (this._pendingLoads[sampleName] === promise) {
+                delete this._pendingLoads[sampleName];
+            }
+        };
+        promise.then(settle, settle);
+        return promise;
+    }
+
+    async preloadProject(blockList) {
+        if (!blockList || !Array.isArray(blockList)) {
+            return;
+        }
+
+        const instrumentsToLoad = new Set();
+
+        // Known instrument block names
+        const instrumentBlockNames = ["settimbre", "setinstrument", "timbre", "instrument"];
+
+        // Scan blocks for instrument references
+        for (const block of blockList) {
+            if (!Array.isArray(block) || block.length < 2) continue;
+
+            const blockName = block[1];
+
+            // Check if this is an instrument-setting block
+            if (instrumentBlockNames.includes(blockName)) {
+                // The instrument name is usually in a connected block
+                // Check the connections for potential instrument names
+                const connections = block[4];
+                if (Array.isArray(connections)) {
+                    for (const connIdx of connections) {
+                        if (connIdx !== null && blockList[connIdx]) {
+                            const connBlock = blockList[connIdx];
+                            // Check if it's a text/value block with an instrument name
+                            if (Array.isArray(connBlock) && connBlock.length > 1) {
+                                const value = connBlock[1];
+                                // Check if this value is a known instrument
+                                if (typeof value === "string") {
+                                    // Check voice samples
+                                    if (SAMPLE_INFO.voice && SAMPLE_INFO.voice[value]) {
+                                        instrumentsToLoad.add(value);
+                                    }
+                                    // Check drum samples
+                                    if (SAMPLE_INFO.drum && SAMPLE_INFO.drum[value]) {
+                                        instrumentsToLoad.add(value);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Also check if the block name itself is an instrument
+            if (typeof blockName === "string") {
+                if (SAMPLE_INFO.voice && SAMPLE_INFO.voice[blockName]) {
+                    instrumentsToLoad.add(blockName);
+                }
+                if (SAMPLE_INFO.drum && SAMPLE_INFO.drum[blockName]) {
+                    instrumentsToLoad.add(blockName);
+                }
+            }
+        }
+
+        // Preload all found instruments in parallel
+        if (instrumentsToLoad.size > 0) {
+            console.debug(
+                `Preloading ${instrumentsToLoad.size} instruments:`,
+                Array.from(instrumentsToLoad)
+            );
+            const loadPromises = Array.from(instrumentsToLoad).map(name =>
+                this.loadSampleAsync(name).catch(err => {
+                    console.warn(`Failed to preload sample ${name}:`, err);
+                })
+            );
+            await Promise.all(loadPromises);
+            console.debug("Project samples preloaded successfully");
+        }
+    }
+}
+
+/**
+ * Encodes decoded audio as a 16-bit PCM WAV file. Browsers can't record WAV
+ * directly (MediaRecorder gives WebM or Ogg), so "Save as WAV" records in the
+ * browser's own format, decodes it, and writes the samples out with this.
+ * @param {AudioBuffer} audioBuffer - Decoded audio (numberOfChannels, length,
+ *     sampleRate, getChannelData).
+ * @returns {ArrayBuffer} The bytes of the WAV file.
+ */
+function audioBufferToWav(audioBuffer) {
+    const channels = audioBuffer.numberOfChannels;
+    const frames = audioBuffer.length;
+    const sampleRate = audioBuffer.sampleRate;
+    const dataSize = frames * channels * 2;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+    const writeString = (offset, text) => {
+        for (let i = 0; i < text.length; i++) {
+            view.setUint8(offset + i, text.charCodeAt(i));
+        }
+    };
+
+    writeString(0, "RIFF");
+    view.setUint32(4, 36 + dataSize, true);
+    writeString(8, "WAVE");
+    writeString(12, "fmt ");
+    view.setUint32(16, 16, true); // fmt chunk size
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, channels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * channels * 2, true); // byte rate
+    view.setUint16(32, channels * 2, true); // block align
+    view.setUint16(34, 16, true); // bits per sample
+    writeString(36, "data");
+    view.setUint32(40, dataSize, true);
+
+    const channelData = [];
+    for (let c = 0; c < channels; c++) {
+        channelData.push(audioBuffer.getChannelData(c));
+    }
+    let offset = 44;
+    for (let i = 0; i < frames; i++) {
+        for (let c = 0; c < channels; c++) {
+            const sample = Math.max(-1, Math.min(1, channelData[c][i]));
+            view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+            offset += 2;
+        }
+    }
+    return buffer;
+}
+
+/**
+ * Calculates the calibrated volume in decibels for a given instrument and volume level.
+ * As per #1697, adjusts the volume for instruments defined in DEFAULTSYNTHVOLUME.
+ * @param {string} instrumentName - The name of the instrument.
+ * @param {number} volume - The volume level (0 to 100).
+ * @param {Function} [resolveFn] - Optional resolver function for instrument names.
+ * @returns {number} The volume level in decibels.
+ */
+function calculateInstrumentVolumeDb(instrumentName, volume, resolveFn) {
+    if (typeof resolveFn === "function") {
+        instrumentName = resolveFn(instrumentName);
+    }
+    // guard invalid UI/programmatic input (audio boundary safety)
+    volume = clampNumber(volume, 0, 100);
+
+    let nv;
+    if (Object.hasOwn(DEFAULTSYNTHVOLUME, instrumentName)) {
+        const sv = DEFAULTSYNTHVOLUME[instrumentName];
+        if (volume > 50) {
+            const d = 100 - sv;
+            nv = ((volume - 50) / 50) * d + sv;
+        } else {
+            nv = (volume / 50) * sv;
+        }
+    } else {
+        nv = volume;
+    }
+
+    const gain = Math.max(0.0001, nv / 100);
+    return Tone.gainToDb(gain);
+}
+
+function logRecordingDebug(...args) {
+    if (typeof debugLog === "function") debugLog(...args);
+}
+
+/**
  * Synth constructor function.
  * @constructor
  */
@@ -557,15 +858,40 @@ function Synth() {
     // this.tone = new Tone();
     this.tone = null;
     this.transport = transport;
+    const ownedInstruments = new Map();
+    const _trackOwnedInstrument = (turtle, instrumentName, synthNode) => {
+        if (synthNode) {
+            ownedInstruments.set(`${turtle}\0${instrumentName}`, synthNode);
+        }
+    };
+
+    // Expose the audio-context unlock so the play button can call it while
+    // the browser still considers the click a user gesture.
+    this.startAudio = () => {
+        if (Tone.context.state !== "running") {
+            return Tone.start();
+        }
+        return Promise.resolve();
+    };
 
     Tone.Buffer.onload = () => {
         console.debug("sample loaded");
     };
+
     /**
-     * Object to store samples.
-     * @type {Object}
+     * The loader responsible for initializing and fetching sample synths.
+     * @type {SampleLoader}
      */
-    this.samples = null;
+    this.sampleLoader = new SampleLoader();
+
+    // Define a getter/setter for backward compatibility with Synth instance state
+    Object.defineProperty(this, "samples", {
+        get: () => this.sampleLoader.samples,
+        set: val => {
+            this.sampleLoader.samples = val;
+        }
+    });
+
     /**
      * Suffix for sample names.
      * @type {string}
@@ -596,37 +922,6 @@ function Synth() {
      * @type {Object.<string, [number, number]>}
      */
     this.noteFrequencies = {};
-    /**
-     * Tuner microphone input.
-     * @type {Tone.UserMedia|null}
-     */
-    this.tunerMic = null;
-    /**
-     * Tuner analyser for pitch detection.
-     * @type {Tone.Analyser|null}
-     */
-    this.tunerAnalyser = null;
-    /**
-     * Pitch detection function.
-     * @type {function|null}
-     */
-    this.detectPitch = null;
-    /**
-     * Flag to track whether tuner update loop is active.
-     * @type {boolean}
-     */
-    this._tunerActive = false;
-    /**
-     * Animation frame id for the tuner update loop.
-     * @type {number|null}
-     */
-    this._tunerRafId = null;
-    /**
-     * Cached tuner segments to avoid querying on every frame.
-     * @type {NodeList|null}
-     */
-    this._tunerSegments = null;
-
     /**
      * Function to initialize a new Tone.js instance.
      * @function
@@ -674,8 +969,16 @@ function Synth() {
         }
 
         let frequency;
-        if (t && !t.isEDO && t.noteLabels && t.ratios) {
+        const usesRatioTable = t && !t.isEDO && t.noteLabels && t.ratios;
+        if (usesRatioTable) {
             // For JI/Pythagorean: compute from A0 reference, not 12-EDO Tone.Frequency
+            const startParsed = parseNoteString(startingPitch);
+            frequency = pitchToFrequency(startParsed[0], startParsed[1], 0, "C major", temperament);
+        } else if (
+            (t && Number.isFinite(Number(t.octaveRatio)) && Number(t.octaveRatio) !== 2) ||
+            (typeof getOctaveRatio === "function" && getOctaveRatio() !== 2)
+        ) {
+            // Non-octave or stretched period: compute via pitchToFrequency to honor powerBase
             const startParsed = parseNoteString(startingPitch);
             frequency = pitchToFrequency(startParsed[0], startParsed[1], 0, "C major", temperament);
         } else {
@@ -744,7 +1047,9 @@ function Synth() {
                 note = key.substring(0, 1) + "" + "b";
                 this.noteFrequencies[note] = this.noteFrequencies[key];
 
-                delete this.noteFrequencies[key];
+                if (note !== key) {
+                    delete this.noteFrequencies[key];
+                }
             } else if (
                 key.substring(1, key.length) === SHARP ||
                 key.substring(1, key.length) === "#"
@@ -752,7 +1057,21 @@ function Synth() {
                 note = key.substring(0, 1) + "" + "#";
                 this.noteFrequencies[note] = this.noteFrequencies[key];
 
-                delete this.noteFrequencies[key];
+                if (note !== key) {
+                    delete this.noteFrequencies[key];
+                }
+            }
+        }
+
+        // The tonic comes from a ratio table rooted on C, but the scale is built from it in
+        // pure intervals. Where the table has a wolf (just intonation's D to A is 40/27, not
+        // 3/2), that moves A, and every other note with it, off the table's A4 = 440 Hz.
+        const a = this.noteFrequencies["A"];
+        if (usesRatioTable && a) {
+            const scale = pitchToFrequency("A", a[0], 0, "C major", temperament) / a[1];
+            for (const note in this.noteFrequencies) {
+                const [octave, noteFrequency] = this.noteFrequencies[note];
+                this.noteFrequencies[note] = [octave, noteFrequency * scale];
             }
         }
 
@@ -809,6 +1128,28 @@ function Synth() {
         }
 
         const t = getTemperament(this.inTemperament);
+        // An equally tempered custom temperament is tuned up from its starting
+        // pitch, not from A4 = 440 Hz like the built-in EDOs: the naturals play
+        // from its own steps, so its sharps and flats (and Pitch in Hertz) must
+        // too, or in 19 steps from C4 each one came out 15.8 cents sharp.
+        // 12 steps are 12 EDO, and their stored names have no sharps to match.
+        if (
+            t &&
+            !t.isEDO &&
+            Number(t.pitchNumber) !== 12 &&
+            isCustomTemperament(this.inTemperament) &&
+            isEquallyTempered(this.inTemperament)
+        ) {
+            const customID = this.inTemperament;
+            const toHertz = note => {
+                if (typeof note !== "string") {
+                    return note;
+                }
+                const hertz = this.getCustomFrequency(note, customID);
+                return typeof hertz === "number" ? hertz : undefined;
+            };
+            return Array.isArray(notes) ? notes.map(toHertz) : toHertz(notes);
+        }
         if (t && (t.isEDO || isEquallyTempered(this.inTemperament))) {
             if (typeof notes === "string") {
                 const parsed = parseNoteString(notes);
@@ -844,7 +1185,11 @@ function Synth() {
                     } else {
                         //Note to be played is not in the same octave.
                         const power = octave - this.noteFrequencies[note][0];
-                        return this.noteFrequencies[note][1] * Math.pow(getOctaveRatio(), power);
+                        const ratio =
+                            typeof getEffectiveOctaveRatio === "function"
+                                ? getEffectiveOctaveRatio(this.inTemperament)
+                                : getOctaveRatio();
+                        return this.noteFrequencies[note][1] * Math.pow(ratio, power);
                     }
                 }
             }
@@ -877,6 +1222,57 @@ function Synth() {
      * @returns {number|number[]} - The frequency or frequencies.
      */
     this.getCustomFrequency = (notes, customID) => {
+        const _stripCents = n => (typeof n === "string" ? n.replace(/\(.*\)/, "") : n);
+        // getNote spells an equally tempered custom temperament with the
+        // EDO's own names (generateNoteNames), while each step stores the
+        // 12-EDO name nearest to it, so in 7 steps E is the step stored as
+        // E♭ and B the one stored as B♭: matching the stored names left those
+        // notes silent, and in 8 to 11 steps sent D, E, F or G to the step
+        // below. Count the steps from the starting pitch in the EDO names.
+        const __getEqualStepFrequency = (
+            thisTemperament,
+            target,
+            octave,
+            startParsed,
+            startPitchFrequency
+        ) => {
+            const steps = Number(thisTemperament && thisTemperament.pitchNumber);
+            if (
+                !Number.isInteger(steps) ||
+                steps < 1 ||
+                steps === 12 ||
+                !Number.isFinite(octave) ||
+                typeof generateNoteNames !== "function" ||
+                !isEquallyTempered(customID)
+            ) {
+                return null;
+            }
+            for (let i = 0; i < steps; i++) {
+                // A name given to a custom pitch still means that pitch.
+                if (
+                    Array.isArray(thisTemperament[i]) &&
+                    target === _stripCents(thisTemperament[i][3])
+                ) {
+                    return null;
+                }
+            }
+            const names = generateNoteNames(steps);
+            const index = names.indexOf(target);
+            const startIndex = names.indexOf(_stripCents(getCustomNote(startParsed[0])));
+            if (index === -1 || startIndex === -1) {
+                return null;
+            }
+            const distance = octave * steps + index - (startParsed[1] * steps + startIndex);
+            const step = ((distance % steps) + steps) % steps;
+            const entry = thisTemperament[step];
+            const ratio =
+                typeof getEffectiveOctaveRatio === "function"
+                    ? getEffectiveOctaveRatio(thisTemperament || customID)
+                    : getOctaveRatio();
+            return Number(
+                entry[0] * startPitchFrequency * Math.pow(ratio, (distance - step) / steps)
+            );
+        };
         const __getCustomFrequency = (oneNote, startingPitch) => {
             const parsed = parseNoteString(oneNote);
             const octave = parsed[1];
@@ -890,20 +1286,49 @@ function Synth() {
                 "C Major"
             );
             if (typeof oneNote !== "number") {
+                const equalFrequency = __getEqualStepFrequency(
+                    getTemperament(customID),
+                    _stripCents(oneNote),
+                    octave,
+                    pitchParsed,
+                    startPitchFrequency
+                );
+                if (equalFrequency !== null) {
+                    return equalFrequency;
+                }
                 const thisTemperament = getTemperament(customID);
-                for (const pitchNumber in thisTemperament) {
-                    if (pitchNumber !== "pitchNumber") {
-                        if (
-                            (isCustomTemperament(customID) &&
-                                oneNote === thisTemperament[pitchNumber][3]) ||
-                            oneNote === thisTemperament[pitchNumber][1]
-                        ) {
-                            const octaveDiff = octave - thisTemperament[pitchNumber][2];
-                            return Number(
-                                thisTemperament[pitchNumber][0] *
-                                    startPitchFrequency *
-                                    Math.pow(getOctaveRatio(), octaveDiff)
-                            );
+                const target = _stripCents(oneNote);
+                // The Temperament widget names a 12-step temperament's black
+                // keys as flats, and in 12 steps a sharp is the same step as
+                // the flat above it, so F♯ from a Pitch block, a key or a
+                // transposition plays the G♭ step instead of no note at all.
+                const targets = [target];
+                if (thisTemperament && Number(thisTemperament.pitchNumber) === 12) {
+                    const enharmonic = EQUIVALENTFLATS[target] || EQUIVALENTSHARPS[target];
+                    if (enharmonic) {
+                        targets.push(enharmonic);
+                    }
+                }
+                for (const name of targets) {
+                    for (const pitchNumber in thisTemperament) {
+                        if (pitchNumber !== "pitchNumber") {
+                            const n3 = thisTemperament[pitchNumber][3];
+                            const n1 = thisTemperament[pitchNumber][1];
+                            if (
+                                (isCustomTemperament(customID) && name === _stripCents(n3)) ||
+                                name === _stripCents(n1)
+                            ) {
+                                const octaveDiff = octave - thisTemperament[pitchNumber][2];
+                                const ratio =
+                                    typeof getEffectiveOctaveRatio === "function"
+                                        ? getEffectiveOctaveRatio(thisTemperament || customID)
+                                        : getOctaveRatio();
+                                return Number(
+                                    thisTemperament[pitchNumber][0] *
+                                        startPitchFrequency *
+                                        Math.pow(ratio, octaveDiff)
+                                );
+                            }
                         }
                     }
                 }
@@ -947,23 +1372,9 @@ function Synth() {
      * @function
      */
     this.loadSamples = () => {
-        if (this.samples === null) {
-            this.samples = { voice: {}, drum: {} };
-            // Pre-populate with null to indicate they exist as valid instruments but are not loaded
-            for (const type in SAMPLE_INFO) {
-                for (const name in SAMPLE_INFO[type]) {
-                    this.samples[type][name] = null;
-                }
-            }
-            this.samples.voice["empty"] = () => null;
-        }
+        this.sampleLoader.initStructures();
     };
 
-    /**
-     * Loads samples into the Synth instance.
-     * @function
-     * @memberof Synth
-     */
     /**
      * Loads a specific sample into the Synth instance asynchronously.
      * @function
@@ -972,59 +1383,7 @@ function Synth() {
      * @returns {Promise<void>} - A promise that resolves when the sample is loaded.
      */
     this._loadSample = sampleName => {
-        return new Promise((resolve, reject) => {
-            let found = false;
-            let sampleType = null;
-            let sampleInfo = null;
-
-            // Find the sample info
-            for (const type in SAMPLE_INFO) {
-                if (SAMPLE_INFO[type][sampleName]) {
-                    sampleType = type;
-                    sampleInfo = SAMPLE_INFO[type][sampleName];
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found) {
-                // If not found in SAMPLE_INFO, it might be a built-in or custom synth, so we resolve immediately
-                resolve();
-                return;
-            }
-
-            if (this.samples[sampleType][sampleName] !== null) {
-                // Already loaded
-                resolve();
-                return;
-            }
-
-            // Load the sample module using require
-            requirejs(
-                [sampleInfo.path],
-                () => {
-                    try {
-                        const sampleData = window[sampleInfo.global];
-                        if (sampleData) {
-                            this.samples[sampleType][sampleName] = sampleData();
-                            resolve();
-                        } else {
-                            console.error(
-                                `Global variable ${sampleInfo.global} not found for sample ${sampleName}`
-                            );
-                            reject(`Sample global not found: ${sampleName}`);
-                        }
-                    } catch (e) {
-                        console.error(`Error processing sample ${sampleName}:`, e);
-                        reject(e);
-                    }
-                },
-                err => {
-                    console.error(`Failed to load sample module for ${sampleName}:`, err);
-                    reject(err);
-                }
-            );
-        });
+        return this.sampleLoader.loadSampleAsync(sampleName);
     };
 
     /**
@@ -1036,75 +1395,7 @@ function Synth() {
      * @returns {Promise<void>} - A promise that resolves when all samples are preloaded.
      */
     this.preloadProjectSamples = async blockList => {
-        if (!blockList || !Array.isArray(blockList)) {
-            return;
-        }
-
-        const instrumentsToLoad = new Set();
-
-        // Known instrument block names
-        const instrumentBlockNames = ["settimbre", "setinstrument", "timbre", "instrument"];
-
-        // Scan blocks for instrument references
-        for (const block of blockList) {
-            if (!Array.isArray(block) || block.length < 2) continue;
-
-            const blockName = block[1];
-
-            // Check if this is an instrument-setting block
-            if (instrumentBlockNames.includes(blockName)) {
-                // The instrument name is usually in a connected block
-                // Check the connections for potential instrument names
-                const connections = block[4];
-                if (Array.isArray(connections)) {
-                    for (const connIdx of connections) {
-                        if (connIdx !== null && blockList[connIdx]) {
-                            const connBlock = blockList[connIdx];
-                            // Check if it's a text/value block with an instrument name
-                            if (Array.isArray(connBlock) && connBlock.length > 1) {
-                                const value = connBlock[1];
-                                // Check if this value is a known instrument
-                                if (typeof value === "string") {
-                                    // Check voice samples
-                                    if (SAMPLE_INFO.voice && SAMPLE_INFO.voice[value]) {
-                                        instrumentsToLoad.add(value);
-                                    }
-                                    // Check drum samples
-                                    if (SAMPLE_INFO.drum && SAMPLE_INFO.drum[value]) {
-                                        instrumentsToLoad.add(value);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Also check if the block name itself is an instrument
-            if (typeof blockName === "string") {
-                if (SAMPLE_INFO.voice && SAMPLE_INFO.voice[blockName]) {
-                    instrumentsToLoad.add(blockName);
-                }
-                if (SAMPLE_INFO.drum && SAMPLE_INFO.drum[blockName]) {
-                    instrumentsToLoad.add(blockName);
-                }
-            }
-        }
-
-        // Preload all found instruments in parallel
-        if (instrumentsToLoad.size > 0) {
-            console.debug(
-                `Preloading ${instrumentsToLoad.size} instruments:`,
-                Array.from(instrumentsToLoad)
-            );
-            const loadPromises = Array.from(instrumentsToLoad).map(name =>
-                this._loadSample(name).catch(err => {
-                    console.warn(`Failed to preload sample ${name}:`, err);
-                })
-            );
-            await Promise.all(loadPromises);
-            console.debug("Project samples preloaded successfully");
-        }
+        return await this.sampleLoader.preloadProject(blockList);
     };
 
     /**
@@ -1137,20 +1428,19 @@ function Synth() {
      * @memberof Synth
      */
     this.setupRecorder = () => {
+        if (this.recorderDest && this.recorder && this.recorder.state === "recording") {
+            this.abortRecorder();
+        }
         const cont = Tone.getContext();
         const dest = cont.createMediaStreamDestination();
+        this.recorderDest = dest;
         let chunks = [];
         const stream = dest.stream;
-        if (platform.FF) {
-            this.recorder = new MediaRecorder(stream, { type: "audio/wav" });
-        } else {
-            this.recorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
-        }
-        for (const tur in instruments) {
-            for (const synth in instruments[tur]) {
-                instruments[tur][synth].connect(dest);
-            }
-        }
+        // Browsers can't record WAV, so record in their own format (WebM in
+        // Chrome, Ogg in Firefox) and convert to WAV when recording stops.
+        const recorder = new MediaRecorder(stream);
+        this.recorder = recorder;
+        Tone.Destination.connect(dest);
         this.recorder.ondataavailable = evt => {
             // console.debug(evt.data);
             if (typeof evt.data === "undefined" || evt.data.size === 0) return;
@@ -1164,18 +1454,32 @@ function Synth() {
             link.click();
             document.body.removeChild(link);
         };
-        this.recorder.onstop = () => {
-            if (!chunks.length) return;
-            let blob;
-            if (platform.FF) {
-                blob = new Blob(chunks, { type: "audio/wav" });
-            } else {
-                blob = new Blob(chunks, { type: "audio/ogg" });
+        this.recorder.onstop = async () => {
+            document.body.style.cursor = "default";
+            try {
+                Tone.Destination.disconnect(dest);
+            } catch (e) {
+                logRecordingDebug("Could not disconnect recorder destination:", e);
             }
+            if (!chunks.length) return;
+            // Firefox clears recorder.mimeType on stop, so take the type from the data.
+            const type = chunks[0].type || recorder.mimeType || "";
+            const recorded = new Blob(chunks, { type });
             chunks = [];
+            let blob;
+            let ext;
+            try {
+                const audioBuffer = await cont.decodeAudioData(await recorded.arrayBuffer());
+                blob = new Blob([audioBufferToWav(audioBuffer)], { type: "audio/wav" });
+                ext = ".wav";
+            } catch (e) {
+                // Couldn't convert, so save what was recorded, named by its real format.
+                console.debug("Could not convert the recording to WAV:", e);
+                blob = recorded;
+                ext = Synth.recordingExtension(type, "audio");
+            }
             const url = URL.createObjectURL(blob);
             const t = text => (typeof window._ === "function" ? window._(text) : text);
-            const ext = platform.FF ? ".wav" : ".ogg";
             const showCancelMessage = () => {
                 if (window.MBDialog && typeof window.MBDialog.alert === "function") {
                     window.MBDialog.alert(t("Download cancelled."), t("Save recording"));
@@ -1185,11 +1489,13 @@ function Synth() {
             };
             const finishDownload = name => {
                 if (name === null || name.trim() === "") {
+                    URL.revokeObjectURL(url);
                     showCancelMessage();
                     return;
                 }
 
                 download(url, name + ext);
+                URL.revokeObjectURL(url);
             };
 
             if (window.MBDialog && typeof window.MBDialog.prompt === "function") {
@@ -1208,6 +1514,29 @@ function Synth() {
         };
         // this.recorder.start();
         // setTimeout(()=>{this.recorder.stop();},5000);
+    };
+
+    /**
+     * Aborts an active recording without triggering the save prompt,
+     * resets the cursor, and disconnects Tone.Destination.
+     * @function
+     * @memberof Synth
+     */
+    this.abortRecorder = () => {
+        const rec = this.recorder;
+        if (rec) {
+            rec.onstop = null;
+            if (rec.state === "recording") rec.stop();
+        }
+        if (this.recorderDest) {
+            try {
+                Tone.Destination.disconnect(this.recorderDest);
+            } catch (e) {
+                logRecordingDebug("Could not disconnect recorder destination:", e);
+            }
+            this.recorderDest = null;
+        }
+        document.body.style.cursor = "default";
     };
 
     /**
@@ -1419,8 +1748,10 @@ function Synth() {
             POLYCOUNT
         ).toDestination();
         instrumentsSource["electronic synth"] = [0, "electronic synth"];
+        _trackOwnedInstrument(turtle, "electronic synth", instruments[turtle]["electronic synth"]);
         instruments[turtle]["custom"] = new Tone.PolySynth(Tone.AMSynth, POLYCOUNT).toDestination();
         instrumentsSource["custom"] = [0, "custom"];
+        _trackOwnedInstrument(turtle, "custom", instruments[turtle]["custom"]);
     };
 
     /**
@@ -1458,16 +1789,11 @@ function Synth() {
             // Get the base center note
             const center = this._parseSampleCenterNo(params[1], params[2]);
 
-            // Check if there's a cent adjustment (stored as the fifth parameter)
-            const centAdjustment = params[4] || 0;
-
-            // Store the cent adjustment for later use
-            if (centAdjustment !== 0) {
-                if (!this.sampleCentAdjustments) {
-                    this.sampleCentAdjustments = {};
-                }
-                this.sampleCentAdjustments[sourceName] = centAdjustment;
+            // The fourth parameter is the cent adjustment set in the sampler widget.
+            if (!this.sampleCentAdjustments) {
+                this.sampleCentAdjustments = {};
             }
+            this.sampleCentAdjustments[sourceName] = params[3] || 0;
 
             noteDict[center] = params[0];
             tempSynth = new Tone.Sampler(noteDict);
@@ -1493,20 +1819,20 @@ function Synth() {
         const solfegeDict = { do: 0, re: 2, mi: 4, fa: 5, sol: 7, la: 9, ti: 11 };
         const letterDict = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
-        let attr = getArticulation(solfege);
-        if (attr === SHARP) {
+        const note = stripMicrotonalPrefix(solfege);
+        const articulation = getArticulation(note);
+        let attr = 0;
+        if (articulation === SHARP) {
             attr = 1;
-        } else if (attr === FLAT) {
+        } else if (articulation === FLAT) {
             attr = -1;
-        } else if (attr === DOUBLESHARP) {
+        } else if (articulation === DOUBLESHARP) {
             attr = 2;
-        } else if (attr === DOUBLEFLAT) {
+        } else if (articulation === DOUBLEFLAT) {
             attr = -2;
-        } else {
-            attr = 0;
         }
 
-        const fragment = solfege.replace(attr, "");
+        const fragment = articulation ? note.replace(articulation, "") : note;
         let chromaticNumber = 0;
         if (fragment in solfegeDict) {
             chromaticNumber = solfegeDict[fragment];
@@ -1663,6 +1989,7 @@ function Synth() {
                     sourceName,
                     params
                 );
+                _trackOwnedInstrument(turtle, instrumentName, instruments[turtle][instrumentName]);
             }
         } else if (sourceName in BUILTIN_SYNTHS) {
             if (instruments[turtle] && instruments[turtle][instrumentName]) {
@@ -1683,6 +2010,7 @@ function Synth() {
                     sourceName,
                     params
                 );
+                _trackOwnedInstrument(turtle, instrumentName, instruments[turtle][instrumentName]);
             }
         } else if (sourceName in CUSTOM_SYNTHS) {
             if (instruments[turtle] && instruments[turtle][instrumentName]) {
@@ -1698,6 +2026,7 @@ function Synth() {
 
             if (!instruments[turtle][instrumentName]) {
                 instruments[turtle][instrumentName] = this._createCustomSynth(sourceName, params);
+                _trackOwnedInstrument(turtle, instrumentName, instruments[turtle][instrumentName]);
             }
 
             instrumentsSource[instrumentName] = [0, "poly"];
@@ -1720,15 +2049,26 @@ function Synth() {
                     sourceName,
                     params
                 );
+                _trackOwnedInstrument(turtle, instrumentName, instruments[turtle][instrumentName]);
             }
         } else {
             if (sourceName.length >= 4) {
-                if (sourceName.slice(0, 4) === "http") {
-                    instruments[turtle][sourceName] = new Tone.Sampler(sourceName).toDestination();
+                // A sample given as a URL is played as a drum, i.e. by calling
+                // start(). Tone.Player takes the URL directly, while Tone.Sampler
+                // expects a note-to-URL map and has no start(). Keep the player's
+                // own load promise so playback waits for this sample only.
+                if (sourceName.slice(0, 4) === "http" || sourceName.slice(0, 4) === "file") {
+                    let markReady;
+                    const ready = new Promise(resolve => (markReady = resolve));
+                    const player = new Tone.Player({
+                        url: sourceName,
+                        onload: () => markReady(true),
+                        onerror: () => markReady(false)
+                    }).toDestination();
+                    _sampleReady.set(player, ready);
+                    instruments[turtle][sourceName] = player;
                     instrumentsSource[instrumentName] = [1, "drum"];
-                } else if (sourceName.slice(0, 4) === "file") {
-                    instruments[turtle][sourceName] = new Tone.Sampler(sourceName).toDestination();
-                    instrumentsSource[instrumentName] = [1, "drum"];
+                    _trackOwnedInstrument(turtle, sourceName, player);
                 } else if (sourceName === "drum") {
                     instruments[turtle][sourceName] = this._createSampleSynth(
                         turtle,
@@ -1737,6 +2077,7 @@ function Synth() {
                         null
                     ).toDestination();
                     instrumentsSource[instrumentName] = [1, "drum"];
+                    _trackOwnedInstrument(turtle, sourceName, instruments[turtle][sourceName]);
                 }
             }
         }
@@ -1798,7 +2139,6 @@ function Synth() {
      * @returns {Tone.Instrument|null} - The loaded synth or null if not loaded.
      */
     this.loadSynth = async (turtle, sourceName) => {
-        /* eslint-disable */
         sourceName = this.resolveInstrumentName(sourceName);
         if (sourceName.substring(0, 13) === "customsample_") {
             console.debug("loading custom " + sourceName);
@@ -1806,10 +2146,21 @@ function Synth() {
             console.debug("loading " + sourceName);
         }
         await this.createSynth(turtle, sourceName, sourceName, null);
-        this.setVolume(turtle, sourceName, last(Singer.masterVolume));
+        // Use the last volume asked for this instrument in this run, if there is one. It is
+        // kept, not used up, so two loads of the same instrument at once both get it.
+        // The master volume fallback is only applied, not remembered, so a later load still
+        // follows the master volume when nothing was asked for this instrument.
+        const requested = this._requestedVolumes[turtle];
+        if (requested && sourceName in requested) {
+            this._applyVolume(turtle, sourceName, requested[sourceName]);
+        } else {
+            this._applyVolume(turtle, sourceName, last(Singer.masterVolume));
+        }
 
         if (sourceName in instruments[turtle]) {
-            return instruments[turtle][sourceName].toDestination();
+            const synth = instruments[turtle][sourceName];
+            // A new instrument plays into the master output until a note routes it elsewhere.
+            return _routedOutput.has(synth) ? synth : this.routeInstrument(synth, Tone.Destination);
         }
 
         return null;
@@ -1826,6 +2177,8 @@ function Synth() {
      * @param {Object|null} paramsFilters - Parameters for filters.
      * @param {boolean} setNote - Indicates whether to set the note on the synth.
      * @param {number} future - The time in the future when the notes should be played.
+     * @param {Tone.ToneAudioNode} [output] - The node to play into, e.g. a panner.
+     * @param {number} [cents] - Detune applied to every note, e.g. a custom sample's tuning.
      */
     this._performNotes = async (
         synth,
@@ -1834,7 +2187,9 @@ function Synth() {
         paramsEffects,
         paramsFilters,
         setNote,
-        future
+        future,
+        output = Tone.Destination,
+        cents = 0
     ) => {
         const isStandardNote = note => {
             if (typeof note !== "string") return true;
@@ -1863,40 +2218,66 @@ function Synth() {
         }
 
         if (needsFreqConversion()) {
-            if (typeof notes === "number") {
-                notes = notes;
-            } else {
+            if (typeof notes !== "number") {
                 const notes1 = notes;
                 notes = this._getFrequency(notes, this.changeInTemperament);
                 if (notes === undefined) {
-                    if (notes1.substring(1, notes1.length - 1) == DOUBLEFLAT) {
-                        notes = notes1.substring(0, 1) + "bb" + notes1.substring(notes1.length - 1);
-                    } else if (notes1.substring(1, notes1.length - 1) === DOUBLESHARP) {
-                        notes = notes1.substring(0, 1) + "x" + notes1.substring(notes1.length - 1);
-                    } else {
-                        notes = notes1;
-                    }
+                    notes = notes1;
+                } else if (Array.isArray(notes)) {
+                    notes = notes.map((f, i) => (f !== undefined && !isNaN(f) ? f : notes1[i]));
                 }
             }
         }
 
         if (isCustomTemperament(this.inTemperament)) {
             const notes1 = notes;
-            if (
-                typeof notes === "string" &&
-                (notes.search("[+]") !== -1 || notes.search("[-]") !== -1)
-            ) {
-                notes = this.getCustomFrequency(notes, this.inTemperament);
-            }
+            notes = this.getCustomFrequency(notes, this.inTemperament);
             if (notes === undefined || notes === "undefined") {
                 notes = notes1;
             }
+        }
+
+        // Unresolved entries (non-numeric or NaN) keep their original value without cents applied.
+        const detune = value => {
+            const ratio = Math.pow(2, cents / 1200);
+            const hertz = this._getFrequency(value, false);
+            return Array.isArray(hertz)
+                ? hertz.map((f, i) =>
+                      typeof f === "number" && !isNaN(f)
+                          ? f * ratio
+                          : Array.isArray(value)
+                            ? value[i]
+                            : value
+                  )
+                : typeof hertz === "number" && !isNaN(hertz)
+                  ? hertz * ratio
+                  : value;
+        };
+
+        if (cents) {
+            notes = detune(notes);
         }
 
         let numFilters;
         const temp_filters = [];
         const effectsToDispose = [];
         const epoch = this._instrumentEpoch;
+        const registerTransientNode = (list, node) => {
+            list.push(node);
+            if (this._pendingEffectNodes) {
+                this._pendingEffectNodes.add(node);
+            }
+            return node;
+        };
+        const disposeTransientNode = node => {
+            if (this._pendingEffectNodes) {
+                if (!this._pendingEffectNodes.has(node)) return;
+                this._pendingEffectNodes.delete(node);
+            }
+            if (node && typeof node.dispose === "function") {
+                node.dispose();
+            }
+        };
 
         try {
             if (paramsEffects === null && paramsFilters === null) {
@@ -1982,7 +2363,7 @@ function Synth() {
                             paramsFilters[k].filterType,
                             paramsFilters[k].filterRolloff
                         );
-                        temp_filters.push(filterVal);
+                        registerTransientNode(temp_filters, filterVal);
                         chainNodes.push(filterVal);
                     }
                 }
@@ -1995,18 +2376,28 @@ function Synth() {
                 let neighbor = null;
                 if (paramsEffects !== null && paramsEffects !== undefined) {
                     if (paramsEffects.doVibrato) {
-                        vibrato = new Tone.Vibrato(
-                            1 / paramsEffects.vibratoFrequency,
-                            paramsEffects.vibratoIntensity
-                        );
+                        const vibFreq =
+                            paramsEffects.vibratoFrequency &&
+                            isFinite(paramsEffects.vibratoFrequency) &&
+                            paramsEffects.vibratoFrequency > 0
+                                ? 1 / paramsEffects.vibratoFrequency
+                                : 16;
+                        const vibIntensity =
+                            paramsEffects.vibratoIntensity !== undefined &&
+                            isFinite(paramsEffects.vibratoIntensity) &&
+                            paramsEffects.vibratoIntensity >= 0
+                                ? paramsEffects.vibratoIntensity
+                                : 0.05;
+
+                        vibrato = new Tone.Vibrato(vibFreq, vibIntensity);
                         chainNodes.push(vibrato);
-                        effectsToDispose.push(vibrato);
+                        registerTransientNode(effectsToDispose, vibrato);
                     }
 
                     if (paramsEffects.doDistortion) {
                         distortion = new Tone.Distortion(paramsEffects.distortionAmount);
                         chainNodes.push(distortion);
-                        effectsToDispose.push(distortion);
+                        registerTransientNode(effectsToDispose, distortion);
                     }
 
                     if (paramsEffects.doTremolo) {
@@ -2016,7 +2407,7 @@ function Synth() {
                         }).start();
 
                         chainNodes.push(tremolo);
-                        effectsToDispose.push(tremolo);
+                        registerTransientNode(effectsToDispose, tremolo);
                     }
 
                     if (paramsEffects.doPhaser) {
@@ -2027,7 +2418,7 @@ function Synth() {
                         });
 
                         chainNodes.push(phaser);
-                        effectsToDispose.push(phaser);
+                        registerTransientNode(effectsToDispose, phaser);
                     }
 
                     if (paramsEffects.doChorus) {
@@ -2038,7 +2429,7 @@ function Synth() {
                         });
 
                         chainNodes.push(chorus);
-                        effectsToDispose.push(chorus);
+                        registerTransientNode(effectsToDispose, chorus);
                     }
 
                     if (paramsEffects.doPartials) {
@@ -2073,12 +2464,16 @@ function Synth() {
                         // for each note.
                         const obj = [];
                         for (let i = 0; i < paramsEffects["neighborArgNote1"].length; i++) {
-                            const note1 = normalizeNoteAccidentals(
+                            let note1 = normalizeNoteAccidentals(
                                 paramsEffects["neighborArgNote1"][i]
                             );
-                            const note2 = normalizeNoteAccidentals(
+                            let note2 = normalizeNoteAccidentals(
                                 paramsEffects["neighborArgNote2"][i]
                             );
+                            if (cents) {
+                                note1 = detune(note1);
+                                note2 = detune(note2);
+                            }
                             obj.push(
                                 { time: 0, note: note1, duration: firstTwoBeats },
                                 { time: firstTwoBeats, note: note2, duration: firstTwoBeats },
@@ -2089,15 +2484,54 @@ function Synth() {
                         neighbor = new Tone.Part((time, value) => {
                             synth.triggerAttackRelease(value.note, value.duration, time);
                         }, obj).start();
-                        effectsToDispose.push(neighbor);
+                        registerTransientNode(effectsToDispose, neighbor);
                     }
                 }
 
-                synth.chain(...chainNodes, Tone.Destination);
+                const timerManager =
+                    this._timerManager ||
+                    (this.activity && this.activity.logo && this.activity.logo._timerManager);
+                const cleanupFn = () => {
+                    try {
+                        // Dispose of effects
+                        effectsToDispose.forEach(disposeTransientNode);
 
-                if (!paramsEffects.doNeighbor) {
+                        // Dispose of filters
+                        if (temp_filters.length > 0) {
+                            temp_filters.forEach(disposeTransientNode);
+                        }
+
+                        // Re-establish the dry path only when no other effects chain
+                        // is still active on this synth; otherwise the direct
+                        // connection would bypass the in-flight chain.
+                        const remaining = (_effectsInFlight.get(synth) || 1) - 1;
+                        _effectsInFlight.set(synth, remaining);
+                        if (
+                            this._instrumentEpoch === epoch &&
+                            remaining === 0 &&
+                            synth &&
+                            typeof synth.toDestination === "function"
+                        ) {
+                            try {
+                                synth.disconnect();
+                            } catch (_) {
+                                // Already disconnected — safe to ignore.
+                            }
+                            synth.connect(_routedOutput.get(synth) || output);
+                        }
+                    } catch (e) {
+                        console.debug("Error disposing effects:", e);
+                    }
+                };
+
+                synth.chain(...chainNodes, output);
+
+                if (!paramsEffects || !paramsEffects.doNeighbor) {
                     if (setNote !== undefined && setNote) {
-                        if (this._instrumentEpoch !== epoch) return;
+                        if (this._instrumentEpoch !== epoch) {
+                            cleanupFn();
+                            return;
+                        }
                         if (synth.oscillator !== undefined) {
                             synth.setNote(notes);
                         } else if (synth.voices !== undefined) {
@@ -2117,45 +2551,6 @@ function Synth() {
                     }
                 }
 
-                const timerManager =
-                    this._timerManager ||
-                    (this.activity && this.activity.logo && this.activity.logo._timerManager);
-                const cleanupFn = () => {
-                    try {
-                        // Dispose of effects
-                        effectsToDispose.forEach(effect => {
-                            if (effect && typeof effect.dispose === "function") {
-                                effect.dispose();
-                            }
-                        });
-
-                        // Dispose of filters
-                        if (temp_filters.length > 0) {
-                            temp_filters.forEach(filter => {
-                                if (filter && typeof filter.dispose === "function") {
-                                    filter.dispose();
-                                }
-                            });
-                        }
-
-                        // Re-establish the dry path only when no other effects chain
-                        // is still active on this synth; otherwise the direct
-                        // connection would bypass the in-flight chain.
-                        const remaining = (_effectsInFlight.get(synth) || 1) - 1;
-                        _effectsInFlight.set(synth, remaining);
-                        if (remaining === 0 && synth && typeof synth.toDestination === "function") {
-                            try {
-                                synth.disconnect();
-                            } catch (_) {
-                                // Already disconnected — safe to ignore.
-                            }
-                            synth.toDestination();
-                        }
-                    } catch (e) {
-                        console.debug("Error disposing effects:", e);
-                    }
-                };
-
                 // Schedule cleanup after the note duration.
                 // A 500 ms safety buffer is added beyond the note duration to prevent
                 // premature disposal caused by audio-clock drift or scheduler jitter,
@@ -2173,21 +2568,18 @@ function Synth() {
         } catch (e) {
             console.error("Error in _performNotes:", e);
             // Clean up any created effects/filters on error
-            effectsToDispose.forEach(effect => {
-                if (effect && typeof effect.dispose === "function") {
-                    effect.dispose();
-                }
-            });
-            temp_filters.forEach(filter => {
-                if (filter && typeof filter.dispose === "function") {
-                    filter.dispose();
-                }
-            });
+            effectsToDispose.forEach(disposeTransientNode);
+            temp_filters.forEach(disposeTransientNode);
 
             const remaining = (_effectsInFlight.get(synth) || 1) - 1;
             _effectsInFlight.set(synth, remaining);
-            if (remaining === 0 && synth && typeof synth.toDestination === "function") {
-                synth.toDestination();
+            if (
+                this._instrumentEpoch === epoch &&
+                remaining === 0 &&
+                synth &&
+                typeof synth.toDestination === "function"
+            ) {
+                synth.connect(_routedOutput.get(synth) || output);
             }
         }
     };
@@ -2217,6 +2609,42 @@ function Synth() {
         }
     };
 
+    /**
+     * Moves a synth onto the given output, dropping its previous route. Does
+     * nothing if it already plays there, so it is cheap to call before every
+     * note. While an effects chain owns the synth, the move waits for the
+     * chain's cleanup.
+     * @function
+     * @memberof Synth
+     * @param {Tone.ToneAudioNode} synth - The instrument to route.
+     * @param {Tone.ToneAudioNode} output - The node to play into, e.g. a panner.
+     * @returns {Tone.ToneAudioNode} The same synth.
+     */
+    this.routeInstrument = (synth, output) => {
+        const current = _routedOutput.get(synth);
+        if (current === output) {
+            return synth;
+        }
+
+        _routedOutput.set(synth, output);
+        if ((_effectsInFlight.get(synth) || 0) > 0) {
+            return synth;
+        }
+
+        // A synth that was never routed plays into Tone.Destination (see loadSynth).
+        const previous = current || Tone.Destination;
+        if (previous !== output) {
+            try {
+                synth.disconnect(previous);
+            } catch (e) {
+                // Not connected there.
+            }
+        }
+
+        synth.connect(output);
+        return synth;
+    };
+
     // Generalised version of 'trigger and 'triggerwitheffects' functions
     /**
      * Triggers notes on a specified turtle with the given parameters.
@@ -2230,6 +2658,7 @@ function Synth() {
      * @param {Object|null} paramsFilters - Parameters for filters.
      * @param {boolean} setNote - Indicates whether to set the note on the synth.
      * @param {number} future - The time in the future when the notes should be played.
+     * @param {Tone.ToneAudioNode} [output] - The node to play into, e.g. the turtle's panner.
      */
     this.trigger = async (
         turtle,
@@ -2239,7 +2668,8 @@ function Synth() {
         paramsEffects,
         paramsFilters,
         setNote,
-        future
+        future,
+        output
     ) => {
         // Capture the current instrument epoch to detect disposal during async operations
         const epoch = this._instrumentEpoch;
@@ -2255,11 +2685,15 @@ function Synth() {
                 // If it is STILL suspended after 2 seconds, it is definitely blocked
                 if (Tone.context.state !== "running" && !window.hasShownAudioWarning) {
                     window.hasShownAudioWarning = true;
-                    alert(
-                        _(
-                            "⚠️ Sound is disabled!\n\nPlease check your browser settings (Site Settings > Sound) to allow audio for Music Blocks."
-                        )
+                    const notice = _(
+                        "⚠️ Sound is disabled!\n\nPlease check your browser settings (Site Settings > Sound) to allow audio for Music Blocks."
                     );
+
+                    if (window.MBDialog && typeof window.MBDialog.alert === "function") {
+                        window.MBDialog.alert(notice);
+                    } else {
+                        alert(notice);
+                    }
                 }
             }, 2000);
         }
@@ -2304,29 +2738,15 @@ function Synth() {
             if (instrumentName in instruments[turtle]) {
                 tempSynth = instruments[turtle][instrumentName];
                 flag = instrumentsSource[instrumentName][0];
-                if (flag === 1 || flag === 2) {
-                    const sampleName = instrumentsSource[instrumentName][1];
-
-                    // Check if there's a cent adjustment for this sample
-                    if (
-                        flag === 2 &&
-                        this.sampleCentAdjustments &&
-                        this.sampleCentAdjustments[sampleName]
-                    ) {
-                        const centAdjustment = this.sampleCentAdjustments[sampleName];
-                        // Apply cent adjustment to playback rate
-                        // Formula: playbackRate = 2^(cents/1200)
-                        const playbackRate = Math.pow(2, centAdjustment / 1200);
-                        if (tempSynth && tempSynth.playbackRate) {
-                            tempSynth.playbackRate.value = playbackRate;
-                        }
-                    }
-                }
             }
 
             // Get note values as per the source of the synth.
             if (future === undefined) {
                 future = 0.0;
+            }
+
+            if (!output) {
+                output = Tone.Destination;
             }
 
             // Ensure the requested instrument is properly initialized. It may be
@@ -2346,13 +2766,23 @@ function Synth() {
 
                 tempSynth = instruments[turtle][instrumentName];
                 flag = instrumentsSource[instrumentName] ? instrumentsSource[instrumentName][0] : 0;
+            }
 
-                // Wait for the sample buffer to finish decoding so the reloaded
-                // instrument is audible on the first trigger after a Stop.
-                // Tone.js exposes buffer readiness as a boolean `loaded` flag (it
-                // is not a promise), so wait on the global download queue, like
-                // _performNotes() does, when the sample is not ready yet.
-                if (tempSynth && typeof tempSynth.loaded === "boolean" && !tempSynth.loaded) {
+            // Wait for the sample buffer to finish decoding so the sample is
+            // audible on the first trigger. This also covers a URL player that
+            // was registered before its download finished: start() throws while
+            // the buffer is not loaded. A URL sample waits on its own load
+            // promise, so an unrelated failing or stalled download cannot break
+            // it; other samples fall back to Tone's download queue. Re-check
+            // after waiting, because a second loadSynth() for the same URL can
+            // replace the player in the meantime.
+            while (tempSynth && typeof tempSynth.loaded === "boolean" && !tempSynth.loaded) {
+                const waitingFor = tempSynth;
+                let ready = true;
+                const ownReady = _sampleReady.get(waitingFor);
+                if (ownReady) {
+                    ready = await ownReady;
+                } else {
                     try {
                         await Tone.ToneAudioBuffer.loaded();
                     } catch (e) {
@@ -2360,14 +2790,33 @@ function Synth() {
                     }
                 }
 
-                // Apply any cent adjustment to the freshly loaded sample
-                if (flag === 2 && tempSynth && tempSynth.playbackRate) {
-                    const sampleName = instrumentsSource[instrumentName][1];
-                    if (this.sampleCentAdjustments && this.sampleCentAdjustments[sampleName]) {
-                        const centAdjustment = this.sampleCentAdjustments[sampleName];
-                        const playbackRate = Math.pow(2, centAdjustment / 1200);
-                        tempSynth.playbackRate.value = playbackRate;
+                if (!ready) {
+                    // This sample's own download failed; do not start an empty buffer.
+                    return;
+                }
+
+                if (this._instrumentEpoch !== epoch) {
+                    return; // Exit gracefully - instruments were disposed
+                }
+
+                const current = instruments[turtle][instrumentName];
+                if (!current) {
+                    return; // Exit gracefully - the instrument is gone
+                }
+
+                if (current !== waitingFor) {
+                    // Wait for the player that replaced it as well.
+                    tempSynth = current;
+                    flag = instrumentsSource[instrumentName]
+                        ? instrumentsSource[instrumentName][0]
+                        : 0;
+                } else if (!current.loaded) {
+                    // This one will not load any further. A URL sample is
+                    // dropped; other samples are still tried, as before.
+                    if (ownReady) {
+                        return;
                     }
+                    break;
                 }
             }
 
@@ -2375,6 +2824,8 @@ function Synth() {
             if (!tempSynth || !instruments[turtle] || !instruments[turtle][instrumentName]) {
                 return; // Exit gracefully - synth is no longer available
             }
+
+            this.routeInstrument(tempSynth, output);
 
             switch (flag) {
                 case 1: // drum
@@ -2399,13 +2850,15 @@ function Synth() {
                 case 2: // voice sample
                     this._trackVoice(turtle, tempSynth);
                     await this._performNotes(
-                        tempSynth.toDestination(),
+                        tempSynth,
                         notes,
                         beatValue,
                         paramsEffects,
                         paramsFilters,
                         setNote,
-                        future
+                        future,
+                        output,
+                        this.sampleCentAdjustments[instrumentsSource[instrumentName][1]]
                     );
                     break;
                 case 3: // builtin synth
@@ -2415,30 +2868,33 @@ function Synth() {
 
                     this._trackVoice(turtle, tempSynth);
                     await this._performNotes(
-                        tempSynth.toDestination(),
+                        tempSynth,
                         tempNotes,
                         beatValue,
                         paramsEffects,
                         paramsFilters,
                         setNote,
-                        future
+                        future,
+                        output
                     );
                     break;
-                case 4:
+                case 4: // noise
                     this._trackVoice(turtle, tempSynth);
-                    tempSynth.triggerAttackRelease("c2", beatValue, Tone.now() + future);
+                    // A NoiseSynth has no pitch: it takes (duration, time).
+                    tempSynth.triggerAttackRelease(beatValue, Tone.now() + future);
                     break;
                 case 0: // default synth
                 default:
                     this._trackVoice(turtle, tempSynth);
                     await this._performNotes(
-                        tempSynth.toDestination(),
+                        tempSynth,
                         tempNotes,
                         beatValue,
                         paramsEffects,
                         paramsFilters,
                         setNote,
-                        future
+                        future,
+                        output
                     );
                     break;
             }
@@ -2471,6 +2927,7 @@ function Synth() {
                 instruments[turtle][instrumentName].stop();
                 break;
             default:
+                // eslint-disable-next-line eqeqeq -- loose on purpose, catches null and undefined
                 if (note == undefined) {
                     instruments[turtle][instrumentName].triggerRelease();
                 } else {
@@ -2487,6 +2944,7 @@ function Synth() {
         const flag = instrumentsSource[instrumentName][0];
         const now = Tone.now();
         const loopA = new Tone.Loop(time => {
+            // eslint-disable-next-line eqeqeq -- flag comes from instrumentsSource and may be "1"
             if (flag == 1) {
                 this.setVolume(turtle, instrumentName, velocity * 100);
                 instruments[turtle][instrumentName].start();
@@ -2503,6 +2961,23 @@ function Synth() {
         this.transport.stop();
     };
 
+    /**
+     * Calculates the calibrated volume in decibels for a given instrument and volume level.
+     * As per #1697, adjusts the volume for instruments defined in DEFAULTSYNTHVOLUME.
+     * @function
+     * @memberof Synth
+     * @param {string} instrumentName - The name of the instrument.
+     * @param {number} volume - The volume level (0 to 100).
+     * @returns {number} The volume level in decibels.
+     */
+    this.calculateInstrumentVolumeDb = (
+        instrumentName,
+        volume,
+        resolveFn = this.resolveInstrumentName
+    ) => calculateInstrumentVolumeDb(instrumentName, volume, resolveFn);
+
+    this.getCalibratedVolumeDb = this.calculateInstrumentVolumeDb;
+
     this.rampTo = (turtle, instrumentName, oldVol, volume, rampTime) => {
         // guard invalid UI/programmatic input (audio boundary safety)
         volume = clampNumber(volume, 0, 100);
@@ -2512,26 +2987,15 @@ function Synth() {
         )
             return;
 
-        let nv;
-        if (instrumentName in DEFAULTSYNTHVOLUME) {
-            const sv = DEFAULTSYNTHVOLUME[instrumentName];
-            if (volume > 50) {
-                const d = 100 - sv;
-                nv = ((volume - 50) / 50) * d + sv;
-            } else {
-                nv = (volume / 50) * sv;
-            }
-        } else {
-            nv = volume;
+        // An instrument that is not loaded yet, such as a drum after Stop, gets the volume when
+        // it loads. Ramping another instrument instead would move the wrong sound.
+        if (!(instrumentName in instruments[turtle])) {
+            this.setVolume(turtle, instrumentName, volume);
+            return;
         }
 
-        const gain = Math.max(0.0001, nv / 100);
-        const db = Tone.gainToDb(gain);
-
-        let synth = instruments[turtle]["electronic synth"];
-        if (instrumentName in instruments[turtle]) {
-            synth = instruments[turtle][instrumentName];
-        }
+        const db = this.calculateInstrumentVolumeDb(instrumentName, volume);
+        const synth = instruments[turtle][instrumentName];
 
         console.debug(
             "Crescendo(decibels)",
@@ -2575,25 +3039,33 @@ function Synth() {
     this.setVolume = (turtle, instrumentName, volume) => {
         // Resolve instrumentName to internal key
         instrumentName = this.resolveInstrumentName(instrumentName);
-        // guard invalid UI/programmatic input (audio boundary safety)
-        volume = clampNumber(volume, 0, 100);
-        // We pass in volume as a number from 0 to 100.
-        // As per #1697, we adjust the volume of some instruments.
-        let nv;
-        if (instrumentName in DEFAULTSYNTHVOLUME) {
-            const sv = DEFAULTSYNTHVOLUME[instrumentName];
-            if (volume > 50) {
-                const d = 100 - sv;
-                nv = ((volume - 50) / 50) * d + sv;
-            } else {
-                nv = (volume / 50) * sv;
-            }
-        } else {
-            nv = volume;
-        }
+        // Instruments are disposed after every run and loaded again on first use, so
+        // remember the volume for loadSynth() to apply if this one is not loaded yet.
+        if (!this._requestedVolumes[turtle]) this._requestedVolumes[turtle] = {};
+        this._requestedVolumes[turtle][instrumentName] = volume;
+        this._applyVolume(turtle, instrumentName, volume);
+    };
 
-        const gain = Math.max(0.0001, nv / 100);
-        const db = Tone.gainToDb(gain);
+    /**
+     * Forgets every volume asked for an instrument. The master volume sets all instruments to
+     * one level, so a later load should take that level, not a volume asked for before it.
+     * @function
+     * @memberof Synth
+     */
+    this.clearRequestedVolumes = () => {
+        this._requestedVolumes = {};
+    };
+
+    /**
+     * Ramps a loaded instrument to a volume without remembering it as a requested volume.
+     * @function
+     * @memberof Synth
+     * @param {string} turtle - The name of the turtle.
+     * @param {string} instrumentName - The resolved name of the instrument.
+     * @param {number} volume - The volume level (0 to 100).
+     */
+    this._applyVolume = (turtle, instrumentName, volume) => {
+        const db = this.calculateInstrumentVolumeDb(instrumentName, volume);
         if (instrumentName in instruments[turtle]) {
             const synth = instruments[turtle][instrumentName];
             // Do not schedule a ramp if volume didn't actually change to avoid "flutter" buzz
@@ -2635,38 +3107,192 @@ function Synth() {
     };
 
     /**
-     * Starts Recording
+     * Returns the output to the level it sits at on a fresh load.
+     *
+     * DEFAULTVOLUME is the resting value of the master volume stack but it is not the resting
+     * value of the output: running it through the gain curve above lands on -6 dB whereas an
+     * untouched destination is at 0 dB. A project that never sets a volume has to sound the same
+     * after a reset as it does on a fresh load so the level is restored directly.
+     *
+     * @function
+     * @memberof Synth
+     * @returns {void}
+     */
+    this.resetMasterVolume = () => {
+        Tone.Destination.volume.rampTo(0, 0.01);
+    };
+
+    this._recordingSessionId = 0;
+    this._recordingStartPromise = null;
+    this._stopPromiseBySession = new Map();
+    this._cancelledSessions = new Set();
+
+    /**
+     * Checks if a recording startup is currently in progress
+     * @function
+     * @memberof Synth
+     * @returns {boolean}
+     */
+    this.isRecordingStarting = () => {
+        return Boolean(this._recordingStartPromise);
+    };
+
+    const _disposeRecordingAnalyser = () => {
+        if (this.analyser) {
+            try {
+                if (this.mic && typeof this.mic.disconnect === "function") {
+                    this.mic.disconnect(this.analyser);
+                }
+            } catch (e) {
+                logRecordingDebug("Error disconnecting analyser:", e);
+            }
+            try {
+                if (typeof this.analyser.dispose === "function") {
+                    this.analyser.dispose();
+                }
+            } catch (e) {
+                logRecordingDebug("Error disposing analyser:", e);
+            }
+            this.analyser = null;
+        }
+    };
+
+    const _disposeSessionResources = (analyser, mic, recorder, sessionToken) => {
+        if (analyser) {
+            try {
+                if (mic && typeof mic.disconnect === "function") {
+                    mic.disconnect(analyser);
+                }
+            } catch (e) {
+                logRecordingDebug("Error disconnecting analyser:", e);
+            }
+            try {
+                if (typeof analyser.dispose === "function") {
+                    analyser.dispose();
+                }
+            } catch (e) {
+                logRecordingDebug("Error disposing analyser:", e);
+            }
+        }
+        if (mic) {
+            try {
+                if (typeof mic.close === "function") {
+                    mic.close();
+                }
+            } catch (e) {
+                logRecordingDebug("Error closing mic:", e);
+            }
+            try {
+                if (typeof mic.dispose === "function") {
+                    mic.dispose();
+                }
+            } catch (e) {
+                logRecordingDebug("Error disposing mic:", e);
+            }
+        }
+        if (recorder) {
+            try {
+                if (typeof recorder.stop === "function" && recorder.state === "started") {
+                    recorder.stop();
+                }
+            } catch (e) {
+                logRecordingDebug("Error stopping recorder in cleanup:", e);
+            }
+            try {
+                if (typeof recorder.dispose === "function") {
+                    recorder.dispose();
+                }
+            } catch (e) {
+                logRecordingDebug("Error disposing sampler recorder:", e);
+            }
+        }
+        if (this._recordingSessionId === sessionToken) {
+            this.micRecorder = null;
+            this.mic = null;
+            this.analyser = null;
+        }
+    };
+
+    /**
+     * Starts Recording (Sampler microphone capture)
      * @function
      * @memberof Synth
      */
     this.startRecording = async () => {
-        await Tone.start();
-
-        if (this.mic) {
-            this.mic.close();
-            if (typeof this.mic.dispose === "function") {
-                this.mic.dispose();
-            }
-            this.mic = null;
+        if (this.micRecorder && this.micRecorder.state === "started") {
+            return;
         }
-        if (this.recorder) {
-            if (typeof this.recorder.dispose === "function") {
-                this.recorder.dispose();
-            }
-            this.recorder = null;
+        if (this._recordingStartPromise) {
+            return await this._recordingStartPromise;
         }
 
-        this.mic = new Tone.UserMedia();
-        this.recorder = new Tone.Recorder();
-        await this.mic
-            .open()
-            .then(() => {
-                this.mic.connect(this.recorder);
-                this.recorder.start();
-            })
-            .catch(error => {
-                console.error(error);
-            });
+        const startTask = (async () => {
+            const currentSession = ++this._recordingSessionId;
+            _disposeSessionResources(this.analyser, this.mic, this.micRecorder, currentSession);
+
+            let mic = null;
+            let recorder = null;
+
+            const abortIfCancelled = () => {
+                if (
+                    this._recordingSessionId !== currentSession ||
+                    this._cancelledSessions.has(currentSession)
+                ) {
+                    const err = new Error("Recording start cancelled");
+                    err.name = "AbortError";
+                    throw err;
+                }
+            };
+
+            try {
+                mic = new Tone.UserMedia();
+                // Separate from this.recorder, which "save as wav" uses.
+                recorder = new Tone.Recorder();
+
+                await Tone.start();
+                abortIfCancelled();
+
+                await mic.open();
+                abortIfCancelled();
+
+                if (typeof mic.connect === "function") {
+                    mic.connect(recorder);
+                }
+                abortIfCancelled();
+
+                if (typeof recorder.start === "function") {
+                    recorder.start();
+                }
+                abortIfCancelled();
+
+                this.mic = mic;
+                this.micRecorder = recorder;
+            } catch (err) {
+                _disposeSessionResources(null, mic, recorder, currentSession);
+                if (this._recordingSessionId === currentSession) {
+                    this.mic = null;
+                    this.micRecorder = null;
+                    this.analyser = null;
+                }
+                if (err && err.name === "AbortError") {
+                    logRecordingDebug("Recording startup cancelled");
+                } else {
+                    logRecordingDebug("Failed to start recording:", err);
+                }
+                throw err;
+            } finally {
+                this._cancelledSessions.delete(currentSession);
+            }
+        })();
+
+        this._recordingStartPromise = startTask;
+        try {
+            await startTask;
+        } finally {
+            if (this._recordingStartPromise === startTask) {
+                this._recordingStartPromise = null;
+            }
+        }
     };
 
     const _disposeRecordingPlayer = () => {
@@ -2707,29 +3333,111 @@ function Synth() {
         }
     };
 
+    const _blobToDataURL = blob =>
+        new Promise(resolve => {
+            if (typeof FileReader === "undefined" || !blob || typeof blob !== "object") {
+                resolve(null);
+                return;
+            }
+            try {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    resolve(typeof reader.result === "string" ? reader.result : null);
+                };
+                reader.onerror = () => {
+                    logRecordingDebug("Error converting recording blob to data URL:", reader.error);
+                    resolve(null);
+                };
+                reader.readAsDataURL(blob);
+            } catch (e) {
+                logRecordingDebug("Error reading recording blob as data URL:", e);
+                resolve(null);
+            }
+        });
+
     /**
-     * Stops Recording
+     * Stops Recording (Sampler microphone capture)
      * @function
      * @memberof Synth
      */
     this.stopRecording = async () => {
-        if (!this.recorder || !this.mic) {
+        if (this._recordingStartPromise) {
+            this._cancelledSessions.add(this._recordingSessionId);
+            this._recordingSessionId++;
+            this._recordingStartPromise = null;
+        }
+        const currentSession = this._recordingSessionId;
+        if (this._stopPromiseBySession.has(currentSession)) {
+            try {
+                return await this._stopPromiseBySession.get(currentSession);
+            } catch (e) {
+                return null;
+            }
+        }
+
+        if (!this.micRecorder && !this.mic) {
             return null;
         }
+
         _disposeRecordingPlayer();
         _revokeRecordingURL();
-        this.recording = await this.recorder.stop();
-        this.mic.close();
-        if (typeof this.mic.dispose === "function") {
-            this.mic.dispose();
-        }
+        this.audioDataURL = null;
+
+        const currentRecorder = this.micRecorder;
+        const currentMic = this.mic;
+        const currentAnalyser = this.analyser;
+
+        this.micRecorder = null;
         this.mic = null;
-        if (typeof this.recorder.dispose === "function") {
-            this.recorder.dispose();
+        this.analyser = null;
+
+        const stopTask = (async () => {
+            let blob = null;
+            try {
+                if (currentRecorder && typeof currentRecorder.stop === "function") {
+                    blob = await currentRecorder.stop();
+                }
+            } catch (e) {
+                logRecordingDebug("Error stopping sampler recorder:", e);
+            } finally {
+                _disposeSessionResources(
+                    currentAnalyser,
+                    currentMic,
+                    currentRecorder,
+                    currentSession
+                );
+            }
+
+            if (blob) {
+                let sessionAudioURL = null;
+                if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+                    try {
+                        sessionAudioURL = URL.createObjectURL(blob);
+                    } catch (e) {
+                        logRecordingDebug("Error creating recording URL:", e);
+                    }
+                }
+                const sessionAudioDataURL = await _blobToDataURL(blob);
+                if (currentSession === this._recordingSessionId) {
+                    this.recording = blob;
+                    this.audioURL = sessionAudioURL;
+                    this.audioDataURL = sessionAudioDataURL;
+                    return this.audioURL;
+                }
+                if (sessionAudioURL && typeof URL.revokeObjectURL === "function") {
+                    URL.revokeObjectURL(sessionAudioURL);
+                }
+                return null;
+            }
+            return null;
+        })();
+
+        this._stopPromiseBySession.set(currentSession, stopTask);
+        try {
+            return await stopTask;
+        } finally {
+            this._stopPromiseBySession.delete(currentSession);
         }
-        this.recorder = null;
-        this.audioURL = URL.createObjectURL(this.recording);
-        return this.audioURL;
     };
 
     /**
@@ -2739,7 +3447,8 @@ function Synth() {
      */
     this.playRecording = async onEnded => {
         _disposeRecordingPlayer();
-        if (!this.audioURL) {
+        const recordingSrc = this.audioURL || this.audioDataURL;
+        if (!recordingSrc) {
             if (typeof onEnded === "function") {
                 onEnded();
             }
@@ -2770,7 +3479,7 @@ function Synth() {
         if ("onended" in this.player) {
             this.player.onended = handleEnded;
         }
-        await this.player.load(this.audioURL);
+        await this.player.load(recordingSrc);
         this.player.start();
         if (this.player.buffer && this.player.buffer.duration) {
             const durationMs = Math.ceil(this.player.buffer.duration * 1000) + 100;
@@ -2793,12 +3502,11 @@ function Synth() {
      * @memberof Synth
      */
     this.LiveWaveForm = () => {
-        if (this.analyser) {
-            this.mic.disconnect(this.analyser);
-            this.analyser.dispose();
-        }
+        _disposeRecordingAnalyser();
         this.analyser = new Tone.Analyser("waveform", 8192);
-        this.mic.connect(this.analyser);
+        if (this.mic && typeof this.mic.connect === "function") {
+            this.mic.connect(this.analyser);
+        }
     };
 
     /**
@@ -2807,1139 +3515,15 @@ function Synth() {
      * @memberof Synth
      */
     this.getWaveFormValues = () => {
+        if (
+            !this.analyser ||
+            this.analyser.disposed ||
+            typeof this.analyser.getValue !== "function"
+        ) {
+            return null;
+        }
         const values = this.analyser.getValue();
         return values;
-    };
-
-    /**
-     * Starts the tuner by initializing microphone input
-     * @returns {Promise<void>}
-     */
-    this.startTuner = async () => {
-        const getSafeActivity = () => {
-            try {
-                if (
-                    typeof window !== "undefined" &&
-                    window.ActivityContext &&
-                    typeof window.ActivityContext.getActivity === "function"
-                ) {
-                    return window.ActivityContext.getActivity();
-                }
-            } catch (e) {
-                // Fall through to warning below.
-            }
-
-            // In practice this runs in the browser; keep a safe fallback for tests.
-            try {
-                if (typeof module !== "undefined" && module.exports) {
-                    const ctx = require("../activity-context");
-                    if (ctx && typeof ctx.getActivity === "function") {
-                        return ctx.getActivity();
-                    }
-                }
-            } catch (e) {
-                // Ignore.
-            }
-
-            console.warn("Activity not ready yet in synthutils");
-            return null;
-        };
-
-        // No fake globals: if Activity isn't ready, fail fast.
-        const activity = getSafeActivity();
-        if (!activity) return;
-
-        // Initialize wheelnav if not already done
-        if (typeof wheelnav !== "function") {
-            console.warn("Wheelnav library not found, attempting to load it");
-            // Try to load wheelnav dynamically
-            const wheelnavScript = document.createElement("script");
-            wheelnavScript.src = "lib/wheelnav/wheelnav.min.js";
-            document.head.appendChild(wheelnavScript);
-
-            // Wait for wheelnav to load
-            await new Promise(resolve => {
-                wheelnavScript.onload = resolve;
-            });
-        }
-
-        // Initialize Raphael if not already done (required by wheelnav)
-        if (typeof Raphael !== "function") {
-            console.warn("Raphael library not found, attempting to load it");
-            // Try to load Raphael dynamically
-            const raphaelScript = document.createElement("script");
-            raphaelScript.src = "lib/raphael.min.js";
-            document.head.appendChild(raphaelScript);
-
-            // Wait for Raphael to load
-            await new Promise(resolve => {
-                raphaelScript.onload = resolve;
-            });
-        }
-
-        // Start audio context
-        await Tone.start();
-
-        // Initialize synth for preview
-        if (!instruments[0]) {
-            instruments[0] = {};
-        }
-        if (!instruments[0]["electronic synth"]) {
-            this.createDefaultSynth(0);
-            await this.loadSynth(0, "electronic synth");
-            this.setVolume(0, "electronic synth", 50); // Set to 50% volume
-        }
-
-        // Rest of the tuner initialization code
-        if (this.tunerMic) {
-            this.tunerMic.close();
-        }
-
-        await Tone.start();
-        this.tunerMic = new Tone.UserMedia();
-        await this.tunerMic.open();
-
-        this.tunerAnalyser = new Tone.Analyser("waveform", 2048);
-        this.tunerMic.connect(this.tunerAnalyser);
-        this._tunerActive = true;
-        this._tunerSegments = null;
-        if (this._tunerRafId !== null && typeof cancelAnimationFrame === "function") {
-            cancelAnimationFrame(this._tunerRafId);
-        }
-        this._tunerRafId = null;
-
-        const YIN = (sampleRate, bufferSize = 2048, threshold = 0.1) => {
-            // Low-Pass Filter to remove high-frequency noise
-            const lowPassFilter = (buffer, cutoff = 500) => {
-                const alpha = (2 * Math.PI * cutoff) / sampleRate;
-                return buffer.map((sample, i, arr) =>
-                    i > 0 ? alpha * sample + (1 - alpha) * arr[i - 1] : sample
-                );
-            };
-
-            // Autocorrelation Function
-            const autocorrelation = buffer =>
-                buffer.map((_, lag) =>
-                    buffer
-                        .slice(0, buffer.length - lag)
-                        .reduce((sum, value, index) => sum + value * buffer[index + lag], 0)
-                );
-
-            // Difference Function
-            const difference = buffer => {
-                const autocorr = autocorrelation(buffer);
-                return autocorr.map((_, tau) => autocorr[0] + autocorr[tau] - 2 * autocorr[tau]);
-            };
-
-            // Cumulative Mean Normalized Difference Function
-            const cumulativeMeanNormalizedDifference = diff => {
-                let runningSum = 0;
-                return diff.map((value, tau) => {
-                    runningSum += value;
-                    return tau === 0 ? 1 : value / (runningSum / tau);
-                });
-            };
-
-            // Absolute Threshold Function
-            const absoluteThreshold = cmnDiff => {
-                for (let tau = 2; tau < cmnDiff.length; tau++) {
-                    if (cmnDiff[tau] < threshold) {
-                        while (tau + 1 < cmnDiff.length && cmnDiff[tau + 1] < cmnDiff[tau]) {
-                            tau++;
-                        }
-                        return tau;
-                    }
-                }
-                return -1;
-            };
-
-            // Parabolic Interpolation (More precision)
-            const parabolicInterpolation = (cmnDiff, tau) => {
-                const x0 = tau < 1 ? tau : tau - 1;
-                const x2 = tau + 1 < cmnDiff.length ? tau + 1 : tau;
-
-                if (x0 === tau) return cmnDiff[tau] <= cmnDiff[x2] ? tau : x2;
-                if (x2 === tau) return cmnDiff[tau] <= cmnDiff[x0] ? tau : x0;
-
-                const s0 = cmnDiff[x0],
-                    s1 = cmnDiff[tau],
-                    s2 = cmnDiff[x2];
-                const adjustment = ((x2 - x0) * (s0 - s2)) / (2 * (s0 - 2 * s1 + s2));
-
-                return tau + adjustment;
-            };
-
-            // Main Pitch Detection Function
-            return buffer => {
-                buffer = lowPassFilter(buffer, 300);
-                const diff = difference(buffer);
-                const cmnDiff = cumulativeMeanNormalizedDifference(diff);
-                const tau = absoluteThreshold(cmnDiff);
-
-                if (tau === -1) return -1;
-
-                const tauInterp = parabolicInterpolation(cmnDiff, tau);
-                return sampleRate / tauInterp;
-            };
-        };
-
-        this.detectPitch = YIN(Tone.context.sampleRate);
-        let tunerMode = "chromatic"; // Add mode state
-        let targetPitch = { note: "A4", frequency: 440 }; // Default target pitch
-
-        const updatePitch = () => {
-            if (!this._tunerActive) return;
-
-            const tunerContainer = document.getElementById("tunerContainer");
-            if (!tunerContainer || !this.tunerAnalyser || !this.detectPitch) {
-                this._tunerActive = false;
-                this._tunerRafId = null;
-                return;
-            }
-
-            const buffer = this.tunerAnalyser.getValue();
-            const pitch = this.detectPitch(buffer);
-
-            if (pitch > 0) {
-                let note, cents;
-
-                // Get the current note being played
-                const currentNote = frequencyToNote(pitch);
-
-                if (tunerMode === "chromatic") {
-                    // Chromatic mode - use nearest note
-                    note = currentNote.note;
-                    cents = currentNote.cents;
-                } else {
-                    // Target pitch mode
-                    // Show current note in display but calculate cents from target
-                    note = currentNote.note; // Show the current note being played
-
-                    // Ensure we have valid frequencies before calculation
-                    if (pitch > 0 && targetPitch.frequency > 0) {
-                        // Calculate cents from target frequency
-                        const centsFromTarget = 1200 * Math.log2(pitch / targetPitch.frequency);
-
-                        // Calculate octaves and semitones when far off
-                        const totalSemitones = Math.round(centsFromTarget / 100);
-                        const octaves = Math.floor(Math.abs(totalSemitones) / 12);
-                        const remainingSemitones = Math.abs(totalSemitones) % 12;
-
-                        if (Math.abs(centsFromTarget) >= 100) {
-                            // More than a semitone off - show octaves and semitones
-                            const direction = centsFromTarget > 0 ? "+" : "-";
-                            cents = Math.round(centsFromTarget);
-
-                            // Store the display text for the grey text display
-                            let displayText = direction;
-                            if (octaves > 0) {
-                                displayText += octaves + " octave" + (octaves > 1 ? "s" : "");
-                                if (remainingSemitones > 0) displayText += " ";
-                            }
-                            if (remainingSemitones > 0) {
-                                displayText +=
-                                    remainingSemitones +
-                                    " semitone" +
-                                    (remainingSemitones > 1 ? "s" : "");
-                            }
-                            this.displayText = displayText;
-                        } else {
-                            // Less than a semitone off - show cents
-                            cents = Math.round(centsFromTarget);
-                            this.displayText = `${cents > 0 ? "+" : ""}${cents} cents`;
-                        }
-                    } else {
-                        // If we don't have valid frequencies, set defaults
-                        cents = 0;
-                        this.displayText = "0 cents";
-                    }
-                }
-
-                // Initialize display elements if they don't exist
-                let noteDisplayContainer = document.getElementById("noteDisplayContainer");
-
-                if (!noteDisplayContainer && tunerContainer) {
-                    // Create container
-                    noteDisplayContainer = document.createElement("div");
-                    noteDisplayContainer.id = "noteDisplayContainer";
-                    noteDisplayContainer.style.position = "absolute";
-                    noteDisplayContainer.style.top = "62%";
-                    noteDisplayContainer.style.left = "50%";
-                    noteDisplayContainer.style.transform = "translate(-50%, -50%)";
-                    noteDisplayContainer.style.textAlign = "center";
-                    noteDisplayContainer.style.fontFamily = "Arial, sans-serif";
-                    noteDisplayContainer.style.zIndex = "1000";
-
-                    // Create target note selector (only for target mode)
-                    const targetNoteSelector = document.createElement("div");
-                    targetNoteSelector.id = "targetNoteSelector";
-                    targetNoteSelector.style.position = "absolute";
-                    targetNoteSelector.style.top = "-40px"; // Moved down from -60px
-                    targetNoteSelector.style.left = "50%";
-                    targetNoteSelector.style.transform = "translateX(-50%)";
-                    targetNoteSelector.style.color = "#666666";
-                    targetNoteSelector.style.fontSize = "24px"; // Increased from 16px
-                    targetNoteSelector.style.cursor = "pointer";
-                    targetNoteSelector.style.transition = "opacity 0.2s ease";
-                    targetNoteSelector.style.opacity = "0.7";
-                    targetNoteSelector.textContent = targetPitch.note;
-
-                    // Hover effects
-                    targetNoteSelector.addEventListener("mouseenter", () => {
-                        targetNoteSelector.style.opacity = "1";
-                    });
-
-                    targetNoteSelector.addEventListener("mouseleave", () => {
-                        targetNoteSelector.style.opacity = "0.7";
-                    });
-
-                    // Create the wheel div if it doesn't exist
-                    let wheelDiv = docById("wheelDiv");
-                    if (!wheelDiv) {
-                        wheelDiv = document.createElement("div");
-                        wheelDiv.id = "wheelDiv";
-                        wheelDiv.style.position = "absolute";
-                        wheelDiv.style.display = "none";
-                        wheelDiv.style.zIndex = "1500";
-                        document.body.appendChild(wheelDiv);
-                    }
-
-                    // Click handler to open pie menu
-                    targetNoteSelector.addEventListener("click", () => {
-                        // Only show in target mode
-                        if (tunerMode === "target") {
-                            // Setup parameters for piemenuPitches
-                            const SOLFNOTES = ["ti", "la", "sol", "fa", "mi", "re", "do"];
-                            const NOTENOTES = ["B", "A", "G", "F", "E", "D", "C"];
-                            const SOLFATTRS = ["𝄪", "♯", "♮", "♭", "𝄫"];
-
-                            // Get current note and accidental
-                            let selectedNote = targetPitch.note[0];
-                            let selectedAttr =
-                                targetPitch.note.length > 1 ? targetPitch.note.substring(1) : "♮";
-
-                            // Convert letter note to solfege for initial selection
-                            let selectedSolfege = SOLFNOTES[NOTENOTES.indexOf(selectedNote)];
-
-                            if (selectedAttr === "") {
-                                selectedAttr = "♮";
-                            }
-
-                            try {
-                                // Prepare a non-mutating activity proxy with a local logo fallback
-                                const defaultLogo = {
-                                    synth: {
-                                        createDefaultSynth: () => {},
-                                        loadSynth: () => {},
-                                        setMasterVolume: () => {},
-                                        trigger: () => {},
-                                        inTemperament: "equal"
-                                    },
-                                    errorMsg: msg => {
-                                        console.warn(msg);
-                                    }
-                                };
-
-                                const logo = activity.logo || defaultLogo;
-                                const activityProxy = Object.create(activity);
-                                activityProxy.logo = logo;
-
-                                const tempBlock = {
-                                    container: {
-                                        x: targetNoteSelector.offsetLeft,
-                                        y: targetNoteSelector.offsetTop
-                                    },
-                                    activity: activityProxy,
-                                    blocks: {
-                                        blockList: [
-                                            {
-                                                name: "pitch",
-                                                connections: [null, null],
-                                                value: targetPitch.note,
-                                                container: {
-                                                    x: targetNoteSelector.offsetLeft,
-                                                    y: targetNoteSelector.offsetTop
-                                                }
-                                            }
-                                        ],
-                                        stageClick: false,
-                                        setPitchOctave: () => {},
-                                        findPitchOctave: () => 4,
-                                        turtles: {
-                                            _canvas: {
-                                                width: window.innerWidth,
-                                                height: window.innerHeight
-                                            },
-                                            ithTurtle: i => ({
-                                                singer: {
-                                                    instrumentNames: ["default"]
-                                                }
-                                            })
-                                        }
-                                    },
-                                    connections: [0], // Connect to the pitch block
-                                    value: targetPitch.note,
-                                    text: { text: targetPitch.note },
-                                    updateCache: () => {},
-                                    _exitWheel: null,
-                                    _pitchWheel: null,
-                                    _accidentalsWheel: null,
-                                    _octavesWheel: null,
-                                    piemenuOKtoLaunch: () => true,
-                                    _piemenuExitTime: 0,
-                                    container: {
-                                        x: targetNoteSelector.offsetLeft,
-                                        y: targetNoteSelector.offsetTop,
-                                        setChildIndex: () => {}
-                                    },
-                                    prevAccidental: "♮",
-                                    name: "pitch", // This is needed for pitch preview
-                                    _triggerLock: false // This is needed for pitch preview
-                                };
-
-                                // Add key signature environment (on proxy, not real activity)
-                                activityProxy.KeySignatureEnv = ["C", "major", false];
-
-                                // Make sure wheelDiv is properly positioned and visible
-                                const wheelDiv = docById("wheelDiv");
-                                if (wheelDiv) {
-                                    const rect = targetNoteSelector.getBoundingClientRect();
-                                    wheelDiv.style.position = "absolute";
-                                    wheelDiv.style.left = rect.left - 250 + "px";
-                                    wheelDiv.style.top = rect.top - 250 + "px";
-                                    wheelDiv.style.width = "600px";
-                                    wheelDiv.style.height = "600px";
-                                    wheelDiv.style.zIndex = "1500";
-                                    wheelDiv.style.backgroundColor = "transparent";
-                                    wheelDiv.style.display = "block";
-                                }
-
-                                // Call piemenuPitches with solfege labels but note values
-                                piemenuPitches(
-                                    tempBlock,
-                                    SOLFNOTES,
-                                    NOTENOTES,
-                                    SOLFATTRS,
-                                    selectedSolfege,
-                                    selectedAttr
-                                );
-
-                                // Create a state object to track selections
-                                const selectionState = {
-                                    note: selectedNote,
-                                    accidental: selectedAttr,
-                                    octave: 4
-                                };
-
-                                // Update target pitch when a note is selected
-                                if (tempBlock._pitchWheel && tempBlock._pitchWheel.navItems) {
-                                    // Add navigation function to each note in the pitch wheel
-                                    for (
-                                        let i = 0;
-                                        i < tempBlock._pitchWheel.navItems.length;
-                                        i++
-                                    ) {
-                                        tempBlock._pitchWheel.navItems[i].navigateFunction = () => {
-                                            // Get the selected note
-                                            const solfegeNote =
-                                                tempBlock._pitchWheel.navItems[i].title;
-                                            if (solfegeNote && SOLFNOTES.includes(solfegeNote)) {
-                                                const noteIndex = SOLFNOTES.indexOf(solfegeNote);
-                                                selectionState.note = NOTENOTES[noteIndex];
-                                                updateTargetNote();
-                                            }
-                                        };
-                                    }
-                                }
-
-                                // Add handlers for accidentals wheel
-                                if (
-                                    tempBlock._accidentalsWheel &&
-                                    tempBlock._accidentalsWheel.navItems
-                                ) {
-                                    for (
-                                        let i = 0;
-                                        i < tempBlock._accidentalsWheel.navItems.length;
-                                        i++
-                                    ) {
-                                        tempBlock._accidentalsWheel.navItems[i].navigateFunction =
-                                            () => {
-                                                selectionState.accidental =
-                                                    tempBlock._accidentalsWheel.navItems[i].title;
-                                                updateTargetNote();
-                                            };
-                                    }
-                                }
-
-                                // Add handlers for octaves wheel
-                                if (tempBlock._octavesWheel && tempBlock._octavesWheel.navItems) {
-                                    for (
-                                        let i = 0;
-                                        i < tempBlock._octavesWheel.navItems.length;
-                                        i++
-                                    ) {
-                                        tempBlock._octavesWheel.navItems[i].navigateFunction =
-                                            () => {
-                                                const octave =
-                                                    tempBlock._octavesWheel.navItems[i].title;
-                                                if (octave && !isNaN(octave)) {
-                                                    selectionState.octave = parseInt(octave, 10);
-                                                    updateTargetNote();
-                                                }
-                                            };
-                                    }
-                                }
-
-                                // Function to update the target note display
-                                const updateTargetNote = () => {
-                                    if (!selectionState.note) return;
-
-                                    // Convert accidental symbols to notation
-                                    let noteWithAccidental = selectionState.note;
-                                    if (selectionState.accidental === "♯")
-                                        noteWithAccidental += "#";
-                                    else if (selectionState.accidental === "♭")
-                                        noteWithAccidental += "b";
-                                    else if (selectionState.accidental === "𝄪")
-                                        noteWithAccidental += "##";
-                                    else if (selectionState.accidental === "𝄫")
-                                        noteWithAccidental += "bb";
-
-                                    const noteWithOctave =
-                                        noteWithAccidental + selectionState.octave;
-
-                                    // Update target pitch
-                                    targetPitch.note = noteWithOctave;
-
-                                    // Calculate the frequency for the target pitch
-                                    try {
-                                        // Define base frequencies for each note (C4 = 261.63 Hz)
-                                        const baseFrequencies = {
-                                            "C": 261.63,
-                                            "C#": 277.18,
-                                            "D": 293.66,
-                                            "D#": 311.13,
-                                            "E": 329.63,
-                                            "F": 349.23,
-                                            "F#": 369.99,
-                                            "G": 392.0,
-                                            "G#": 415.3,
-                                            "A": 440.0,
-                                            "A#": 466.16,
-                                            "B": 493.88
-                                        };
-
-                                        // Extract note and octave
-                                        const noteMatch = noteWithOctave.match(/([A-G][#b]?)(\d+)/);
-                                        if (!noteMatch) {
-                                            throw new Error("Invalid note format");
-                                        }
-
-                                        const [, note, octave] = noteMatch;
-                                        // Convert flats to sharps for lookup
-                                        const lookupNote = note
-                                            .replace("b", "#")
-                                            .replace("bb", "##");
-
-                                        // Get base frequency for the note
-                                        let freq = baseFrequencies[lookupNote];
-                                        if (!freq) {
-                                            throw new Error("Invalid note");
-                                        }
-
-                                        // Adjust for octave (C4 is the reference octave)
-                                        const octaveDiff = parseInt(octave, 10) - 4;
-                                        freq *= Math.pow(2, octaveDiff);
-
-                                        targetPitch.frequency = freq;
-
-                                        // Validate frequency
-                                        if (
-                                            isNaN(targetPitch.frequency) ||
-                                            targetPitch.frequency <= 0
-                                        ) {
-                                            console.error(
-                                                "Invalid frequency calculated:",
-                                                targetPitch.frequency
-                                            );
-                                            targetPitch.frequency = 440; // Default to A4 if calculation fails
-                                        }
-                                    } catch (error) {
-                                        console.error("Error calculating frequency:", error);
-                                        targetPitch.frequency = 440; // Default to A4 if calculation fails
-                                    }
-
-                                    // Update display
-                                    targetNoteSelector.textContent = noteWithOctave;
-                                };
-
-                                // Update exit wheel handler
-                                if (tempBlock._exitWheel && tempBlock._exitWheel.navItems) {
-                                    tempBlock._exitWheel.navItems[0].navigateFunction = () => {
-                                        // Clean up the wheels
-                                        if (tempBlock._pitchWheel) {
-                                            tempBlock._pitchWheel.removeWheel();
-                                        }
-                                        if (tempBlock._accidentalsWheel) {
-                                            tempBlock._accidentalsWheel.removeWheel();
-                                        }
-                                        if (tempBlock._octavesWheel) {
-                                            tempBlock._octavesWheel.removeWheel();
-                                        }
-                                        if (tempBlock._exitWheel) {
-                                            tempBlock._exitWheel.removeWheel();
-                                        }
-
-                                        // Hide the wheel div
-                                        wheelDiv.style.display = "none";
-                                    };
-                                }
-                            } catch (error) {
-                                console.error("Error opening pie menu:", error);
-                            }
-                        }
-                    });
-
-                    noteDisplayContainer.appendChild(targetNoteSelector);
-
-                    // Create mode toggle button
-                    const modeToggle = document.createElement("div");
-                    modeToggle.id = "modeToggle";
-                    modeToggle.style.position = "absolute";
-                    modeToggle.style.top = "30px";
-                    modeToggle.style.left = "50%";
-                    modeToggle.style.transform = "translateX(-50%)";
-                    modeToggle.style.display = "flex";
-                    modeToggle.style.backgroundColor = "#FFFFFF";
-                    modeToggle.style.borderRadius = "25px"; // Increased pill shape radius
-                    modeToggle.style.padding = "3px"; // Slightly more padding
-                    modeToggle.style.boxShadow = "0 2px 8px rgba(0,0,0,0.1)";
-                    modeToggle.style.width = "120px"; // Increased width
-                    modeToggle.style.height = "44px"; // Increased height
-                    modeToggle.style.cursor = "pointer"; // Added cursor pointer
-
-                    // Create chromatic mode button
-                    const chromaticButton = document.createElement("div");
-                    chromaticButton.style.flex = "1";
-                    chromaticButton.style.display = "flex";
-                    chromaticButton.style.alignItems = "center";
-                    chromaticButton.style.justifyContent = "center";
-                    chromaticButton.style.borderRadius = "22px"; // Increased radius
-                    chromaticButton.style.cursor = "pointer";
-                    chromaticButton.style.transition = "all 0.2s ease"; // Faster transition
-                    chromaticButton.style.userSelect = "none"; // Prevent text selection
-                    chromaticButton.title = "Chromatic";
-
-                    // Create target pitch mode button
-                    const targetPitchButton = document.createElement("div");
-                    targetPitchButton.style.flex = "1";
-                    targetPitchButton.style.display = "flex";
-                    targetPitchButton.style.alignItems = "center";
-                    targetPitchButton.style.justifyContent = "center";
-                    targetPitchButton.style.borderRadius = "22px"; // Increased radius
-                    targetPitchButton.style.cursor = "pointer";
-                    targetPitchButton.style.transition = "all 0.2s ease"; // Faster transition
-                    targetPitchButton.style.userSelect = "none"; // Prevent text selection
-                    targetPitchButton.title = "Target pitch";
-
-                    // Create icons
-                    const chromaticIcon = document.createElement("img");
-                    chromaticIcon.src = "header-icons/chromatic-mode.svg";
-                    chromaticIcon.style.width = "32px"; // Increased icon size further
-                    chromaticIcon.style.height = "32px";
-                    chromaticIcon.style.filter = "brightness(0)"; // Make icon black
-                    chromaticIcon.style.pointerEvents = "none"; // Prevent icon from interfering with clicks
-
-                    const targetIcon = document.createElement("img");
-                    targetIcon.src = "header-icons/target-pitch-mode.svg";
-                    targetIcon.style.width = "32px"; // Increased icon size further
-                    targetIcon.style.height = "32px";
-                    targetIcon.style.filter = "brightness(0)"; // Make icon black
-                    targetIcon.style.pointerEvents = "none"; // Prevent icon from interfering with clicks
-
-                    // Function to update button styles
-                    const updateButtonStyles = () => {
-                        if (tunerMode === "chromatic") {
-                            chromaticButton.style.backgroundColor = "#A6CEFF"; // Blue for active
-                            targetPitchButton.style.backgroundColor = "#FFFFFF"; // White for inactive
-                        } else {
-                            chromaticButton.style.backgroundColor = "#FFFFFF"; // White for inactive
-                            targetPitchButton.style.backgroundColor = "#A6CEFF"; // Blue for active
-                        }
-                    };
-
-                    // Add click handlers with debounce to prevent double clicks
-                    let isClickable = true;
-                    const handleClick = mode => {
-                        if (!isClickable) return;
-                        isClickable = false;
-                        tunerMode = mode;
-                        updateButtonStyles();
-                        setTimeout(() => {
-                            isClickable = true;
-                        }, 200); // Re-enable after 200ms
-                    };
-
-                    chromaticButton.onclick = () => handleClick("chromatic");
-                    targetPitchButton.onclick = () => handleClick("target");
-
-                    // Assemble the toggle
-                    chromaticButton.appendChild(chromaticIcon);
-                    targetPitchButton.appendChild(targetIcon);
-                    modeToggle.appendChild(chromaticButton);
-                    modeToggle.appendChild(targetPitchButton);
-
-                    // Initial style update
-                    updateButtonStyles();
-
-                    tunerContainer.appendChild(modeToggle);
-
-                    // Create note display
-                    const noteText = document.createElement("div");
-                    noteText.id = "noteText";
-                    noteText.style.fontSize = "64px";
-                    noteText.style.fontWeight = "bold";
-                    noteText.style.marginBottom = "5px";
-
-                    // Create cents deviation display
-                    const centsText = document.createElement("div");
-                    centsText.id = "centsText";
-                    centsText.style.fontSize = "14px";
-                    centsText.style.color = "#666666";
-                    centsText.style.marginBottom = "5px";
-
-                    // Create tune direction display
-                    const tuneDirection = document.createElement("div");
-                    tuneDirection.id = "tuneDirection";
-                    tuneDirection.style.fontSize = "18px";
-                    tuneDirection.style.color = "#FF4500";
-
-                    // Append all elements
-                    noteDisplayContainer.appendChild(noteText);
-                    noteDisplayContainer.appendChild(centsText);
-                    noteDisplayContainer.appendChild(tuneDirection);
-                    tunerContainer.appendChild(noteDisplayContainer);
-                }
-
-                // Update displays if they exist
-                if (noteDisplayContainer) {
-                    const noteText = document.getElementById("noteText");
-                    const centsText = document.getElementById("centsText");
-                    const tuneDirection = document.getElementById("tuneDirection");
-                    const targetNoteSelector = document.getElementById("targetNoteSelector");
-
-                    if (noteText) noteText.textContent = note;
-                    if (centsText) {
-                        centsText.textContent =
-                            this.displayText ||
-                            (tunerMode === "target"
-                                ? "0 cents"
-                                : `${cents > 0 ? "+" : ""}${Math.round(cents)} cents`);
-                    }
-
-                    // Update target note selector visibility based on mode
-                    if (targetNoteSelector) {
-                        targetNoteSelector.style.display =
-                            tunerMode === "target" ? "block" : "none";
-                        targetNoteSelector.textContent = targetPitch.note;
-                    }
-
-                    if (tuneDirection) {
-                        tuneDirection.textContent = "";
-                        tuneDirection.style.color = Math.abs(cents) <= 5 ? "#00FF00" : "#FF4500";
-                    }
-                }
-
-                // Update tuner segments
-                let tunerSegments = this._tunerSegments;
-                if (!tunerSegments || tunerSegments.length === 0 || !tunerSegments[0].isConnected) {
-                    tunerSegments = tunerContainer.querySelectorAll("svg path");
-                    this._tunerSegments = tunerSegments;
-                }
-
-                // Define colors for the gradient
-                const colors = {
-                    deepRed: "#FF0000",
-                    redOrange: "#FF4500",
-                    orange: "#FFA500",
-                    yellowOrange: "#FFB833",
-                    yellowGreen: "#9ACD32",
-                    brightGreen: "#00FF00",
-                    inactive: "#D3D3D3" // Light gray
-                };
-
-                // Update tuner display
-                tunerSegments.forEach((segment, i) => {
-                    const segmentCents = (i - 5) * 10; // Each segment represents 10 cents
-
-                    // Default to inactive color
-                    let segmentColor = colors.inactive;
-
-                    if (tunerMode === "chromatic") {
-                        // Chromatic mode - normal behavior
-                        const absCents = Math.abs(cents);
-
-                        // Determine if segment should be lit based on current cents value
-                        const shouldLight =
-                            cents < 0
-                                ? segmentCents <= 0 && Math.abs(segmentCents) <= Math.abs(cents) // Flat side
-                                : segmentCents >= 0 && segmentCents <= cents; // Sharp side
-
-                        if (shouldLight || Math.abs(cents - segmentCents) <= 5) {
-                            // Center segment
-                            if (i === 5) {
-                                segmentColor =
-                                    Math.abs(cents) <= 5 ? colors.brightGreen : colors.inactive;
-                            }
-                            // Flat side (segments 0-4)
-                            else if (i < 5) {
-                                switch (i) {
-                                    case 0:
-                                        segmentColor = colors.deepRed;
-                                        break;
-                                    case 1:
-                                        segmentColor = colors.redOrange;
-                                        break;
-                                    case 2:
-                                        segmentColor = colors.orange;
-                                        break;
-                                    case 3:
-                                        segmentColor = colors.yellowOrange;
-                                        break;
-                                    case 4:
-                                        segmentColor = colors.yellowGreen;
-                                        break;
-                                }
-                            }
-                            // Sharp side (segments 6-10)
-                            else {
-                                switch (i) {
-                                    case 6:
-                                        segmentColor = colors.yellowGreen;
-                                        break;
-                                    case 7:
-                                        segmentColor = colors.yellowOrange;
-                                        break;
-                                    case 8:
-                                        segmentColor = colors.orange;
-                                        break;
-                                    case 9:
-                                        segmentColor = colors.redOrange;
-                                        break;
-                                    case 10:
-                                        segmentColor = colors.deepRed;
-                                        break;
-                                }
-                            }
-                        }
-                    } else {
-                        // Target pitch mode - use centsFromTarget for segment display
-                        const centsFromTarget = cents; // We already calculated this above
-
-                        if (Math.abs(centsFromTarget) > 50) {
-                            // More than 50 cents off - only show red segments
-                            if (centsFromTarget < 0) {
-                                // Flat - light up first (leftmost) segment
-                                if (i === 0) segmentColor = colors.deepRed;
-                            } else {
-                                // Sharp - light up last (rightmost) segment
-                                if (i === 10) segmentColor = colors.deepRed;
-                            }
-                        } else {
-                            // Within 50 cents - show normal gradient behavior
-                            const shouldLight =
-                                centsFromTarget < 0
-                                    ? segmentCents <= 0 &&
-                                      Math.abs(segmentCents) <= Math.abs(centsFromTarget) // Flat side
-                                    : segmentCents >= 0 && segmentCents <= centsFromTarget; // Sharp side
-
-                            if (shouldLight || Math.abs(centsFromTarget - segmentCents) <= 5) {
-                                // Center segment
-                                if (i === 5) {
-                                    segmentColor =
-                                        Math.abs(centsFromTarget) <= 5
-                                            ? colors.brightGreen
-                                            : colors.inactive;
-                                }
-                                // Flat side (segments 0-4)
-                                else if (i < 5) {
-                                    switch (i) {
-                                        case 0:
-                                            segmentColor = colors.deepRed;
-                                            break;
-                                        case 1:
-                                            segmentColor = colors.redOrange;
-                                            break;
-                                        case 2:
-                                            segmentColor = colors.orange;
-                                            break;
-                                        case 3:
-                                            segmentColor = colors.yellowOrange;
-                                            break;
-                                        case 4:
-                                            segmentColor = colors.yellowGreen;
-                                            break;
-                                    }
-                                }
-                                // Sharp side (segments 6-10)
-                                else {
-                                    switch (i) {
-                                        case 6:
-                                            segmentColor = colors.yellowGreen;
-                                            break;
-                                        case 7:
-                                            segmentColor = colors.yellowOrange;
-                                            break;
-                                        case 8:
-                                            segmentColor = colors.orange;
-                                            break;
-                                        case 9:
-                                            segmentColor = colors.redOrange;
-                                            break;
-                                        case 10:
-                                            segmentColor = colors.deepRed;
-                                            break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Add transition effect for smooth color changes
-                    segment.style.transition = "fill 0.1s ease-in-out";
-                    segment.setAttribute("fill", segmentColor);
-                });
-            }
-
-            if (this._tunerActive && typeof requestAnimationFrame === "function") {
-                this._tunerRafId = requestAnimationFrame(updatePitch);
-            }
-        };
-
-        updatePitch();
-    };
-
-    this.stopTuner = () => {
-        this._tunerActive = false;
-        if (this._tunerRafId !== null && typeof cancelAnimationFrame === "function") {
-            cancelAnimationFrame(this._tunerRafId);
-        }
-        this._tunerRafId = null;
-        this._tunerSegments = null;
-        if (this.tunerMic) {
-            if (this.tunerAnalyser) {
-                this.tunerMic.disconnect(this.tunerAnalyser);
-                this.tunerAnalyser.dispose();
-            }
-            this.tunerMic.close();
-        }
-        this.tunerAnalyser = null;
-        this.tunerMic = null;
-    };
-
-    const frequencyToNote = frequency => {
-        if (frequency <= 0) return { note: "---", cents: 0 };
-
-        const A4 = 440;
-        const noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
-        // Calculate how many half steps away from A4 (69 midi note)
-        const midiNote = 69 + 12 * Math.log2(frequency / A4);
-
-        // Get the nearest note's MIDI number
-        let roundedMidi = Math.round(midiNote);
-
-        // Calculate cents before rounding to nearest note
-        const cents = Math.round(100 * (midiNote - roundedMidi));
-
-        // Adjust for edge cases where cents calculation puts us closer to the next note
-        if (cents > 50) {
-            roundedMidi++;
-        } else if (cents < -50) {
-            roundedMidi--;
-        }
-
-        // Get note name and octave
-        const noteIndex = ((roundedMidi % 12) + 12) % 12;
-        const octave = Math.floor((roundedMidi - 12) / 12);
-        const noteName = noteNames[noteIndex] + octave;
-
-        return { note: noteName, cents: cents };
-    };
-
-    /**
-     * Gets the current frequency from the tuner
-     * @returns {number} The detected frequency in Hz
-     */
-    this.getTunerFrequency = () => {
-        if (!this.tunerAnalyser || !this.detectPitch) return 440; // Default to A4 if no analyser
-
-        const buffer = this.tunerAnalyser.getValue();
-        const pitch = this.detectPitch(buffer);
-
-        // Return detected pitch or default to A4
-        return pitch > 0 ? pitch : 440;
-    };
-
-    /**
-     * Creates and displays the cents adjustment interface
-     * @returns {void}
-     */
-    this.createCentsSlider = function () {
-        const widgetBody = this.widgetWindow.getWidgetBody();
-
-        // Store the current content to restore later
-        this.previousContent = [];
-        while (widgetBody.firstChild) {
-            this.previousContent.push(widgetBody.firstChild);
-            widgetBody.removeChild(widgetBody.firstChild);
-        }
-
-        // Create the cents adjustment interface
-        const centsInterface = document.createElement("div");
-        Object.assign(centsInterface.style, {
-            width: "100%",
-            height: "100%",
-            backgroundColor: "#A6CEFF", // Light blue header section
-            display: "flex",
-            flexDirection: "column"
-        });
-
-        // Create header section
-        const header = document.createElement("div");
-        Object.assign(header.style, {
-            width: "100%",
-            padding: "15px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            boxSizing: "border-box"
-        });
-
-        const title = document.createElement("div");
-        title.textContent = _("Cents Adjustment");
-        Object.assign(title.style, {
-            fontWeight: "bold",
-            fontSize: "16px"
-        });
-
-        const valueDisplay = document.createElement("div");
-        valueDisplay.textContent = (this.centsValue >= 0 ? "+" : "") + (this.centsValue || 0) + "¢";
-        Object.assign(valueDisplay.style, {
-            fontSize: "16px"
-        });
-
-        header.appendChild(title);
-        header.appendChild(valueDisplay);
-        centsInterface.appendChild(header);
-
-        // Create main content area with grey background
-        const mainContent = document.createElement("div");
-        Object.assign(mainContent.style, {
-            flex: 1,
-            backgroundColor: "#E8E8E8", // Default grey background
-            padding: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "10px"
-        });
-
-        // Create reference tone label
-        const referenceLabel = document.createElement("div");
-        referenceLabel.textContent = _("reference tone");
-        Object.assign(referenceLabel.style, {
-            fontSize: "14px",
-            color: "#666666"
-        });
-        mainContent.appendChild(referenceLabel);
-
-        // Create slider container
-        const sliderContainer = document.createElement("div");
-        Object.assign(sliderContainer.style, {
-            width: "100%",
-            padding: "10px 0"
-        });
-
-        // Create the slider
-        const slider = document.createElement("input");
-        Object.assign(slider, {
-            type: "range",
-            min: -50,
-            max: 50,
-            value: this.centsValue || 0,
-            step: 1
-        });
-        Object.assign(slider.style, {
-            width: "100%",
-            height: "20px",
-            margin: "10px 0",
-            backgroundColor: "#4CAF50", // Green color for the slider track
-            borderRadius: "10px",
-            appearance: "none",
-            outline: "none"
-        });
-
-        sliderContainer.appendChild(slider);
-        mainContent.appendChild(sliderContainer);
-
-        // Create sample label
-        const sampleLabel = document.createElement("div");
-        sampleLabel.textContent = _("sample");
-        Object.assign(sampleLabel.style, {
-            fontSize: "14px",
-            color: "#666666",
-            marginTop: "auto" // Push to bottom
-        });
-        mainContent.appendChild(sampleLabel);
-
-        centsInterface.appendChild(mainContent);
-        widgetBody.appendChild(centsInterface);
-
-        // Add event listener for slider changes
-        slider.oninput = () => {
-            const value = parseInt(slider.value, 10);
-            valueDisplay.textContent = (value >= 0 ? "+" : "") + value + "¢";
-            this.centsValue = value;
-            // Update tuner display if it exists
-            if (this.tunerDisplay) {
-                const noteObj = TunerUtils.frequencyToPitch(this._calculateFrequency());
-                this.tunerDisplay.update(noteObj[0], this.centsValue, noteObj[2]);
-            }
-            // Apply the cents adjustment
-            this.applyCentsAdjustment();
-        };
-
-        this.sliderDiv = centsInterface;
-        this.sliderVisible = true;
-
-        // Update button appearance
-        this.centsSliderBtn.getElementsByTagName("img")[0].style.filter = "brightness(0) invert(1)";
-        this.centsSliderBtn.style.backgroundColor = platformColor.selectorSelected;
-    };
-
-    /**
-     * Removes the cents adjustment interface
-     * @returns {void}
-     */
-    this.removeCentsSlider = function () {
-        if (this.sliderDiv && this.sliderDiv.parentNode) {
-            const widgetBody = this.widgetWindow.getWidgetBody();
-            // Clear the slider interface by removing all child nodes
-            while (widgetBody.firstChild) {
-                widgetBody.removeChild(widgetBody.firstChild);
-            }
-
-            // Restore the previous content
-            if (Array.isArray(this.previousContent)) {
-                this.previousContent.forEach(node => {
-                    widgetBody.appendChild(node);
-                });
-            }
-            this.previousContent = null;
-        }
-        this.sliderVisible = false;
-        this.centsSliderBtn.getElementsByTagName("img")[0].style.filter = "";
-        this.centsSliderBtn.style.backgroundColor = "";
     };
 
     /**
@@ -3952,17 +3536,23 @@ function Synth() {
      */
     this.disposeAllInstruments = () => {
         this._instrumentEpoch++;
+        this._requestedVolumes = {};
+        if (this._pendingEffectNodes && this._pendingEffectNodes.size > 0) {
+            for (const node of Array.from(this._pendingEffectNodes)) {
+                this._pendingEffectNodes.delete(node);
+                if (node && typeof node.dispose === "function") {
+                    try {
+                        node.dispose();
+                    } catch (e) {
+                        console.debug("Error disposing pending effect node:", e);
+                    }
+                }
+            }
+        }
         _disposeRecordingPlayer();
         _revokeRecordingURL();
-
-        if (this.analyser) {
-            try {
-                this.mic.disconnect(this.analyser);
-                this.analyser.dispose();
-            } catch (e) {
-                console.debug("Error disposing analyser:", e);
-            }
-            this.analyser = null;
+        if (!this.micRecorder || this.micRecorder.state !== "started") {
+            _disposeRecordingAnalyser();
         }
 
         for (const turtle in instruments) {
@@ -4016,13 +3606,55 @@ function Synth() {
                 delete instrumentsEffects[turtle][instrumentName];
             }
         }
+        ownedInstruments.clear();
+    };
+
+    /**
+     * Disposes only the instruments created by this Synth instance, leaving entries
+     * owned by other turtles or Synth instances intact in the shared registry.
+     *
+     * @returns {void}
+     */
+    this.disposeOwnedInstruments = () => {
+        for (const [key, ownedNode] of ownedInstruments.entries()) {
+            const sep = key.indexOf("\0");
+            const turtle = key.slice(0, sep);
+            const instrumentName = key.slice(sep + 1);
+            const current = instruments[turtle] && instruments[turtle][instrumentName];
+
+            if (current === ownedNode) {
+                if (ownedNode && typeof ownedNode.dispose === "function") {
+                    try {
+                        ownedNode.dispose();
+                    } catch (e) {
+                        logRecordingDebug("Error disposing owned instrument:", e);
+                    }
+                }
+                delete instruments[turtle][instrumentName];
+            } else if (
+                ownedNode &&
+                !ownedNode.disposed &&
+                typeof ownedNode.dispose === "function"
+            ) {
+                try {
+                    ownedNode.dispose();
+                } catch (e) {
+                    logRecordingDebug("Error disposing stale owned instrument:", e);
+                }
+            }
+        }
+        ownedInstruments.clear();
     };
 
     this._instrumentEpoch = 0;
+    this._pendingEffectNodes = new Set();
+    // The last volume asked for each instrument in this run, by turtle and instrument name
+    this._requestedVolumes = {};
     this.tone = null;
     this.noteFrequencies = {};
     this.startingPitch = "C4";
     this.audioURL = null;
+    this.audioDataURL = null;
     this.player = null;
     this.recording = null;
     this.startingPitchOctave = 4;
@@ -4034,6 +3666,9 @@ function Synth() {
     this.playbackRate = 1;
     this.defaultBPMFactor = 1;
     this.recorder = null;
+    this.micRecorder = null;
+    this.analyser = null;
+    this._recordingStartPromise = null;
     this.samples = null;
     this.samplesManifest = null;
     this.sampleCentAdjustments = {}; // Initialize the sampleCentAdjustments object
@@ -4041,6 +3676,31 @@ function Synth() {
 
     return this;
 }
+
+// Audio-only MP4 and Ogg downloads use different suffixes from video recordings.
+Synth.recordingExtension = (type, kind) => {
+    const container = type.split(";")[0].trim().toLowerCase();
+    if (kind === "audio") {
+        if (container.endsWith("/mp4")) return ".m4a";
+        if (container.endsWith("/ogg")) return ".ogg";
+        return ".webm";
+    }
+    switch (container) {
+        case "video/mp4":
+            return ".mp4";
+        case "video/ogg":
+            return ".ogv";
+        case "video/webm":
+            return ".webm";
+        case "video/x-matroska":
+            return ".mkv";
+        default:
+            return "";
+    }
+};
+
+Synth.calculateInstrumentVolumeDb = calculateInstrumentVolumeDb;
+Synth.getCalibratedVolumeDb = calculateInstrumentVolumeDb;
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
@@ -4054,6 +3714,9 @@ if (typeof module !== "undefined" && module.exports) {
         instrumentsFilters,
         instruments,
         instrumentsSource,
-        DEFAULTSYNTHVOLUME
+        DEFAULTSYNTHVOLUME,
+        SAMPLE_INFO,
+        calculateInstrumentVolumeDb,
+        audioBufferToWav
     };
 }

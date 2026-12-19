@@ -16,6 +16,9 @@
  */
 
 const PhraseMakerAudio = require("../PhraseMakerAudio");
+const ManagedTimer = require("../../utils/ManagedTimer");
+
+global.ManagedTimer = ManagedTimer;
 
 // Mock dependencies that are expected to be globals
 global.PhraseMakerUtils = {
@@ -143,6 +146,24 @@ describe("PhraseMakerAudio", () => {
             expect(mockPM._notesToPlay).toEqual([
                 [["C4"], 0.125],
                 [["D4"], 0.25]
+            ]);
+        });
+
+        test("keeps the octave of a double sharp or double flat row", () => {
+            // 31 EDO and meantone label these rows D♯♯ and mi♭♭.
+            mockPM._colBlocks = [{}, {}];
+            mockPM.rowLabels = ["D♯♯", "mi♭♭"];
+            mockPM.rowArgs = [4, 5];
+
+            const on = { style: { backgroundColor: "black" }, getAttribute: () => "4" };
+            const off = { style: { backgroundColor: "white" }, getAttribute: () => "4" };
+            mockPM._rows = [{ cells: [on, off] }, { cells: [off, on] }];
+
+            PhraseMakerAudio.collectNotesToPlay(mockPM);
+
+            expect(mockPM._notesToPlay).toEqual([
+                [["D♯♯4"], 0.25],
+                [["E♭♭5"], 0.25]
             ]);
         });
 
@@ -320,6 +341,44 @@ describe("PhraseMakerAudio", () => {
             expect(mockTurtle.painter.doSetXY).toHaveBeenCalledWith(100, 200);
         });
 
+        describe("the turtle it draws with (#9330)", () => {
+            let turtle0, ownTurtle;
+
+            const makeTurtle = () => ({
+                painter: { doForward: jest.fn(), doRight: jest.fn(), doSetColor: jest.fn() }
+            });
+
+            beforeEach(() => {
+                // After a project is loaded, turtle 0 is a hidden turtle of the old project.
+                turtle0 = makeTurtle();
+                ownTurtle = makeTurtle();
+                mockPM.activity.turtles.getTurtle = jest.fn(i => (i === 0 ? turtle0 : null));
+            });
+
+            test("draws with the turtle that ran the Phrase Maker block, not turtle 0", () => {
+                mockPM._turtle = ownTurtle;
+
+                PhraseMakerAudio._processGraphics(mockPM, ["forward", 100]);
+                PhraseMakerAudio._processGraphics(mockPM, ["right", 90]);
+                PhraseMakerAudio._processGraphics(mockPM, ["setcolor", 10]);
+
+                expect(ownTurtle.painter.doForward).toHaveBeenCalledWith(100);
+                expect(ownTurtle.painter.doRight).toHaveBeenCalledWith(90);
+                expect(ownTurtle.painter.doSetColor).toHaveBeenCalledWith(10);
+                expect(turtle0.painter.doForward).not.toHaveBeenCalled();
+                expect(turtle0.painter.doRight).not.toHaveBeenCalled();
+                expect(mockPM.activity.turtles.getTurtle).not.toHaveBeenCalled();
+            });
+
+            test("draws with turtle 0 when no turtle was kept", () => {
+                mockPM._turtle = undefined;
+
+                PhraseMakerAudio._processGraphics(mockPM, ["forward", 100]);
+
+                expect(turtle0.painter.doForward).toHaveBeenCalledWith(100);
+            });
+        });
+
         test("logs unknown commands", () => {
             const consoleSpy = jest.spyOn(console, "debug").mockImplementation(() => {});
             PhraseMakerAudio._processGraphics(mockPM, ["unknown", 0]);
@@ -338,12 +397,12 @@ describe("PhraseMakerAudio", () => {
         });
 
         test("triggers notes for a chord", () => {
-            const notes = ["C4", "E4", "G4"];
+            const notes = ["C4", "E4", "G4", "B4"];
             PhraseMakerAudio._playChord(mockPM, notes, 1);
 
             jest.runAllTimers();
 
-            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledTimes(3);
+            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledTimes(4);
             expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledWith(
                 0,
                 "C4",
@@ -368,6 +427,59 @@ describe("PhraseMakerAudio", () => {
                 null,
                 null
             );
+            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledWith(
+                0,
+                "B4",
+                1,
+                "piano",
+                null,
+                null
+            );
+        });
+
+        test("schedules and triggers every note of a chord larger than four", () => {
+            const notes = ["C4", "E4", "G4", "B4", "D5", "F5"];
+            PhraseMakerAudio._playChord(mockPM, notes, 1);
+
+            expect(mockPM._chordTimeouts.length).toBe(notes.length);
+
+            jest.runAllTimers();
+
+            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledTimes(notes.length);
+            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledWith(
+                0,
+                "C4",
+                1,
+                "piano",
+                null,
+                null
+            );
+            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledWith(
+                0,
+                "D5",
+                1,
+                "piano",
+                null,
+                null
+            );
+            expect(mockPM.activity.logo.synth.trigger).toHaveBeenCalledWith(
+                0,
+                "F5",
+                1,
+                "piano",
+                null,
+                null
+            );
+        });
+
+        test("does not schedule any trigger when notes array is empty", () => {
+            PhraseMakerAudio._playChord(mockPM, [], 1);
+
+            expect(mockPM._chordTimeouts.length).toBe(0);
+
+            jest.runAllTimers();
+
+            expect(mockPM.activity.logo.synth.trigger).not.toHaveBeenCalled();
         });
     });
 
@@ -475,6 +587,160 @@ describe("PhraseMakerAudio", () => {
             jest.runOnlyPendingTimers(); // Run the first note's timeout
             expect(mockPM._spanCounter).toBe(1);
             expect(mockPM._colIndex).toBe(0); // Should not advance yet
+        });
+
+        test("marks highlighted bottom cells with pm-note-playing class", () => {
+            const noteCell = document.createElement("td");
+            noteCell.colSpan = 2;
+            const tupletCell = document.createElement("td");
+            mockPM._noteValueRow.cells = [noteCell];
+            mockPM._tupletNoteValueRow.cells = [tupletCell];
+            mockPM._colIndex = 0;
+            mockPM._notesCounter = 0;
+
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+            jest.runOnlyPendingTimers();
+
+            expect(noteCell.classList.contains("pm-note-playing")).toBe(true);
+            expect(tupletCell.classList.contains("pm-note-playing")).toBe(true);
+        });
+
+        test("does not schedule or execute when _stopOrCloseClicked is true", () => {
+            mockPM._stopOrCloseClicked = true;
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+            expect(mockPM._playNoteTimeout).toBeFalsy();
+            jest.runAllTimers();
+            expect(mockPM._notesCounter).toBe(0);
+        });
+
+        test("cancels execution and resets matrix if stopped before timeout fires", () => {
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+            expect(mockPM._playNoteTimeout).not.toBeNull();
+
+            // Simulate stop clicked before timer executes
+            mockPM._stopOrCloseClicked = true;
+            jest.runAllTimers();
+
+            expect(global.PhraseMakerUI.resetMatrix).toHaveBeenCalled();
+            expect(mockPM._notesCounter).toBe(0);
+        });
+
+        test("does not clear pending chord timeouts when scheduling note", () => {
+            const chordTimeout = setTimeout(() => {}, 100);
+            mockPM._chordTimeouts = [chordTimeout];
+
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+
+            expect(mockPM._chordTimeouts).toContain(chordTimeout);
+            expect(mockPM._chordTimeouts.length).toBe(1);
+        });
+
+        test("clears existing _playNoteTimeout before setting a new one", () => {
+            const previousTimeout = setTimeout(() => {}, 1000);
+            mockPM._playNoteTimeout = previousTimeout;
+
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+
+            expect(mockPM._playNoteTimeout).not.toBe(previousTimeout);
+            expect(mockPM._playNoteTimeout).not.toBeNull();
+        });
+
+        test("recursively plays next note when noteCounter < notesToPlay.length - 1 and playingNow is true", () => {
+            mockPM.playingNow = true;
+            const playNoteSpy = jest.spyOn(PhraseMakerAudio, "__playNote");
+
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+            jest.runAllTimers();
+
+            expect(playNoteSpy).toHaveBeenCalledWith(mockPM, expect.any(Number), 1);
+            playNoteSpy.mockRestore();
+        });
+
+        test("resets matrix and clears timers when playingNow becomes false during sequence", () => {
+            mockPM.playingNow = true;
+            mockPM._stopOrCloseClicked = false;
+            const clearSpy = jest.spyOn(PhraseMakerAudio, "clearPlaybackTimers");
+
+            PhraseMakerAudio.__playNote(mockPM, 0, 0);
+
+            // Change playingNow to false while timer is pending
+            mockPM.playingNow = false;
+            jest.runAllTimers();
+
+            expect(global.PhraseMakerUI.resetMatrix).toHaveBeenCalled();
+            expect(clearSpy).toHaveBeenCalled();
+            clearSpy.mockRestore();
+        });
+    });
+
+    describe("clearPlaybackTimers", () => {
+        beforeEach(() => {
+            jest.useFakeTimers();
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test("clears active _playNoteTimeout and sets it to null", () => {
+            const timeoutId = setTimeout(() => {}, 1000);
+            mockPM._playNoteTimeout = timeoutId;
+
+            PhraseMakerAudio.clearPlaybackTimers(mockPM);
+
+            expect(mockPM._playNoteTimeout).toBeNull();
+        });
+
+        test("clears all timeouts in _chordTimeouts array and empties it", () => {
+            const t1 = setTimeout(() => {}, 500);
+            const t2 = setTimeout(() => {}, 600);
+            mockPM._chordTimeouts = [t1, t2];
+
+            PhraseMakerAudio.clearPlaybackTimers(mockPM);
+
+            expect(mockPM._chordTimeouts).toEqual([]);
+        });
+
+        test("handles missing or undefined timer properties safely", () => {
+            delete mockPM._playNoteTimeout;
+            delete mockPM._chordTimeouts;
+
+            expect(() => PhraseMakerAudio.clearPlaybackTimers(mockPM)).not.toThrow();
+        });
+
+        test("routes clearPlaybackTimers through pm._timerManager when available", () => {
+            const timerManager = new ManagedTimer();
+            mockPM._timerManager = timerManager;
+            const clearTimeoutSpy = jest.spyOn(timerManager, "clearTimeout");
+
+            mockPM._playNoteTimeout = timerManager.setTimeout(() => {}, 1000);
+            mockPM._chordTimeouts = [
+                timerManager.setTimeout(() => {}, 1),
+                timerManager.setTimeout(() => {}, 1)
+            ];
+            expect(timerManager.activeTimeoutCount).toBe(3);
+
+            PhraseMakerAudio.clearPlaybackTimers(mockPM);
+
+            expect(clearTimeoutSpy).toHaveBeenCalledTimes(3);
+            expect(timerManager.activeTimeoutCount).toBe(0);
+            expect(mockPM._playNoteTimeout).toBeNull();
+            expect(mockPM._chordTimeouts).toEqual([]);
+        });
+
+        test("routes _playChord through _timerManager", () => {
+            const timerManager = new ManagedTimer();
+            mockPM._timerManager = timerManager;
+            const setTimeoutSpy = jest.spyOn(timerManager, "setTimeout");
+
+            PhraseMakerAudio._playChord(mockPM, [60, 64, 67, 72], 1);
+
+            expect(setTimeoutSpy).toHaveBeenCalledTimes(4);
+            expect(mockPM._chordTimeouts.length).toBe(4);
+            expect(timerManager.activeTimeoutCount).toBe(4);
+
+            PhraseMakerAudio.clearPlaybackTimers(mockPM);
+            expect(timerManager.activeTimeoutCount).toBe(0);
         });
     });
 });

@@ -22,6 +22,7 @@ if (typeof global.STANDARDBLOCKHEIGHT === "undefined") {
 }
 
 const { setupSearchController, SearchController } = require("../search-controller.js");
+const { SearchUI } = require("../../search-ui.js");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -60,7 +61,7 @@ function makeActivity(protoBlocks = {}) {
         focus: jest.fn(),
         placeholder: ""
     };
-    return {
+    const activity = {
         searchWidget,
         helpfulSearchWidget,
         blocks: {
@@ -77,13 +78,23 @@ function makeActivity(protoBlocks = {}) {
         },
         blocksContainer: { x: 0, y: 0 },
         getStageScale: jest.fn(() => 1),
-        addEventListener: jest.fn((target, event, handler) => {
+        addEventListener: jest.fn((target, event, handler, options) => {
             if (target === document && event === "mousedown") {
-                // store so tests can trigger it
+                // Store so tests can trigger it.
                 target._mousedownHandler = handler;
             }
+
+            if (target === document && event === "keydown") {
+                // Register the keydown listener so cleanup can be verified.
+                target._keydownHandler = handler;
+                target.addEventListener(event, handler, options);
+            }
         }),
-        removeEventListener: jest.fn(),
+        removeEventListener: jest.fn((target, event, handler, options) => {
+            if (target === document && event === "keydown") {
+                target.removeEventListener(event, handler, options);
+            }
+        }),
         errorMsg: jest.fn(),
         __tick: jest.fn(),
         closeHelpfulWheel: jest.fn(() => {
@@ -94,7 +105,186 @@ function makeActivity(protoBlocks = {}) {
         }),
         update: false
     };
+    activity.searchUI = new SearchUI(activity);
+    return activity;
 }
+
+// ---------------------------------------------------------------------------
+// drag handle
+// ---------------------------------------------------------------------------
+
+/** jsdom has no Pointer Capture API, so stand one in on the handle element. */
+function stubPointerCapture(handle) {
+    const captured = new Set();
+    handle.setPointerCapture = jest.fn(id => captured.add(id));
+    handle.releasePointerCapture = jest.fn(id => captured.delete(id));
+    handle.hasPointerCapture = jest.fn(id => captured.has(id));
+    return captured;
+}
+
+function pointerEvent(type, props) {
+    const event = new Event(type, { bubbles: true });
+    Object.assign(event, props);
+    return event;
+}
+
+describe("SearchController drag handle", () => {
+    let activity, sc;
+
+    beforeEach(() => {
+        document.body.innerHTML = "";
+        activity = makeActivity();
+        activity.searchWidget.getBoundingClientRect = jest.fn(() => ({
+            left: 200,
+            right: 500,
+            top: 120,
+            height: 50
+        }));
+        setupSearchController(activity);
+        sc = activity.searchController;
+    });
+
+    test("creates the handle once and reuses it on a second call", () => {
+        sc._addSearchDragHandle();
+        const first = document.getElementById("searchDragHandle");
+        expect(first).not.toBeNull();
+        expect(first.style.display).toBe("flex");
+
+        sc._addSearchDragHandle();
+        expect(document.querySelectorAll("#searchDragHandle")).toHaveLength(1);
+        expect(document.getElementById("searchDragHandle")).toBe(first);
+    });
+
+    test("positions the handle from the widget's bounding box", () => {
+        sc._addSearchDragHandle();
+        const handle = document.getElementById("searchDragHandle");
+        // left + 4, and centred on a 38px handle: top + (height - 38) / 2
+        expect(handle.style.left).toBe("204px");
+        expect(handle.style.top).toBe("126px");
+    });
+
+    test("dragging moves the widget and close button by the pointer delta", () => {
+        sc._addSearchDragHandle();
+        sc._addSearchCloseButton();
+
+        const handle = document.getElementById("searchDragHandle");
+        const closeButton = document.getElementById("searchCloseButton");
+
+        stubPointerCapture(handle);
+
+        activity.searchWidget.style.left = "200px";
+        activity.searchWidget.style.top = "120px";
+
+        activity.searchWidget.getBoundingClientRect = jest.fn(() => ({
+            left: 230,
+            right: 530,
+            top: 95,
+            height: 50
+        }));
+
+        handle.dispatchEvent(
+            pointerEvent("pointerdown", {
+                clientX: 300,
+                clientY: 350,
+                pointerId: 1
+            })
+        );
+
+        handle.dispatchEvent(
+            pointerEvent("pointermove", {
+                clientX: 330,
+                clientY: 325,
+                pointerId: 1
+            })
+        );
+
+        expect(activity.searchWidget.style.left).toBe("230px");
+        expect(activity.searchWidget.style.top).toBe("95px");
+        expect(closeButton.style.left).toBe("494px");
+        expect(closeButton.style.top).toBe("106px");
+    });
+
+    test("ignores pointermove when the pointer was never captured", () => {
+        sc._addSearchDragHandle();
+        const handle = document.getElementById("searchDragHandle");
+        stubPointerCapture(handle);
+        activity.searchWidget.style.left = "200px";
+
+        handle.dispatchEvent(
+            pointerEvent("pointermove", { clientX: 999, clientY: 999, pointerId: 7 })
+        );
+        expect(activity.searchWidget.style.left).toBe("200px");
+    });
+
+    test("pointerup releases the capture and restores the cursor", () => {
+        sc._addSearchDragHandle();
+        const handle = document.getElementById("searchDragHandle");
+        stubPointerCapture(handle);
+
+        handle.dispatchEvent(
+            pointerEvent("pointerdown", { clientX: 10, clientY: 10, pointerId: 3 })
+        );
+        handle.dispatchEvent(pointerEvent("pointerup", { pointerId: 3 }));
+
+        expect(handle.releasePointerCapture).toHaveBeenCalledWith(3);
+        expect(handle.style.cursor).toBe("grab");
+        expect(activity.searchWidget.style.transition).toBe("");
+    });
+
+    test("_positionSearchDragHandle does nothing without a bounding box", () => {
+        sc._addSearchDragHandle();
+        const handle = document.getElementById("searchDragHandle");
+        handle.style.left = "50px";
+        delete activity.searchWidget.getBoundingClientRect;
+
+        expect(() => sc._positionSearchDragHandle()).not.toThrow();
+        expect(handle.style.left).toBe("50px");
+    });
+
+    test("_hideSearchDragHandle hides it, and is safe when absent", () => {
+        sc._addSearchDragHandle();
+        sc._hideSearchDragHandle();
+        expect(document.getElementById("searchDragHandle").style.display).toBe("none");
+
+        document.body.innerHTML = "";
+        expect(() => sc._hideSearchDragHandle()).not.toThrow();
+    });
+
+    test("creates and positions the close button", () => {
+        sc._addSearchCloseButton();
+
+        const closeButton = document.getElementById("searchCloseButton");
+
+        expect(closeButton).not.toBeNull();
+        expect(closeButton.textContent).toBe("×");
+        expect(closeButton.getAttribute("aria-label")).toBe("Close search");
+        expect(closeButton.style.display).toBe("flex");
+        expect(closeButton.style.left).toBe("464px");
+        expect(closeButton.style.top).toBe("131px");
+    });
+
+    test("creates only one close button when called repeatedly", () => {
+        sc._addSearchCloseButton();
+        const firstButton = document.getElementById("searchCloseButton");
+
+        sc._addSearchCloseButton();
+
+        expect(document.querySelectorAll("#searchCloseButton")).toHaveLength(1);
+        expect(document.getElementById("searchCloseButton")).toBe(firstButton);
+    });
+
+    test("clicking the close button hides the search widget", () => {
+        activity.searchWidget.style.visibility = "visible";
+
+        sc._addSearchCloseButton();
+
+        const closeButton = document.getElementById("searchCloseButton");
+        closeButton.click();
+
+        expect(activity.searchWidget.style.visibility).toBe("hidden");
+        expect(closeButton.style.display).toBe("none");
+    });
+});
 
 // ---------------------------------------------------------------------------
 // setupSearchController
@@ -118,6 +308,24 @@ describe("setupSearchController", () => {
         expect(sc.searchBlockPosition).toEqual([100, 100]);
         expect(sc.deprecatedBlockNames).toEqual([]);
         expect(sc.helpfulSearchDiv).toBeNull();
+        expect(sc.searchUI).toBe(activity.searchUI);
+    });
+
+    test.each(["constructor", "__proto__"])("handles search term %s safely", term => {
+        const activity = makeActivity();
+        setupSearchController(activity);
+        const sc = activity.searchController;
+
+        const initialResults = sc.filterSuggestions(term);
+        expect(initialResults).toEqual([]);
+        expect(sc.filterSuggestions(term)).toBe(initialResults);
+
+        sc.prepSearchWidget();
+
+        const resetResults = sc.filterSuggestions(term);
+        expect(resetResults).toEqual([]);
+        expect(resetResults).not.toBe(initialResults);
+        expect(sc.filterSuggestions(term)).toBe(resetResults);
     });
 });
 
@@ -200,6 +408,56 @@ describe("SearchController.prepSearchWidget", () => {
         );
         expect(suggestion.label).toBe("scale degree");
     });
+
+    test("labels a block by its name and keeps argument names apart", () => {
+        const block = makeProtoBlock("neighbor2", "neighbor (+/–)");
+        block.staticLabels = ["neighbor (+/–)", "scalar interval", "note value", ""];
+        const activity = makeActivity({ neighbor2: block });
+        setupSearchController(activity);
+        activity.searchController.prepSearchWidget();
+
+        const suggestion = activity.searchController.searchSuggestions[0];
+        expect(suggestion.label).toBe("neighbor (+/–)");
+        expect(suggestion.argLabels).toBe("scalar interval, note value");
+        expect(suggestion.searchTerms).toContain("scalar interval, note value");
+    });
+
+    test("gives a block without argument names an empty argLabels", () => {
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum") });
+        setupSearchController(activity);
+        activity.searchController.prepSearchWidget();
+
+        expect(activity.searchController.searchSuggestions[0].argLabels).toBe("");
+    });
+
+    test("lists boxes named with a number and the blocks after them", () => {
+        // A Store in block with a number block in its name slot makes box
+        // blocks whose label is the number itself.
+        const box5 = makeProtoBlock("namedbox", "", false, []);
+        box5.staticLabels = [5];
+        const box0 = makeProtoBlock("namedbox", "", false, []);
+        box0.staticLabels = [0];
+        const activity = makeActivity({
+            myBox_5: box5,
+            myBox_0: box0,
+            drum: makeProtoBlock("drum", "drum")
+        });
+        setupSearchController(activity);
+
+        expect(() => activity.searchController.prepSearchWidget()).not.toThrow();
+        const labels = activity.searchController.searchSuggestions.map(s => s.label);
+        expect(labels).toEqual(expect.arrayContaining(["5", "0", "drum"]));
+    });
+
+    test("turns number argument names into strings and drops empty ones", () => {
+        const block = makeProtoBlock("myblock", "myBox");
+        block.staticLabels = ["myBox", 5, null];
+        const activity = makeActivity({ myblock: block });
+        setupSearchController(activity);
+
+        expect(() => activity.searchController.prepSearchWidget()).not.toThrow();
+        expect(activity.searchController.searchSuggestions[0].argLabels).toBe("5");
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -248,6 +506,56 @@ describe("SearchController.filterSuggestions", () => {
         sc.searchSuggestions = [];
         const cached = sc.filterSuggestions("drum");
         expect(cached).toBe(sc._searchCache["drum"]);
+    });
+});
+
+describe("SearchController.filterSuggestions ranking", () => {
+    let sc;
+
+    const withArgs = (name, labels) => {
+        const block = makeProtoBlock(name, labels[0]);
+        block.staticLabels = labels;
+        return block;
+    };
+
+    beforeEach(() => {
+        // Insertion order is reversed by prepSearchWidget, so the blocks
+        // most likely to be listed first without ranking come last here.
+        const activity = makeActivity({
+            newnote: withArgs("newnote", ["note", "value", ""]),
+            notecounter: withArgs("notecounter", ["sum note values", ""]),
+            notename: makeProtoBlock("notename", "note name"),
+            keynote: makeProtoBlock("keynote", "keynote"),
+            meter: withArgs("meter", ["meter", "number of beats", "note value"]),
+            tone: makeProtoBlock("tone", "tone", false, ["note frequency"]),
+            notetofrequency: withArgs("notetofrequency", ["note to frequency", "name", "octave"])
+        });
+        setupSearchController(activity);
+        sc = activity.searchController;
+        sc.prepSearchWidget();
+    });
+
+    test("orders exact, prefix, word-prefix, substring, then other matches", () => {
+        const values = sc.filterSuggestions("note").map(r => r.value);
+        expect(values).toEqual([
+            "newnote",
+            "notetofrequency",
+            "notename",
+            "notecounter",
+            "keynote",
+            "tone",
+            "meter"
+        ]);
+    });
+
+    test("keeps palette order between equally good matches", () => {
+        const values = sc.filterSuggestions("note").map(r => r.value);
+        expect(values.indexOf("notetofrequency")).toBeLessThan(values.indexOf("notename"));
+    });
+
+    test("still finds a block by an argument name alone", () => {
+        const values = sc.filterSuggestions("octave").map(r => r.value);
+        expect(values).toEqual(["notetofrequency"]);
     });
 });
 
@@ -321,6 +629,7 @@ describe("SearchController.showSearchWidget", () => {
         expect(activity.searchWidget.style.visibility).toBe("visible");
         expect(activity.searchWidget.style.left).toBe("10px");
         expect(activity.searchWidget.style.top).toBe("20px");
+        activity.searchController.hideSearchWidget();
         jest.useRealTimers();
     });
 
@@ -336,6 +645,66 @@ describe("SearchController.showSearchWidget", () => {
             "mousedown",
             expect.any(Function)
         );
+        activity.searchController.hideSearchWidget();
+        jest.useRealTimers();
+    });
+
+    test("closes on Escape and removes its listener", () => {
+        jest.useFakeTimers();
+
+        const activity = makeActivity();
+        setupSearchController(activity);
+
+        activity.searchController.showSearchWidget();
+
+        expect(activity.searchWidget.style.visibility).toBe("visible");
+
+        const escapeListener = activity.searchController._searchEscapeListener;
+        const removeEventListenerSpy = jest.spyOn(document, "removeEventListener");
+        const escapeEvent = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true
+        });
+
+        document.dispatchEvent(escapeEvent);
+
+        expect(activity.searchWidget.style.visibility).toBe("hidden");
+        expect(activity.searchController._searchEscapeListener).toBeNull();
+        expect(removeEventListenerSpy).toHaveBeenCalledWith("keydown", escapeListener, undefined);
+
+        const secondEscapeEvent = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true
+        });
+        document.dispatchEvent(secondEscapeEvent);
+        expect(secondEscapeEvent.defaultPrevented).toBe(false);
+
+        removeEventListenerSpy.mockRestore();
+        jest.useRealTimers();
+    });
+
+    test("keeps the widget open and does not prevent non-Escape keys", () => {
+        jest.useFakeTimers();
+
+        const activity = makeActivity();
+        setupSearchController(activity);
+
+        activity.searchController.showSearchWidget();
+
+        const keyEvent = new KeyboardEvent("keydown", {
+            key: "a",
+            bubbles: true,
+            cancelable: true
+        });
+
+        document.dispatchEvent(keyEvent);
+
+        expect(activity.searchWidget.style.visibility).toBe("visible");
+        expect(keyEvent.defaultPrevented).toBe(false);
+
+        activity.searchController.hideSearchWidget();
         jest.useRealTimers();
     });
 });
@@ -431,7 +800,7 @@ describe("SearchController.doSearch - result generation", () => {
 // doSearch — autocomplete initialization branches
 // ---------------------------------------------------------------------------
 
-function makeJQueryElem(alreadyInit = false) {
+function makeJQueryElem(alreadyInit = false, instance = null) {
     let capturedOpts = null;
     const initFlag = { value: alreadyInit };
     const elem = {
@@ -441,7 +810,7 @@ function makeJQueryElem(alreadyInit = false) {
         }),
         autocomplete: jest.fn(function (arg) {
             if (typeof arg === "object") capturedOpts = arg;
-            if (arg === "instance") return null;
+            if (arg === "instance") return instance;
         }),
         getOpts: () => capturedOpts
     };
@@ -509,6 +878,181 @@ describe("SearchController.doSearch - autocomplete initialization", () => {
         expect(response.mock.calls[0][0].some(r => r.value === "drum")).toBe(true);
     });
 
+    test("source callback keeps an empty-state row when no blocks match", () => {
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum beat") });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+
+        activity.searchWidget.idInput_custom = "";
+        activity.searchWidget.value = "";
+        sc.doSearch();
+
+        const response = jest.fn();
+        $elem.getOpts().source({ term: "zzzznonexistent" }, response);
+        const items = response.mock.calls[0][0];
+        expect(items).toHaveLength(1);
+        expect(items[0].isEmptyState).toBe(true);
+        expect(items[0].label).toBe("No results found for zzzznonexistent");
+    });
+
+    test("renders the empty-state row through SearchUI", () => {
+        const instance = { _renderItem: null };
+        $elem = makeJQueryElem(false, instance);
+        global.window.jQuery = jest.fn(() => $elem);
+
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum beat") });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+        const renderSpy = jest
+            .spyOn(activity.searchUI, "renderEmptySearchItem")
+            .mockReturnValue("empty-row");
+
+        activity.searchWidget.idInput_custom = "";
+        activity.searchWidget.value = "";
+        sc.doSearch();
+
+        const ul = { css: jest.fn() };
+        const item = { isEmptyState: true, label: "No results found for zzz" };
+        expect(instance._renderItem(ul, item)).toBe("empty-row");
+        expect(renderSpy).toHaveBeenCalledWith(global.window.jQuery, ul, item);
+    });
+
+    test("renders normal item and handles drag and drop with requestAnimationFrame correctly", () => {
+        const previousRaf = window.requestAnimationFrame;
+        const previousCancelRaf = window.cancelAnimationFrame;
+
+        let rafCallback = null;
+        window.requestAnimationFrame = jest.fn(cb => {
+            rafCallback = cb;
+            return 456;
+        });
+        window.cancelAnimationFrame = jest.fn();
+
+        try {
+            const instance = { _renderItem: null };
+            $elem = makeJQueryElem(false, instance);
+            global.window.jQuery = jest.fn(() => $elem);
+
+            const protoBlock = makeProtoBlock("drum", "drum beat");
+            const activity = makeActivity({ drum: protoBlock });
+            setupSearchController(activity);
+            const sc = activity.searchController;
+            sc.prepSearchWidget();
+
+            activity.searchWidget.idInput_custom = "";
+            activity.searchWidget.value = "";
+            sc.doSearch();
+
+            const ul = { css: jest.fn(), append: jest.fn() };
+            const liEl = {
+                addEventListener: jest.fn(),
+                append: jest.fn(() => liEl),
+                0: {
+                    addEventListener: jest.fn(),
+                    style: {},
+                    querySelector: jest.fn(() => null)
+                }
+            };
+            liEl.appendTo = jest.fn(() => liEl);
+            const mockA = { text: jest.fn(() => mockA) };
+            const mockSearch = { autocomplete: jest.fn() };
+            global.window.jQuery.mockImplementation(selector => {
+                if (selector === "<a>") return mockA;
+                if (selector === "#search") return mockSearch;
+                return liEl;
+            });
+
+            const originalCreateElement = document.createElement.bind(document);
+            document.createElement = jest.fn(tag => {
+                if (tag === "img") {
+                    const mockImg = originalCreateElement("img");
+                    Object.defineProperty(mockImg, "offsetWidth", { value: 20 });
+                    Object.defineProperty(mockImg, "offsetHeight", { value: 20 });
+                    return mockImg;
+                }
+                return originalCreateElement(tag);
+            });
+
+            const item = {
+                isEmptyState: false,
+                label: "drum",
+                value: "drum",
+                specialDict: protoBlock
+            };
+
+            jest.spyOn(document, "addEventListener");
+            jest.spyOn(document, "removeEventListener");
+
+            instance._renderItem(ul, item);
+
+            // Mousedown
+            const downHandler = liEl[0].addEventListener.mock.calls.find(
+                c => c[0] === "mousedown"
+            )[1];
+            downHandler({
+                stopPropagation: jest.fn(),
+                stopImmediatePropagation: jest.fn(),
+                preventDefault: jest.fn(),
+                pageX: 100,
+                pageY: 200,
+                type: "mousedown"
+            });
+
+            // Mousemove
+            const moveHandler = document.addEventListener.mock.calls.find(
+                c => c[0] === "mousemove"
+            )[1];
+            moveHandler({
+                preventDefault: jest.fn(),
+                pageX: 150,
+                pageY: 260,
+                type: "mousemove"
+            });
+
+            expect(window.requestAnimationFrame).toHaveBeenCalled();
+            expect(rafCallback).not.toBeNull();
+
+            // Mouseup before RAF fires
+            const upHandler = document.addEventListener.mock.calls.find(c => c[0] === "mouseup")[1];
+            upHandler();
+
+            expect(window.cancelAnimationFrame).toHaveBeenCalledWith(456);
+
+            expect(activity.palettes.dict["test-palette"].makeBlockFromSearch).toHaveBeenCalled();
+
+            const makeBlockCb =
+                activity.palettes.dict["test-palette"].makeBlockFromSearch.mock.calls[0][2];
+            const newBlock = {};
+            makeBlockCb(newBlock);
+            expect(activity.blocks.moveBlock).toHaveBeenCalledWith(newBlock, 140, 250);
+        } finally {
+            window.requestAnimationFrame = previousRaf;
+            window.cancelAnimationFrame = previousCancelRaf;
+        }
+    });
+
+    test("select callback does not place a block for the empty-state row", () => {
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum beat") });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+
+        activity.searchWidget.idInput_custom = "";
+        activity.searchWidget.value = "";
+        sc.doSearch();
+
+        const event = { preventDefault: jest.fn(), keyCode: 13 };
+        const result = $elem.getOpts().select(event, {
+            item: { isEmptyState: true, label: "No results found for zzz", specialDict: null }
+        });
+
+        expect(result).toBe(false);
+        expect(activity.palettes.dict["test-palette"].makeBlockFromSearch).not.toHaveBeenCalled();
+        expect(activity.searchWidget.value).toBe("");
+    });
+
     test("select callback sets widget fields and re-runs doSearch", () => {
         const block = makeProtoBlock("drum", "drum beat");
         const activity = makeActivity({ drum: block });
@@ -520,7 +1064,7 @@ describe("SearchController.doSearch - autocomplete initialization", () => {
         activity.searchWidget.value = "";
         sc.doSearch();
 
-        const event = { preventDefault: jest.fn(), keyCode: 0 };
+        const event = { preventDefault: jest.fn(), key: "" };
         const ui = { item: { label: "drum beat", value: "drum", specialDict: block } };
         $elem.getOpts().select(event, ui);
 
@@ -530,6 +1074,27 @@ describe("SearchController.doSearch - autocomplete initialization", () => {
         expect(activity.searchWidget.idInput_custom).toBe("drum");
         expect(activity.searchWidget.protoblk).toBe(block);
         expect(activity.palettes.dict["test-palette"].makeBlockFromSearch).toHaveBeenCalled();
+    });
+
+    test("select callback keeps search widget visible on Enter", () => {
+        const block = makeProtoBlock("drum", "drum beat");
+        const activity = makeActivity({ drum: block });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+
+        // Ensure we start with some initial state to distinguish the change
+        activity.searchWidget.style.visibility = "hidden";
+
+        activity.searchWidget.idInput_custom = "";
+        activity.searchWidget.value = "";
+        sc.doSearch();
+
+        const event = { preventDefault: jest.fn(), key: "Enter" };
+        const ui = { item: { label: "drum beat", value: "drum", specialDict: block } };
+        $elem.getOpts().select(event, ui);
+
+        expect(activity.searchWidget.style.visibility).toBe("visible");
     });
 
     test("focus callback calls preventDefault", () => {
@@ -717,6 +1282,67 @@ describe("SearchController.doHelpfulSearch - autocomplete initialization", () =>
         const response = jest.fn();
         $elem.getOpts().source({ term: "drum" }, response);
         expect(response.mock.calls[0][0].some(r => r.value === "drum")).toBe(true);
+    });
+
+    test("source callback keeps an empty-state row when no blocks match", () => {
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum beat") });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+
+        activity.helpfulSearchWidget.idInput_custom = "";
+        activity.helpfulSearchWidget.value = "";
+        sc.doHelpfulSearch();
+
+        const response = jest.fn();
+        $elem.getOpts().source({ term: "zzzznonexistent" }, response);
+        const items = response.mock.calls[0][0];
+        expect(items).toHaveLength(1);
+        expect(items[0].isEmptyState).toBe(true);
+        expect(items[0].label).toBe("No results found for zzzznonexistent");
+    });
+
+    test("select callback does not place a block for the empty-state row", () => {
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum beat") });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+
+        activity.helpfulSearchWidget.idInput_custom = "";
+        activity.helpfulSearchWidget.value = "";
+        sc.doHelpfulSearch();
+
+        const event = { preventDefault: jest.fn() };
+        const result = $elem.getOpts().select(event, {
+            item: { isEmptyState: true, label: "No results found for zzz", specialDict: null }
+        });
+
+        expect(result).toBe(false);
+        expect(activity.palettes.dict["test-palette"].makeBlockFromSearch).not.toHaveBeenCalled();
+        expect(activity.helpfulSearchWidget.value).toBe("");
+    });
+
+    test("renders the empty-state row through SearchUI", () => {
+        const instance = { _renderItem: null };
+        $elem = makeJQueryElem(false, instance);
+        global.window.jQuery = jest.fn(() => $elem);
+
+        const activity = makeActivity({ drum: makeProtoBlock("drum", "drum beat") });
+        setupSearchController(activity);
+        const sc = activity.searchController;
+        sc.prepSearchWidget();
+        const renderSpy = jest
+            .spyOn(activity.searchUI, "renderEmptySearchItem")
+            .mockReturnValue("empty-row");
+
+        activity.helpfulSearchWidget.idInput_custom = "";
+        activity.helpfulSearchWidget.value = "";
+        sc.doHelpfulSearch();
+
+        const ul = { css: jest.fn() };
+        const item = { isEmptyState: true, label: "No results found for zzz" };
+        expect(instance._renderItem(ul, item)).toBe("empty-row");
+        expect(renderSpy).toHaveBeenCalledWith(global.window.jQuery, ul, item);
     });
 
     test("select callback sets helpfulSearchWidget fields and re-runs doHelpfulSearch", () => {
@@ -913,5 +1539,118 @@ describe("SearchController._hideHelpfulSearchWidget", () => {
         sc._hideHelpfulSearchWidget();
 
         expect(removeChild).toHaveBeenCalledWith(sc.helpfulSearchDiv);
+    });
+});
+
+describe("SearchController touch result placement", () => {
+    let activity, placeBlock;
+
+    let row, listeners, originalAutocomplete, originalJQuery;
+    const $ = jest.requireActual("jquery");
+
+    beforeEach(() => {
+        // Earlier suites assign DOM mocks directly. Use real DOM methods for gestures.
+        delete document.getElementById;
+        delete document.createElement;
+        delete document.addEventListener;
+        delete document.removeEventListener;
+        delete document.body.appendChild;
+        delete document.body.removeChild;
+        document.body.innerHTML = '<input id="search"><ul id="touch-search-results"></ul>';
+        originalAutocomplete = $.fn.autocomplete;
+        originalJQuery = window.jQuery;
+        const instance = {};
+        $.fn.autocomplete = jest.fn(function (arg) {
+            return arg === "instance" ? instance : this;
+        });
+        window.jQuery = $;
+        listeners = jest.spyOn(document, "addEventListener");
+
+        const block = makeProtoBlock("forward", "forward");
+        activity = makeActivity({ forward: block });
+        activity.searchWidget = document.getElementById("search");
+        placeBlock = activity.palettes.dict["test-palette"].makeBlockFromSearch;
+        setupSearchController(activity);
+        activity.searchController.doSearch();
+        const item = { label: "forward", value: "forward", specialDict: block };
+        row = instance._renderItem($("#touch-search-results"), item)[0];
+    });
+
+    afterEach(() => {
+        for (const [type, listener, options] of listeners.mock.calls) {
+            document.removeEventListener(type, listener, options);
+        }
+        listeners.mockRestore();
+        $.fn.autocomplete = originalAutocomplete;
+        window.jQuery = originalJQuery;
+        document.body.innerHTML = "";
+    });
+
+    function touch(type, x, y, scrollX = 0, scrollY = 0) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "touches", {
+            value:
+                type === "touchend"
+                    ? []
+                    : [{ clientX: x, clientY: y, pageX: x + scrollX, pageY: y + scrollY }]
+        });
+        return event;
+    }
+
+    test("places a block after a touch tap without movement", () => {
+        row.dispatchEvent(touch("touchstart", 150, 180));
+        document.dispatchEvent(touch("touchend", 150, 180));
+
+        expect(placeBlock).toHaveBeenCalledTimes(1);
+        expect(activity.blocks.moveBlock).toHaveBeenCalledWith(42, 150, 180);
+    });
+
+    test("places a dragged block at the last touch position", () => {
+        row.dispatchEvent(touch("touchstart", 150, 180));
+        document.dispatchEvent(touch("touchmove", 300, 350));
+        document.dispatchEvent(touch("touchend", 300, 350));
+
+        expect(placeBlock).toHaveBeenCalledTimes(1);
+        expect(activity.blocks.moveBlock).toHaveBeenCalledWith(42, 300, 350);
+    });
+
+    test("still places a block after a mouse click", () => {
+        row.dispatchEvent(
+            new MouseEvent("mousedown", { bubbles: true, clientX: 150, clientY: 180 })
+        );
+        document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+        expect(placeBlock).toHaveBeenCalledTimes(1);
+        expect(activity.blocks.moveBlock).toHaveBeenCalledWith(42, 150, 180);
+    });
+
+    test("uses page coordinates for a stationary tap on a scrolled page", () => {
+        row.dispatchEvent(touch("touchstart", 150, 180, 40, 90));
+        document.dispatchEvent(touch("touchend", 150, 180, 40, 90));
+
+        expect(placeBlock).toHaveBeenCalledTimes(1);
+        expect(activity.blocks.moveBlock).toHaveBeenCalledWith(42, 190, 270);
+    });
+
+    test("does not repeat a completed touch placement on the next mouse gesture", () => {
+        row.dispatchEvent(touch("touchstart", 150, 180));
+        document.dispatchEvent(touch("touchend", 150, 180));
+        row.dispatchEvent(
+            new MouseEvent("mousedown", { bubbles: true, clientX: 250, clientY: 280 })
+        );
+        document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+        expect(placeBlock).toHaveBeenCalledTimes(2);
+        expect(activity.blocks.moveBlock).toHaveBeenLastCalledWith(42, 250, 280);
+    });
+
+    test("does not repeat a completed mouse placement on a later touch release", () => {
+        row.dispatchEvent(
+            new MouseEvent("mousedown", { bubbles: true, clientX: 150, clientY: 180 })
+        );
+        document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        document.dispatchEvent(touch("touchend", 250, 280));
+
+        expect(placeBlock).toHaveBeenCalledTimes(1);
     });
 });

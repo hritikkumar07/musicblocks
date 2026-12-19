@@ -9,7 +9,7 @@
 // License along with this library; if not, write to the Free Software
 // Foundation, 51 Franklin Street, Suite 500 Boston, MA 02110-1335 USA
 
-/* global _, define */
+/* global _, define, platformColor */
 
 /* exported PluginDialog */
 
@@ -64,40 +64,341 @@ class PluginDialog {
     }
 
     /**
-     * Triggers the user flow to load a plugin.
-     * Shows a prompt asking for a built-in plugin name or triggers file upload if blank.
+     * Creates a backdrop overlay behind the modal for focus.
+     * Clicking the backdrop closes the modal.
+     * @param {HTMLElement} modal - The modal element to close on backdrop click.
+     * @returns {HTMLElement} The backdrop element.
      */
-    openPlugin() {
-        if (typeof this.options.closeAuxToolbar === "function") {
-            this.options.closeAuxToolbar(this.options.showHideAuxMenu);
-        }
+    _createBackdrop(modal) {
+        const backdrop = document.createElement("div");
+        backdrop.classList.add("plugin-modal-backdrop");
+        backdrop.addEventListener("click", () => {
+            this._closeModal(modal);
+        });
+        return backdrop;
+    }
 
-        const rawName = prompt(
-            _("Enter the name of a built-in plugin, or leave blank to upload a plugin file:")
-        );
-        if (rawName === null) {
-            return; // User cancelled the operation
-        }
+    /**
+     * Creates and styles a select dropdown for use inside plugin modals.
+     * Overrides the global select styles that target block-internal selects.
+     * @returns {HTMLSelectElement} The styled select element.
+     */
+    _createModalSelect() {
+        const select = document.createElement("select");
+        select.classList.add("plugin-modal-select");
+        return select;
+    }
 
-        const name = rawName.trim().toLowerCase();
-        if (name !== "") {
-            if (typeof this.options.onLoadBuiltIn === "function") {
-                this.options.onLoadBuiltIn(name);
+    /**
+     * Mounts a modal and its backdrop to the document body, captures the previously
+     * focused element for restoration on close, attaches an accessible keyboard trap,
+     * and shifts initial focus to the specified interactive element.
+     * @param {HTMLElement} modal - The modal element to mount.
+     * @param {HTMLElement} backdrop - The backdrop overlay behind the modal.
+     * @param {HTMLElement} [focusTarget] - The initial element to focus inside the modal.
+     */
+    _openModal(modal, backdrop, focusTarget) {
+        modal._previouslyFocused =
+            document.activeElement && typeof document.activeElement.focus === "function"
+                ? document.activeElement
+                : null;
+
+        const onKeyDown = event => {
+            if (!document.body.contains(modal)) {
+                return;
             }
-        } else {
-            if (this.pluginChooser) {
-                this.pluginChooser.click();
+
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                this._closeModal(modal);
+                return;
             }
+
+            if (event.key !== "Tab") {
+                return;
+            }
+
+            const focusable = Array.from(
+                modal.querySelectorAll(
+                    'button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )
+            );
+            if (focusable.length === 0) {
+                event.preventDefault();
+                return;
+            }
+
+            const index = focusable.indexOf(document.activeElement);
+            if (event.shiftKey) {
+                if (index <= 0) {
+                    event.preventDefault();
+                    focusable[focusable.length - 1].focus();
+                }
+            } else {
+                if (index === focusable.length - 1 || index === -1) {
+                    event.preventDefault();
+                    focusable[0].focus();
+                }
+            }
+        };
+
+        modal._onKeyDown = onKeyDown;
+        document.addEventListener("keydown", onKeyDown, true);
+
+        document.body.appendChild(backdrop);
+        document.body.appendChild(modal);
+
+        if (focusTarget && typeof focusTarget.focus === "function") {
+            focusTarget.focus();
+        } else if (typeof modal.focus === "function") {
+            modal.focus();
         }
     }
 
     /**
-     * Triggers the user flow to delete a plugin.
+     * Removes a modal and its backdrop from the DOM, detaches keyboard listeners,
+     * and restores focus to the previously active element.
+     * @param {HTMLElement} modal - The modal element.
      */
-    deletePlugin() {
-        if (typeof this.options.onDelete === "function") {
-            this.options.onDelete();
+    _closeModal(modal) {
+        if (!modal) return;
+
+        if (modal._onKeyDown) {
+            document.removeEventListener("keydown", modal._onKeyDown, true);
+            modal._onKeyDown = null;
         }
+
+        const backdrop = modal._backdrop;
+        if (backdrop && backdrop.parentNode) {
+            backdrop.parentNode.removeChild(backdrop);
+        }
+        if (modal.parentNode) {
+            modal.parentNode.removeChild(modal);
+        }
+
+        if (
+            modal._previouslyFocused &&
+            typeof modal._previouslyFocused.focus === "function" &&
+            document.contains(modal._previouslyFocused)
+        ) {
+            modal._previouslyFocused.focus();
+            modal._previouslyFocused = null;
+        }
+    }
+
+    /**
+     * Triggers the user flow to load a plugin.
+     * Shows a modal asking for a built-in plugin name or triggers file upload if blank.
+     */
+    openPlugin() {
+        if (document.getElementById("open-plugin-modal")) return;
+        const modal = document.createElement("div");
+        modal.classList.add("modalBox");
+        modal.id = "open-plugin-modal";
+        modal.tabIndex = -1;
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.setAttribute("aria-labelledby", "open-plugin-title");
+        modal.setAttribute("aria-describedby", "open-plugin-message");
+
+        const backdrop = this._createBackdrop(modal);
+        modal._backdrop = backdrop;
+
+        const title = document.createElement("h2");
+        title.id = "open-plugin-title";
+        title.textContent = _("Load Plugin");
+        title.classList.add("modal-title");
+        modal.appendChild(title);
+
+        const message = document.createElement("p");
+        message.id = "open-plugin-message";
+        message.textContent = _("Select a built-in plugin to load, or upload a local file.");
+        message.classList.add("modal-message");
+        modal.appendChild(message);
+
+        const select = this._createModalSelect();
+        const builtIns = ["", "accelerometer", "facebook", "maths", "nutrition", "rodi", "weather"];
+        builtIns.forEach(name => {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name === "" ? _("Choose built-in plugin...") : name;
+            select.appendChild(option);
+        });
+        modal.appendChild(select);
+
+        const buttonContainer = document.createElement("div");
+        buttonContainer.classList.add("plugin-modal-actions");
+
+        const leftGroup = document.createElement("div");
+
+        const uploadBtn = document.createElement("button");
+        uploadBtn.textContent = _("Upload File");
+        uploadBtn.classList.add("plugin-upload-button");
+        uploadBtn.addEventListener("click", () => {
+            this._closeModal(modal);
+            if (this.pluginChooser) {
+                this.pluginChooser.click();
+            }
+        });
+        leftGroup.appendChild(uploadBtn);
+
+        const rightGroup = document.createElement("div");
+        rightGroup.classList.add("plugin-modal-right-actions");
+
+        const loadBtn = document.createElement("button");
+        loadBtn.textContent = _("Load");
+        loadBtn.classList.add("confirm-button");
+        loadBtn.addEventListener("click", () => {
+            const val = select.value;
+            if (val !== "") {
+                this._closeModal(modal);
+                if (typeof this.options.onLoadBuiltIn === "function") {
+                    this.options.onLoadBuiltIn(val);
+                }
+            }
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.textContent = _("Cancel");
+        cancelBtn.classList.add("cancel-button");
+        cancelBtn.addEventListener("click", () => {
+            this._closeModal(modal);
+        });
+
+        rightGroup.appendChild(loadBtn);
+        rightGroup.appendChild(cancelBtn);
+
+        buttonContainer.appendChild(leftGroup);
+        buttonContainer.appendChild(rightGroup);
+
+        modal.appendChild(buttonContainer);
+        this._openModal(modal, backdrop, select);
+    }
+
+    deletePlugin() {
+        if (document.getElementById("delete-plugin-confirm")) return;
+
+        const loadedPlugins =
+            typeof this.options.getLoadedPlugins === "function"
+                ? this.options.getLoadedPlugins()
+                : [];
+        if (loadedPlugins.length === 0) {
+            this._showNoPluginsMessage();
+            return;
+        }
+
+        const modal = document.createElement("div");
+        modal.classList.add("modalBox");
+        modal.id = "delete-plugin-confirm";
+        modal.tabIndex = -1;
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.setAttribute("aria-labelledby", "delete-plugin-title");
+        modal.setAttribute("aria-describedby", "delete-plugin-message");
+
+        const backdrop = this._createBackdrop(modal);
+        modal._backdrop = backdrop;
+
+        const title = document.createElement("h2");
+        title.id = "delete-plugin-title";
+        title.textContent = _("Delete Plugin");
+        title.classList.add("modal-title");
+        modal.appendChild(title);
+
+        const message = document.createElement("p");
+        message.id = "delete-plugin-message";
+        message.textContent = _("Select the plugin you want to delete:");
+        message.classList.add("modal-message");
+        modal.appendChild(message);
+
+        const select = this._createModalSelect();
+        loadedPlugins.forEach(name => {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            select.appendChild(option);
+        });
+
+        // If there is an active plugin passed via options, pre-select it
+        if (typeof this.options.getActivePlugin === "function") {
+            const active = this.options.getActivePlugin();
+            if (active && loadedPlugins.includes(active)) {
+                select.value = active;
+            }
+        }
+        modal.appendChild(select);
+
+        const buttonContainer = document.createElement("div");
+        buttonContainer.classList.add("clear-button-container");
+
+        const confirmBtn = document.createElement("button");
+        confirmBtn.textContent = _("Delete");
+        confirmBtn.classList.add("confirm-button");
+        confirmBtn.addEventListener("click", () => {
+            const val = select.value;
+            this._closeModal(modal);
+            if (val && typeof this.options.onDelete === "function") {
+                this.options.onDelete(val);
+            }
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.textContent = _("Cancel");
+        cancelBtn.classList.add("cancel-button");
+        cancelBtn.addEventListener("click", () => {
+            this._closeModal(modal);
+        });
+
+        buttonContainer.appendChild(confirmBtn);
+        buttonContainer.appendChild(cancelBtn);
+        modal.appendChild(buttonContainer);
+        this._openModal(modal, backdrop, select);
+    }
+
+    /**
+     * Shows a brief informational modal when no plugins are available to delete.
+     */
+    _showNoPluginsMessage() {
+        if (document.getElementById("no-plugins-msg")) return;
+
+        const modal = document.createElement("div");
+        modal.classList.add("modalBox");
+        modal.id = "no-plugins-msg";
+        modal.tabIndex = -1;
+        modal.setAttribute("role", "alertdialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.setAttribute("aria-labelledby", "no-plugins-title");
+        modal.setAttribute("aria-describedby", "no-plugins-message");
+
+        const backdrop = this._createBackdrop(modal);
+        modal._backdrop = backdrop;
+
+        const title = document.createElement("h2");
+        title.id = "no-plugins-title";
+        title.textContent = _("Delete Plugin");
+        title.classList.add("modal-title");
+        modal.appendChild(title);
+
+        const message = document.createElement("p");
+        message.id = "no-plugins-message";
+        message.textContent = _("No custom plugins are currently loaded.");
+        message.classList.add("modal-message");
+        modal.appendChild(message);
+
+        const buttonContainer = document.createElement("div");
+        buttonContainer.classList.add("clear-button-container");
+
+        const okBtn = document.createElement("button");
+        okBtn.textContent = _("OK");
+        okBtn.classList.add("confirm-button");
+        okBtn.addEventListener("click", () => {
+            this._closeModal(modal);
+        });
+
+        buttonContainer.appendChild(okBtn);
+        modal.appendChild(buttonContainer);
+        this._openModal(modal, backdrop, okBtn);
     }
 }
 

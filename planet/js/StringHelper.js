@@ -26,13 +26,18 @@ class StringHelper {
         // append to innerhtml
 
         this.strings = [
-            ["logo-container", _("Planet")],
+            ["logo-container", _("Git Planet")],
             ["close-planet", _("Close Planet"), "data-tooltip"],
             ["planet-open-file", _("Open project from file"), "data-tooltip"],
             ["planet-new-project", _("New project"), "data-tooltip"],
             ["local-tab", _("Local")],
             ["global-tab", _("Global")],
-            ["global-search", _("Search for a project"), "placeholder"],
+            ["local-search", _("Search for projects"), "placeholder"],
+            ["global-search", _("Search for projects"), "placeholder"],
+            ["local-search", _("Search for projects"), "aria-label"],
+            ["global-search", _("Search for projects"), "aria-label"],
+            ["search-close", _("Clear search"), "aria-label"],
+            ["local-search-empty", _("No projects match your search.")],
             ["localtitle", _("My Projects")],
             ["publisher-ptitle", _("Publish project")],
             ["publish-title-label", _("Project title")],
@@ -47,9 +52,14 @@ class StringHelper {
             ],
             ["deleter-button", _("Delete")],
             ["deleter-cancel", _("Cancel")],
+            ["unpublisher-confirm", _("Unpublish project?")],
+            ["unpublisher-paragraph", _("This project will no longer appear in public listings.")],
+            ["unpublisher-button", _("Unpublish")],
+            ["unpublisher-cancel", _("Cancel")],
             ["globaltitle", _("Explore Projects")],
-            ["view-more-chips", _("Show more tags") + " ▼"],
-            ["option-recent", _("Most recent")],
+            ["view-more-chips", _("Show all tags") + " ▼"],
+            ["option-recent", _("Recently updated")],
+            ["option-created", _("Recently created")],
             ["option-liked", _("Most liked")],
             ["option-downloaded", _("Most downloaded")],
             ["option-alphabetical", _("A-Z")],
@@ -96,7 +106,7 @@ class StringHelper {
                 } else if (HTML_ALLOWED_IDS.has(obj[0])) {
                     elem.innerHTML = elem.innerHTML + sanitizeAllowedHTML(obj[1]);
                 } else {
-                    elem.textContent = (elem.textContent || "") + obj[1];
+                    elem.appendChild(document.createTextNode(obj[1]));
                 }
             }
         }

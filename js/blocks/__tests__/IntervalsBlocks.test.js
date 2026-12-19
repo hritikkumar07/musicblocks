@@ -100,6 +100,9 @@ describe("setupIntervalsBlocks", () => {
         global.INTERVALVALUES = {
             fifth: [0, 0, 1.5]
         };
+        const rhythm = require("../../utils/musicutils-rhythm");
+        global.saveMeterState = rhythm.saveMeterState;
+        global.restoreMeterState = rhythm.restoreMeterState;
 
         global.Singer = {
             IntervalsActions: {
@@ -133,6 +136,12 @@ describe("setupIntervalsBlocks", () => {
                 firstPitch: [],
                 lastPitch: [],
                 notesPlayed: 0,
+                beatsPerMeasure: 4,
+                noteValuePerBeat: 4,
+                pickup: 0,
+                meterAnchor: null,
+                beatList: [1, 3],
+                defaultStrongBeats: true,
                 duplicateFactor: 1,
                 arpeggio: [],
                 inDuplicate: false
@@ -652,6 +661,13 @@ describe("setupIntervalsBlocks", () => {
             createdBlocks.setkey2.flow(["C"], logo, turtleIndex, "blkKey2");
             expect(Singer.IntervalsActions.setKey).not.toHaveBeenCalled();
         });
+
+        it("reports missing input instead of setting a key when the key slot is empty", () => {
+            activity.blocks.blockList.blkKey2 = { connections: [null, null, "modeConn"] };
+            createdBlocks.setkey2.flow([null, "major"], logo, turtleIndex, "blkKey2");
+            expect(activity.errorMsg).toHaveBeenCalledWith("No input", "blkKey2");
+            expect(Singer.IntervalsActions.setKey).not.toHaveBeenCalled();
+        });
     });
 
     describe("DefineModeBlock", () => {
@@ -735,6 +751,80 @@ describe("setupIntervalsBlocks", () => {
                 "You must use two pitch blocks when measuring an interval."
             );
         });
+
+        it("cleans up orphan pitch and prevents poisoning subsequent measurements when only one pitch is provided", () => {
+            activity.blocks.blockList.blkMeasure = { connections: [null, "child"] };
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(50);
+            });
+
+            const res1 = createdBlocks.measureintervalsemitones.arg(
+                logo,
+                turtleIndex,
+                "blkMeasure"
+            );
+            expect(res1).toBe(0);
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "You must use two pitch blocks when measuring an interval."
+            );
+            expect(turtleState.singer.firstPitch).toEqual([]);
+            expect(turtleState.singer.lastPitch).toEqual([]);
+
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(60);
+                turtleState.singer.lastPitch.push(67);
+            });
+
+            const res2 = createdBlocks.measureintervalsemitones.arg(
+                logo,
+                turtleIndex,
+                "blkMeasure"
+            );
+            expect(res2).toBe(7);
+            expect(turtleState.singer.firstPitch).toEqual([]);
+            expect(turtleState.singer.lastPitch).toEqual([]);
+        });
+
+        it("restores turtle state, suppressOutput and measuring flags when execution throws", () => {
+            activity.blocks.blockList.blkMeasure = { connections: [null, "child"] };
+            turtleState.running = false;
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(60);
+                turtleState.singer.lastPitch.push(67);
+                throw new Error("Execution aborted");
+            });
+
+            expect(() => {
+                createdBlocks.measureintervalsemitones.arg(logo, turtleIndex, "blkMeasure");
+            }).toThrow("Execution aborted");
+
+            expect(turtleState.singer.suppressOutput).toBe(false);
+            expect(turtleState.singer.justMeasuring).toEqual([]);
+            expect(turtleState.singer.justCounting).toEqual([]);
+            expect(turtleState.singer.firstPitch).toEqual([]);
+            expect(turtleState.singer.lastPitch).toEqual([]);
+            expect(turtleState.running).toBe(false);
+        });
+
+        it("preserves pre-existing pitch and measuring entries after measurement", () => {
+            activity.blocks.blockList.blkMeasure = { connections: [null, "child"] };
+            turtleState.singer.firstPitch.push(40);
+            turtleState.singer.lastPitch.push(41);
+            turtleState.singer.justMeasuring.push(true);
+            turtleState.singer.justCounting.push(true);
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(60);
+                turtleState.singer.lastPitch.push(67);
+            });
+
+            const res = createdBlocks.measureintervalsemitones.arg(logo, turtleIndex, "blkMeasure");
+
+            expect(res).toBe(7);
+            expect(turtleState.singer.firstPitch).toEqual([40]);
+            expect(turtleState.singer.lastPitch).toEqual([41]);
+            expect(turtleState.singer.justMeasuring).toEqual([true]);
+            expect(turtleState.singer.justCounting).toEqual([true]);
+        });
     });
 
     describe("MeasureIntervalScalarBlock", () => {
@@ -780,6 +870,86 @@ describe("setupIntervalsBlocks", () => {
             expect(activity.errorMsg).toHaveBeenCalledWith(
                 "You must use two pitch blocks when measuring an interval."
             );
+        });
+
+        it("cleans up orphan pitch and prevents poisoning subsequent scalar measurements when only one pitch is provided", () => {
+            activity.blocks.blockList.blkMeasureScalar = { connections: [null, "child"] };
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(50);
+            });
+
+            const res1 = createdBlocks.measureintervalscalar.arg(
+                logo,
+                turtleIndex,
+                "blkMeasureScalar"
+            );
+            expect(res1).toBe(0);
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "You must use two pitch blocks when measuring an interval."
+            );
+            expect(turtleState.singer.firstPitch).toEqual([]);
+            expect(turtleState.singer.lastPitch).toEqual([]);
+
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(60);
+                turtleState.singer.lastPitch.push(67);
+            });
+
+            const res2 = createdBlocks.measureintervalscalar.arg(
+                logo,
+                turtleIndex,
+                "blkMeasureScalar"
+            );
+            expect(res2).toBe(3);
+            expect(Singer.scalarDistance).toHaveBeenCalledWith(logo, turtleIndex, 60, 67);
+            expect(turtleState.singer.firstPitch).toEqual([]);
+            expect(turtleState.singer.lastPitch).toEqual([]);
+        });
+
+        it("restores turtle state, suppressOutput and measuring flags when scalar execution throws", () => {
+            activity.blocks.blockList.blkMeasureScalar = { connections: [null, "child"] };
+            turtleState.running = false;
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(60);
+                turtleState.singer.lastPitch.push(67);
+                throw new Error("Execution aborted");
+            });
+
+            expect(() => {
+                createdBlocks.measureintervalscalar.arg(logo, turtleIndex, "blkMeasureScalar");
+            }).toThrow("Execution aborted");
+
+            expect(turtleState.singer.suppressOutput).toBe(false);
+            expect(turtleState.singer.justMeasuring).toEqual([]);
+            expect(turtleState.singer.justCounting).toEqual([]);
+            expect(turtleState.singer.firstPitch).toEqual([]);
+            expect(turtleState.singer.lastPitch).toEqual([]);
+            expect(turtleState.running).toBe(false);
+        });
+
+        it("preserves pre-existing pitch and measuring entries after scalar measurement", () => {
+            activity.blocks.blockList.blkMeasureScalar = { connections: [null, "child"] };
+            turtleState.singer.firstPitch.push(40);
+            turtleState.singer.lastPitch.push(41);
+            turtleState.singer.justMeasuring.push(true);
+            turtleState.singer.justCounting.push(true);
+            logo.runFromBlockNow = jest.fn(() => {
+                turtleState.singer.firstPitch.push(60);
+                turtleState.singer.lastPitch.push(67);
+            });
+
+            const res = createdBlocks.measureintervalscalar.arg(
+                logo,
+                turtleIndex,
+                "blkMeasureScalar"
+            );
+
+            expect(res).toBe(3);
+            expect(Singer.scalarDistance).toHaveBeenCalledWith(logo, turtleIndex, 60, 67);
+            expect(turtleState.singer.firstPitch).toEqual([40]);
+            expect(turtleState.singer.lastPitch).toEqual([41]);
+            expect(turtleState.singer.justMeasuring).toEqual([true]);
+            expect(turtleState.singer.justCounting).toEqual([true]);
         });
     });
 
@@ -899,6 +1069,90 @@ describe("setupIntervalsBlocks", () => {
             expect(logo.connectionStoreLock).toBe(false);
         });
 
+        it.each(["sequential", "first exits first", "second exits first"])(
+            "queues the shared arpeggio body for both turtles (%s)",
+            order => {
+                activity.blocks.blockList = {
+                    blkArp: { name: "arpeggio", connections: [null] },
+                    child1: { name: "note", connections: ["blkArp", null, "child2"] },
+                    child2: { name: "note", connections: ["child1", null, null] }
+                };
+                activity.blocks.findBottomBlock.mockReturnValue("child2");
+                logo.connectionStore[1] = {};
+                const secondTurtle = {
+                    ...turtleState,
+                    singer: { ...turtleState.singer },
+                    queue: [],
+                    parentFlowQueue: []
+                };
+                activity.turtles.ithTurtle = id => (id === 0 ? turtleState : secondTurtle);
+
+                const enter = turtle => {
+                    global.Queue.mockClear();
+                    createdBlocks.arpeggio.flow(["major", "child1"], logo, turtle, "blkArp", "arg");
+                    expect(global.Queue.mock.calls).toEqual([
+                        ["child2", 2, "blkArp", "arg"],
+                        ["child1", 2, "blkArp", "arg"]
+                    ]);
+                    return logo.setTurtleListener.mock.lastCall[2];
+                };
+
+                const finishFirst = enter(0);
+                if (order === "sequential") {
+                    finishFirst();
+                    enter(1)();
+                } else {
+                    const finishSecond = enter(1);
+                    const secondExitsFirst = order === "second exits first";
+                    (secondExitsFirst ? finishSecond : finishFirst)();
+                    expect(activity.blocks.blockList.child1.connections[2]).toBeNull();
+                    const remaining = secondExitsFirst ? 0 : 1;
+                    expect(logo.connectionStore[remaining].blkArp).toHaveLength(2);
+                    (secondExitsFirst ? finishFirst : finishSecond)();
+                }
+
+                expect(activity.blocks.blockList.child1.connections[2]).toBe("child2");
+                expect(activity.blocks.blockList.child2.connections[0]).toBe("child1");
+                expect(logo.connectionStore).toEqual({ 0: {}, 1: {} });
+            }
+        );
+
+        test.each([
+            [2, 1],
+            [3, 1.5]
+        ])(
+            "Arpeggio handles recursive completion with outer factor %i",
+            (outerFactor, remainingFactor) => {
+                jest.replaceProperty(global, "CHORDNAMES", ["major", "outer"]);
+                jest.replaceProperty(global, "CHORDVALUES", [
+                    global.CHORDVALUES[0],
+                    Array.from({ length: outerFactor }, () => [0, 0])
+                ]);
+                activity.blocks.blockList = {
+                    0: { name: "arpeggio", connections: [null, null, 1, 2] },
+                    1: { name: "if", connections: [0, null, null, null] },
+                    2: { name: "hidden", connections: [0, null] }
+                };
+                activity.blocks.findBottomBlock.mockReturnValue(1);
+
+                // A recursive Action re-enters the same clamp on the same turtle.
+                createdBlocks.arpeggio.flow(["outer", 1], logo, 0, 0, "arg");
+                createdBlocks.arpeggio.flow(["major", 1], logo, 0, 0, "arg");
+                expect(turtleState.singer.duplicateFactor).toBe(outerFactor * 2);
+
+                // Both signals dispatch the most recent listener and unwind the inner factor.
+                const [[, , outerSignal], [, , innerSignal]] = logo.setDispatchBlock.mock.calls;
+                expect(outerSignal).toBe(innerSignal);
+                const finish = logo.setTurtleListener.mock.lastCall[2];
+                finish();
+                expect(logo.connectionStore[0]).toEqual({});
+                finish();
+                expect(turtleState.singer.duplicateFactor).toBe(remainingFactor);
+                expect(turtleState.singer.inDuplicate).toBe(false);
+                expect(logo.connectionStoreLock).toBe(false);
+            }
+        );
+
         it("listener releases lock when restoration throws", () => {
             activity.blocks.blockList.blkArp = { name: "arpeggio", connections: [null] };
             activity.blocks.blockList.child1 = {
@@ -923,23 +1177,113 @@ describe("setupIntervalsBlocks", () => {
             logo.runFromBlockNow = jest.fn();
         });
 
-        it("Heap absent before measurement: logo.turtleHeaps[turtle] is not set (key absent) and should be {} after cycle", () => {
+        it.each(["measureintervalsemitones", "measureintervalscalar"])(
+            "%s restores the meter state along with notesPlayed",
+            blockName => {
+                logo.turtleHeaps = { [turtleIndex]: [] };
+                logo.turtleDicts = { [turtleIndex]: {} };
+                const anchor = { wholeNotes: 0.75, measures: 1 };
+                turtleState.singer.meterAnchor = anchor;
+                // The measured stack changes to 3/4 and stays there.
+                logo.runFromBlockNow = jest.fn(() => {
+                    Object.assign(turtleState.singer, {
+                        beatsPerMeasure: 3,
+                        meterAnchor: { wholeNotes: 2, measures: 3 },
+                        beatList: [1]
+                    });
+                });
+
+                createdBlocks[blockName].arg(logo, turtleIndex, "blkMeasure");
+
+                expect(turtleState.singer).toMatchObject({
+                    beatsPerMeasure: 4,
+                    noteValuePerBeat: 4,
+                    meterAnchor: anchor,
+                    beatList: [1, 3],
+                    defaultStrongBeats: true
+                });
+            }
+        );
+
+        it.each(["measureintervalsemitones", "measureintervalscalar"])(
+            "%s holds back the enclosing clamp signals by index",
+            blockName => {
+                logo.turtleHeaps = { [turtleIndex]: [] };
+                logo.turtleDicts = { [turtleIndex]: {} };
+                turtleState.endOfClampSignals = { 7: ["_transposition_0", "_multiplybeat_0"] };
+                let skipped;
+                logo.runFromBlockNow = jest.fn(() => {
+                    skipped = JSON.parse(JSON.stringify(turtleState.butNotThese));
+                });
+
+                createdBlocks[blockName].arg(logo, turtleIndex, "blkMeasure");
+
+                expect(skipped).toEqual({ 7: [0, 1] });
+            }
+        );
+
+        it("Heap absent before measurement: the heap is restored as an empty array, not an object", () => {
             logo.turtleHeaps = {};
             logo.turtleDicts = { [turtleIndex]: {} };
+            // The measured run fills a heap the turtle did not have; restoring
+            // it must leave an empty array behind, not an object.
+            logo.runFromBlockNow = jest.fn(() => {
+                logo.turtleHeaps[turtleIndex] = [8, 9];
+            });
 
             createdBlocks.measureintervalsemitones.arg(logo, turtleIndex, "blkMeasure");
 
-            expect(logo.turtleHeaps[turtleIndex]).toEqual({});
+            expect(logo.turtleHeaps[turtleIndex]).toEqual([]);
+            expect(Array.isArray(logo.turtleHeaps[turtleIndex])).toBe(true);
+
+            // The restored heap must still behave like a heap: an object fallback
+            // makes the next push block throw "push is not a function".
+            logo.turtleHeaps[turtleIndex].push(42);
+            expect(logo.turtleHeaps[turtleIndex]).toEqual([42]);
+        });
+
+        it("Heap absent before a scalar measurement: the heap is restored as an empty array", () => {
+            logo.turtleHeaps = {};
+            logo.turtleDicts = { [turtleIndex]: {} };
+            logo.runFromBlockNow = jest.fn(() => {
+                logo.turtleHeaps[turtleIndex] = [8, 9];
+            });
+
+            createdBlocks.measureintervalscalar.arg(logo, turtleIndex, "blkMeasure");
+
+            expect(logo.turtleHeaps[turtleIndex]).toEqual([]);
+            expect(Array.isArray(logo.turtleHeaps[turtleIndex])).toBe(true);
+        });
+
+        it("Empty heap before measurement: heap entries added while measuring are discarded", () => {
+            logo.turtleHeaps = { [turtleIndex]: [] };
+            logo.turtleDicts = { [turtleIndex]: {} };
+            logo.runFromBlockNow = jest.fn(() => {
+                logo.turtleHeaps[turtleIndex].push(1, 2);
+            });
+
+            createdBlocks.measureintervalsemitones.arg(logo, turtleIndex, "blkMeasure");
+
+            expect(logo.turtleHeaps[turtleIndex]).toEqual([]);
+            expect(Array.isArray(logo.turtleHeaps[turtleIndex])).toBe(true);
         });
 
         it("Heap present before measurement: logo.turtleHeaps[turtle] is [1, 2, 3] and should be deep cloned", () => {
             const originalHeap = [1, 2, 3];
             logo.turtleHeaps = { [turtleIndex]: originalHeap };
             logo.turtleDicts = { [turtleIndex]: {} };
+            // Mutate in place and by reassignment so the assertions below fail
+            // if restoration is skipped.
+            logo.runFromBlockNow = jest.fn(() => {
+                logo.turtleHeaps[turtleIndex].push(99);
+                logo.turtleHeaps[turtleIndex][0] = -1;
+            });
 
             createdBlocks.measureintervalsemitones.arg(logo, turtleIndex, "blkMeasure");
 
-            expect(logo.turtleHeaps[turtleIndex]).toEqual(originalHeap);
+            // Compared against a literal: the run above mutates originalHeap,
+            // and the restored heap must be the pre-run snapshot, not that.
+            expect(logo.turtleHeaps[turtleIndex]).toEqual([1, 2, 3]);
             expect(logo.turtleHeaps[turtleIndex]).not.toBe(originalHeap);
         });
 

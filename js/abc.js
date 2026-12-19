@@ -14,24 +14,29 @@
 
    frequencyToPitch, NOTATIONNOTE, NOTATIONTUPLETVALUE, NOTATIONDURATION,
    NOTATIONROUNDDOWN, NOTATIONINSIDECHORD, NOTATIONDOTCOUNT,
-   NOTATIONSTACCATO, toFraction
+   NOTATIONSTACCATO, plainUnwritableTuplets
 */
 
 /* exported saveAbcOutput */
 
 // This header is prepended to the Abc output.
 const ABCHEADER = "X:1\nT:Music Blocks composition\nC:Mr. Mouse\nL:1/16\nM:C\n";
+// abcjs, which this exporter is tested against, reads no larger a tuplet count.
+const ABC_MAX_TUPLET = 9;
 const OCTAVE_NOTATION_MAP = {
-    10: "'''''",
-    9: "''''",
-    8: "'''",
-    7: "''",
-    6: "'",
-    5: "",
-    4: "",
-    3: ",",
-    2: ",,",
-    1: ",,,"
+    "10": "'''''",
+    "9": "''''",
+    "8": "'''",
+    "7": "''",
+    "6": "'",
+    "5": "",
+    "4": "",
+    "3": ",",
+    "2": ",,",
+    "1": ",,,",
+    "0": ",,,,",
+    "-1": ",,,,,",
+    "-2": ",,,,,,"
 };
 
 const ACCIDENTAL_MAP = {
@@ -48,6 +53,128 @@ const ACCIDENTAL_SYMBOLS = Object.keys(ACCIDENTAL_MAP)
     .map(symbol => symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("");
 const PITCH_ACCIDENTAL_PATTERN = new RegExp(`^([A-Ga-g])([${ACCIDENTAL_SYMBOLS}]*)`, "u");
+// A staged pitch name: a letter, then accidentals, an octave, and the accidental a courtesy
+// natural adds after the octave ("C♯4", "F4♮").
+const STAGED_PITCH_PATTERN = new RegExp(
+    `^([A-Ga-g])([${ACCIDENTAL_SYMBOLS}]*)(-?\\d+)([${ACCIDENTAL_SYMBOLS}]*)$`,
+    "u"
+);
+
+// How many semitones each accidental moves a note.
+const ACCIDENTAL_ALTERATIONS = {
+    "𝄪": 2,
+    "♯": 1,
+    "#": 1,
+    "♮": 0,
+    "♭": -1,
+    "b": -1,
+    "𝄫": -2
+};
+const ALTERATION_ACCIDENTALS = { "-2": "__", "-1": "_", "0": "=", "1": "^", "2": "^^" };
+
+// The letters in the order a key signature sharpens them; it flattens them in reverse.
+const SHARP_ORDER = "FCGDAEB";
+// Where the tonic of a major key sits on the circle of fifths, and how far from that major
+// key each mode ABC can name sits on it.
+const TONIC_FIFTHS = { F: -1, C: 0, G: 1, D: 2, A: 3, E: 4, B: 5 };
+const ABC_MODES = {
+    "lydian": ["Lyd", 1],
+    "major": ["", 0],
+    "ionian": ["", 0],
+    "mixolydian": ["Mix", -1],
+    "dorian": ["Dor", -2],
+    "m": ["m", -3],
+    "minor": ["m", -3],
+    "natural minor": ["m", -3],
+    "aeolian": ["m", -3],
+    "ethiopian": ["m", -3],
+    "geez": ["m", -3],
+    "phrygian": ["Phr", -4],
+    "locrian": ["Loc", -5]
+};
+// "B ♭ major" as well as "B♭ major" and "Bbm"; "b" is only a flat where a mode name such as
+// "bebop" cannot start instead.
+const KEY_SIGNATURE_PATTERN = /^([A-Ga-g])\s*(b(?![A-Za-z])|[♯♭𝄪𝄫#])?\s*(.*)$/u;
+
+/**
+ * Reads a Music Blocks key signature as an ABC one.
+ *
+ * Music Blocks has far more modes than ABC can name. A mode ABC does not know is written
+ * with the signature of the major or minor key on the same tonic -- the one its own name
+ * points at -- and every note the mode alters carries an accidental, so the pitches sound
+ * right whichever signature is printed.
+ * @param {string} keySignature - e.g. "C major", "B♭ dorian", "G harmonic minor".
+ * @returns {{field: string, alterations: object}} the text of an ABC K: field, and the
+ *   alteration in semitones that signature applies to each of the seven letters.
+ */
+const abcKeySignature = keySignature => {
+    const text = String(keySignature ?? "").trim();
+    // "Cm" and "B♭m" are that tonic's minor, as they are to keySignatureToMode().
+    const minor = /^([A-Ga-g](?:b|#|♭|♯|𝄪|𝄫)?)m$/u.exec(text);
+    const match = KEY_SIGNATURE_PATTERN.exec(minor === null ? text : `${minor[1]} minor`);
+    const alterations = {};
+    for (const letter of SHARP_ORDER) alterations[letter] = 0;
+    if (match === null) {
+        // Music Blocks reads a key it cannot parse as C major, which alters nothing.
+        return { field: "C", alterations };
+    }
+
+    const tonic = match[1].toUpperCase() + (match[2] === "b" ? "♭" : (match[2] ?? ""));
+    const mode = match[3].trim().toLowerCase();
+    const named = ABC_MODES[mode] ?? ABC_MODES[mode.includes("minor") ? "minor" : "major"];
+    // Sharps (or, negative, flats) in the signature.
+    const fifths =
+        TONIC_FIFTHS[match[1].toUpperCase()] +
+        7 * (ACCIDENTAL_ALTERATIONS[match[2]] ?? 0) +
+        named[1];
+    if (fifths < -7 || fifths > 7) {
+        // A signature this far around the circle of fifths (A♯ major, say) needs more than
+        // the seven accidentals ABC can print. "none" prints no signature at all.
+        return { field: "none", alterations };
+    }
+
+    for (let i = 0; i < SHARP_ORDER.length; i++) {
+        // The signature sharpens SHARP_ORDER[i] once it holds more than i sharps.
+        alterations[SHARP_ORDER[i]] = Math.floor((fifths - i + 6) / 7);
+    }
+    return { field: tonic.replace("♭", "b").replace("♯", "#") + named[0], alterations };
+};
+
+/**
+ * Converts a LilyPond duration, the form notation.js stages tempo beats in (convertFactor()
+ * in js/utils/musicutils.js), to the note lengths an ABC Q: field adds up.
+ * @param {string} duration - space-separated note values, each optionally dotted,
+ *   e.g. "4", "4.", "4 16".
+ * @returns {string|null} e.g. "1/4", "3/8", "1/4 1/16"; null if not in that form.
+ */
+const lilypondDurationToAbcLengths = duration => {
+    const lengths = [];
+    for (const token of String(duration).trim().split(/\s+/)) {
+        const match = /^(\d+)(\.*)$/.exec(token);
+        if (match === null || Number(match[1]) === 0) return null;
+        // A note value n with d dots lasts (2^(d+1) - 1) / (n * 2^d) of a whole note.
+        const dots = match[2].length;
+        lengths.push(`${2 ** (dots + 1) - 1}/${Number(match[1]) * 2 ** dots}`);
+    }
+    return lengths.join(" ");
+};
+
+/**
+ * Formats text as an ABC annotation. abcjs has no escape for "%" (it always starts a
+ * comment) and reads "\" before the closing quote as escaping it, so both are written as
+ * their fullwidth forms; double quotes are escaped and line breaks become spaces.
+ * @param {string|number} text
+ * @param {string} placement - "^" above the staff, "_" below it.
+ * @returns {string}
+ */
+const abcAnnotation = (text, placement) =>
+    `"${placement}${String(text)
+        // Half of a surrogate pair can't be URI-encoded, which is how the file is saved.
+        .replace(/\p{Surrogate}/gu, "")
+        .replace(/%/g, "\uFF05")
+        .replace(/\\/g, "\uFF3C")
+        .replace(/"/g, '\\"')
+        .replace(/[\r\n]+/g, " ")}"`;
 
 /**
  * Returns the header string used for the ABC notation output.
@@ -58,50 +185,204 @@ const getABCHeader = function () {
     return ABCHEADER;
 };
 
-/**
- * Processes musical notes and converts them into ABC notation format.
- * @param {object} logo - The logo object containing notationNotes to update.
- * @param {string} turtle - The identifier for the turtle.
- */
-const processABCNotes = function (logo, turtle) {
-    // obj = [instructions] or
-    // obj = [[notes], duration, dotCount, tupletValue, roundDown,
-    //        insideChord, staccato]
-    const parts = [];
+const isSameTuplet = (a, b) =>
+    Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
 
-    const __convertDuration = function (duration) {
-        const durationMap = {
-            64: "1/4",
-            32: "1/2",
-            16: "1",
-            8: "2",
-            4: "4",
-            2: "8",
-            1: "16"
-        };
-        return durationMap[duration] || duration.toString();
-    };
+const getTupletTime = count => 2 ** Math.floor(Math.log2(Math.max(2, count)));
+
+// A note's length in sixteenths, the unit the header's L:1/16 counts in. The same
+// arithmetic convertDuration() reduces to a fraction, kept as a number so that
+// measures can be counted off.
+const sixteenthsOf = (duration, dotCount = 0) => {
+    const value = Number(duration);
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return (16 * (2 ** (dotCount + 1) - 1)) / (value * 2 ** dotCount);
+};
+
+const convertDuration = function (duration, dotCount = 0) {
+    if (isNaN(Number(duration))) return duration.toString();
+
+    let num = 16 * (2 ** (dotCount + 1) - 1);
+    let den = Number(duration) * 2 ** dotCount;
+
+    const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+    const d = gcd(Math.abs(num), Math.abs(den));
+    num /= d;
+    den /= d;
+
+    if (den === 1) return num.toString();
+    if (num === 1) return `1/${den}`;
+    return `${num}/${den}`;
+};
+
+const lilypondDurationToWholeNotes = duration => {
+    let wholeNotes = 0;
+    for (const token of String(duration).trim().split(/\s+/)) {
+        const match = /^(\d+)(\.*)$/.exec(token);
+        if (match === null || Number(match[1]) === 0) return NaN;
+        wholeNotes += (1 / Number(match[1])) * (2 - 1 / Math.pow(2, match[2].length));
+    }
+    return wholeNotes;
+};
+
+class AbcExporter {
+    constructor(logo, turtle, keySignature, voiceId = "") {
+        this.logo = logo;
+        this.turtle = turtle;
+        this.keySignature = keySignature;
+        this.voiceId = voiceId;
+        this.staging = plainUnwritableTuplets(
+            logo.notation.notationStaging[turtle] || [],
+            ABC_MAX_TUPLET
+        );
+        // With nested forevers, only the innermost one ever repeats, and a
+        // forever with no notes after it has nothing to repeat.
+        let repeatStart = -1;
+        for (let i = 0; i < this.staging.length; i++) {
+            const entry = this.staging[i];
+            if (entry === "begin repeat") repeatStart = i;
+            // What follows one of these is its text, or its key and mode, whatever it says.
+            if (entry === "key") i += 2;
+            if (entry === "markup" || entry === "markdown") i++;
+        }
+        this.repeatStart = this.staging.slice(repeatStart + 1).some(Array.isArray)
+            ? repeatStart
+            : -1;
+
+        this.parts = [];
+        this.counter = 0;
+        // Sixteenths written since the last meter, and how many of them make a
+        // measure. The header opens in M:C, which is 4/4.
+        this.sixteenths = 0;
+        this.measureSixteenths = 16;
+        this.articulationDepth = 0;
+        this.harmonicsDepth = 0;
+        this.lastNoteStart = null;
+        this.pendingAnnotations = [];
+        this.prefixStart = null;
+        this.queueSlur = 0;
+        this.activeVoice = 0;
+        this.voiceStates = {};
+        this.pickupDuration = null;
+        this.pickupOffset = null;
+        this.firstMeasure = true;
+        this.lastBarSixteenths = null;
+        this.currentMeterField = null;
+
+        const { field: keyField, alterations: keyAlterations } = abcKeySignature(keySignature);
+        this.keyField = keyField;
+        this.keyAlterations = keyAlterations;
+        // The voice's K: field: the key it starts in, or one set before its first note.
+        this.startKeyField = keyField;
+        this.hasNotes = false;
+        this.accidentalsInForce = {};
+        this.pitchesInDoubt = new Set();
+        this.roundedFrequencyWarnings = [];
+    }
 
     /**
-     * Converts a musical note into ABC notation format.
-     * @param {string|number} note - The musical note to convert. It can be a string note (e.g., 'C#') or a frequency (number).
-     * @returns {string} The note converted to ABC notation.
+     * A note block inside a note block sounds a second voice. Those voices
+     * belong to this turtle, so their ids are built from the turtle's own, and
+     * 0 is the turtle's main voice. Without an id, the bare numbers are used.
+     *
+     * @param {number} n - the staged voice, or 0 to return to the main one.
+     * @returns {string} an inline ABC voice field.
      */
+    __voiceField(n) {
+        if (this.voiceId === "") {
+            return "[V:" + (n === 0 ? 1 : n) + "]";
+        }
 
-    const __toABCnote = note => {
-        // beams -- no space between notes
-        // ties use ()
-        // % comment
+        return "[V:" + this.voiceId + (n === 0 ? "" : "v" + n) + "]";
+    }
 
-        // Abc notes use is for sharp, es for flat,
-        // , and ' for shifts in octave.
-        // Also, notes must be lowercase.
-        // And the octave boundary is at C, not A.
+    __voiceChanged(n = 0) {
+        if (this.voiceStates) {
+            this.voiceStates[this.activeVoice] = {
+                sixteenths: this.sixteenths,
+                measureSixteenths: this.measureSixteenths,
+                pickupDuration: this.pickupDuration,
+                firstMeasure: this.firstMeasure,
+                lastBarSixteenths: this.lastBarSixteenths
+            };
+            this.activeVoice = n;
+            const state = this.voiceStates[this.activeVoice] || {
+                sixteenths: 0,
+                measureSixteenths: this.measureSixteenths,
+                pickupDuration:
+                    this.pickupOffset !== null ? this.pickupOffset : this.pickupDuration,
+                firstMeasure: true,
+                lastBarSixteenths: null,
+                pendingMeter: this.currentMeterField
+            };
+            this.sixteenths = state.sixteenths;
+            this.measureSixteenths = state.measureSixteenths;
+            this.pickupDuration = state.pickupDuration;
+            this.firstMeasure = state.firstMeasure;
+            this.lastBarSixteenths = state.lastBarSixteenths;
 
-        // Handle frequency conversion
+            if (state.pendingMeter) {
+                this.__pushField(state.pendingMeter, true);
+                delete state.pendingMeter;
+            }
+        }
+        this.pitchesInDoubt = new Set(Object.keys(this.accidentalsInForce));
+    }
+
+    __toKeyedABCnote(staged) {
+        const letter = staged[1].toUpperCase();
+        const symbols = Array.from(staged[2] + staged[4]);
+        const courtesy = symbols.includes("♮");
+        const alteration = courtesy
+            ? 0
+            : symbols.reduce((sum, symbol) => sum + ACCIDENTAL_ALTERATIONS[symbol], 0);
+
+        if (!(alteration in ALTERATION_ACCIDENTALS)) {
+            return null;
+        }
+
+        const octave = parseInt(staged[3], 10);
+        const pitch = letter + octave;
+        let accidental = "";
+        if (
+            courtesy ||
+            alteration !== this.keyAlterations[letter] ||
+            this.pitchesInDoubt.has(pitch) ||
+            (this.accidentalsInForce[pitch] !== undefined &&
+                this.accidentalsInForce[pitch] !== alteration)
+        ) {
+            accidental = ALTERATION_ACCIDENTALS[alteration] ?? "";
+            this.accidentalsInForce[pitch] = alteration;
+            this.pitchesInDoubt.delete(pitch);
+        }
+
+        return (
+            accidental +
+            (octave >= 5
+                ? letter.toLowerCase() + "'".repeat(octave - 5)
+                : letter + ",".repeat(4 - octave))
+        );
+    }
+
+    __toABCnote(note) {
+        if (note === "R" || note === "r") return "z";
+
         if (typeof note === "number") {
             const pitchObj = frequencyToPitch(note);
+            const cents = Number(pitchObj[2]);
+            if (Number.isFinite(cents) && Math.abs(cents) >= 0.5) {
+                const sign = cents > 0 ? "+" : "";
+                this.roundedFrequencyWarnings.push(
+                    `${note} Hz was rounded to ${pitchObj[0]}${pitchObj[1]} (${sign}${cents.toFixed(1)} cents)`
+                );
+            }
             note = pitchObj[0] + pitchObj[1];
+        }
+
+        const staged = String(note).match(STAGED_PITCH_PATTERN);
+        const keyed = staged === null ? null : this.__toKeyedABCnote(staged);
+        if (keyed !== null) {
+            return keyed;
         }
 
         const pitchMatch = note.match(PITCH_ACCIDENTAL_PATTERN);
@@ -115,14 +396,12 @@ const processABCNotes = function (logo, turtle) {
             note = note.replace(accidentalSymbols, "");
         }
 
-        // Handle octave notation
-        const match = note.match(/\d+$/);
+        const match = note.match(/-?\d+$/);
         const octave = match ? parseInt(match[0], 10) : null;
         if (octave !== null && OCTAVE_NOTATION_MAP[octave] !== undefined) {
-            note = note.replace(/\d+$/, OCTAVE_NOTATION_MAP[octave]);
+            note = note.replace(/-?\d+$/, OCTAVE_NOTATION_MAP[octave]);
         }
 
-        // Convert case based on octave
         if (octave !== null) {
             return accidental + (octave >= 5 ? note.toLowerCase() : note.toUpperCase());
         } else {
@@ -131,288 +410,528 @@ const processABCNotes = function (logo, turtle) {
                 (note.includes("'") || note === "" ? note.toLowerCase() : note.toUpperCase())
             );
         }
-    };
+    }
 
-    let counter = 0;
-    let queueSlur = false;
-    let articulation = false;
-    let targetDuration = 0;
-    let tupletDuration = 0;
-    let notes, note;
+    // Whether the music so far ends exactly on a barline. Counted from the last meter
+    // rather than note to note, so a note that runs over a barline costs that one
+    // barline and leaves every later one where it belongs.
+    __onBarline() {
+        if (this.measureSixteenths <= 0 || this.sixteenths <= 0) return false;
+        if (this.pickupDuration !== null && this.pickupDuration > 0) {
+            if (this.sixteenths < this.pickupDuration) return false;
+            const into = (this.sixteenths - this.pickupDuration) % this.measureSixteenths;
+            return into < 1e-6 || this.measureSixteenths - into < 1e-6;
+        }
+        const into = this.sixteenths % this.measureSixteenths;
+        return into < 1e-6 || this.measureSixteenths - into < 1e-6;
+    }
 
-    for (let i = 0; i < logo.notation.notationStaging[turtle].length; i++) {
-        const obj = logo.notation.notationStaging[turtle][i];
-        if (typeof obj === "string") {
-            switch (obj) {
-                case "break":
-                    if (i > 0) {
-                        parts.push("\n");
-                    }
-                    counter = 0;
-                    break;
-                case "begin articulation":
-                    articulation = true;
-                    break;
-                case "end articulation":
-                    articulation = false;
-                    break;
-                case "begin crescendo":
-                    parts.push("!<(!");
-                    break;
-                case "end crescendo":
-                    parts.push("!<)!");
-                    break;
-                case "begin decrescendo":
-                    parts.push("!>(!");
-                    break;
-                case "end decrescendo":
-                    parts.push("!>)!");
-                    break;
-                case "begin slur":
-                    queueSlur = true;
-                    break;
-                case "end slur":
-                    parts.push("");
-                    break;
-                case "tie":
-                    parts.push("");
-                    break;
-                case "meter":
-                    parts.push(
-                        "M:" +
-                            logo.notation.notationStaging[turtle][i + 1] +
-                            "/" +
-                            logo.notation.notationStaging[turtle][i + 2] +
-                            "\n"
-                    );
-                    i += 2;
-                    break;
-                case "pickup":
-                    {
-                        // Handle pickup measure
-                        const pickupDuration = logo.notation.notationStaging[turtle][i + 1];
-                        parts.push(`K: pickup=${pickupDuration}\n`);
-                        i += 1;
-                    } // <- made a separate block for this since JS doesn't allow declaration of variables using let or const directly inside a case block
-                    break;
-                case "voice one":
-                    parts.push("V:1\n");
-                    break;
-                case "voice two":
-                    parts.push("V:2\n");
-                    break;
-                case "voice three":
-                    parts.push("V:3\n");
-                    break;
-                case "voice four":
-                    parts.push("V:4\n");
-                    break;
-                case "one voice":
-                    // Return to a single voice
-                    parts.push("V:1\n");
-                    break;
-                default:
-                    parts.push(obj);
-                    break;
-            }
-        } else {
-            if (counter % 8 === 0 && counter > 0) {
-                parts.push("\n");
-            }
-            counter += 1;
+    __beginNote() {
+        this.lastNoteStart = this.parts.length;
+        this.prefixStart = null;
+        if (this.queueSlur > 0) {
+            this.parts.push("(".repeat(this.queueSlur));
+            this.queueSlur = 0;
+        }
+        this.parts.push(...this.pendingAnnotations);
+        this.pendingAnnotations = [];
+    }
 
-            if (typeof obj[NOTATIONNOTE] === "string") {
-                note = __toABCnote(obj[NOTATIONNOTE]);
-            } else {
-                notes = obj[NOTATIONNOTE];
-                note = __toABCnote(notes[0]);
-            }
+    __pushPrefix(decoration) {
+        if (this.prefixStart === null) {
+            this.prefixStart = this.parts.length;
+        }
+        this.parts.push(decoration);
+    }
 
-            let incompleteTuplet = 0; // An incomplete tuplet
-
-            // If it is a tuplet, look ahead to see if it is complete.
-            // While you are at it, add up the durations.
-            if (obj[NOTATIONTUPLETVALUE] !== null) {
-                targetDuration = 1 / logo.notation.notationStaging[turtle][i][NOTATIONDURATION];
-                tupletDuration = 1 / logo.notation.notationStaging[turtle][i][NOTATIONROUNDDOWN];
-                let j = 1;
-                let k = 1;
-                while (k < obj[NOTATIONTUPLETVALUE]) {
-                    if (i + j >= logo.notation.notationStaging[turtle].length) {
-                        incompleteTuplet = j;
-                        break;
-                    }
-
-                    if (
-                        logo.notation.notationStaging[turtle][i + j][NOTATIONINSIDECHORD] > 0 &&
-                        logo.notation.notationStaging[turtle][i + j][NOTATIONINSIDECHORD] ===
-                            logo.notation.notationStaging[turtle][i + j - 1][NOTATIONINSIDECHORD]
-                    ) {
-                        // In a chord, so jump to next note.
-                        j++;
-                    } else if (
-                        logo.notation.notationStaging[turtle][i + j][NOTATIONTUPLETVALUE] !==
-                        obj[NOTATIONTUPLETVALUE]
-                    ) {
-                        incompleteTuplet = j;
-                        break;
-                    } else {
-                        targetDuration +=
-                            1 / logo.notation.notationStaging[turtle][i + j][NOTATIONDURATION];
-                        tupletDuration +=
-                            1 / logo.notation.notationStaging[turtle][i + j][NOTATIONROUNDDOWN];
-                        j++; // Jump to next note.
-                        k++; // Increment notes in tuplet.
-                    }
-                }
-            }
-
-            /**
-             * Processes an incomplete tuplet and appends the corresponding ABC notation to the notation string.
-             * @param {object} logo - The logo object containing notation information.
-             * @param {string} turtle - The identifier for the turtle.
-             * @param {number} i - The index of the current note within the notation staging.
-             * @param {number} count - The number of notes in the incomplete tuplet.
-             * @returns {number} The number of notes processed within the tuplet.
-             * @private
-             */
-            const __processTuplet = (logo, turtle, i, count) => {
-                let j = 0;
-                let k = 0;
-
-                while (k < count) {
-                    // const tupletDuration = 2 *
-                    //     logo.notation.notationStaging[turtle][i + j][
-                    //         NOTATIONDURATION];
-
-                    if (typeof notes === "object") {
-                        if (notes.length > 1) {
-                            parts.push("[");
-                        }
-
-                        for (let ii = 0; ii < notes.length; ii++) {
-                            parts.push(__toABCnote(notes[ii]));
-                            parts.push(" ");
-                        }
-
-                        if (obj[NOTATIONSTACCATO]) {
-                            parts.push(".");
-                        }
-
-                        if (notes.length > 1) {
-                            parts.push("]");
-                        }
-
-                        parts.push(logo.notation.notationStaging[turtle][i + j][NOTATIONROUNDDOWN]);
-                    }
-                    j++; // Jump to next note.
-                    k++; // Increment notes in tuplet.
-                }
-
-                return j;
-            };
-
-            if (obj[NOTATIONTUPLETVALUE] > 0) {
-                if (incompleteTuplet === 0) {
-                    const tupletFraction = toFraction(tupletDuration / targetDuration);
-                    parts.push("(" + tupletFraction[0] + ":" + tupletFraction[1] + "");
-                    i += __processTuplet(logo, turtle, i, obj[NOTATIONTUPLETVALUE]) - 1;
-                } else {
-                    const tupletFraction = toFraction(obj[NOTATIONTUPLETVALUE] / incompleteTuplet);
-                    parts.push("(" + tupletFraction[0] + ":" + tupletFraction[1] + "");
-                    i += __processTuplet(logo, turtle, i, incompleteTuplet) - 1;
-                }
-
-                targetDuration = 0;
-                tupletDuration = 0;
-            } else {
-                if (typeof notes === "object") {
-                    if (notes.length > 1) {
-                        parts.push("[");
-                    }
-
-                    for (let ii = 0; ii < notes.length; ii++) {
-                        parts.push(__toABCnote(notes[ii]));
-                    }
-
-                    if (notes.length > 1) {
-                        parts.push("]");
-                    }
-
-                    parts.push(obj[NOTATIONDURATION]);
-                    for (let d = 0; d < obj[NOTATIONDOTCOUNT]; d++) {
-                        parts.push(".");
-                    }
-
-                    parts.push(" ");
-                }
-
-                if (obj[NOTATIONSTACCATO]) {
-                    parts.push(".");
-                }
-
-                if (obj[NOTATIONINSIDECHORD] > 0) {
-                    // Is logo the first note in the chord?
-                    if (
-                        i === 0 ||
-                        logo.notation.notationStaging[turtle][i - 1][NOTATIONINSIDECHORD] !==
-                            obj[NOTATIONINSIDECHORD]
-                    ) {
-                        // Open the chord.
-                        parts.push("[");
-                    }
-
-                    parts.push(note);
-
-                    // Is logo the last note in the chord?
-                    if (
-                        i === logo.notation.notationStaging[turtle].length - 1 ||
-                        logo.notation.notationStaging[turtle][i + 1][NOTATIONINSIDECHORD] !==
-                            obj[NOTATIONINSIDECHORD]
-                    ) {
-                        // Close the chord and add note duration.
-                        parts.push("]");
-                        parts.push(__convertDuration(obj[NOTATIONDURATION]));
-                        for (let d = 0; d < obj[NOTATIONDOTCOUNT]; d++) {
-                            parts.push(" ");
-                        }
-
-                        if (articulation) {
-                            parts.push(" ");
-                        }
-
-                        parts.push(" ");
-                    }
-                } else {
-                    parts.push(note);
-                    parts.push(__convertDuration(obj[NOTATIONDURATION]));
-                    for (let d = 0; d < obj[NOTATIONDOTCOUNT]; d++) {
-                        parts.push(".");
-                    }
-
-                    if (articulation) {
-                        parts.push("");
-                    }
-                }
-
-                if (obj[NOTATIONSTACCATO]) {
-                    parts.push(".");
-                }
-
-                targetDuration = 0;
-                tupletDuration = 0;
-            }
-
-            parts.push(" ");
-
-            if (queueSlur) {
-                queueSlur = false;
-                parts.push("");
-            }
+    __pushField(field, ownLine = false) {
+        const at = this.prefixStart === null ? this.parts.length : this.prefixStart;
+        const written = this.parts.slice(0, at).join("");
+        const insert =
+            ownLine && written !== "" && !written.endsWith("\n") ? ["\n", field] : [field];
+        this.parts.splice(at, 0, ...insert);
+        if (this.prefixStart !== null) {
+            this.prefixStart += insert.length;
         }
     }
 
-    logo.notationNotes[turtle] = parts.join("");
+    __pushBarLine() {
+        if (this.lastBarSixteenths !== null && this.lastBarSixteenths === this.sixteenths) {
+            return;
+        }
+        const at = this.prefixStart === null ? this.parts.length : this.prefixStart;
+        const written = this.parts.slice(0, at).join("");
+        const trimmed = written.trimEnd();
+        if (trimmed.endsWith("|") || trimmed.endsWith("|:") || trimmed.endsWith(":|")) {
+            this.lastBarSixteenths = this.sixteenths;
+            return;
+        }
+        this.parts.splice(at, 0, "| ");
+        this.lastBarSixteenths = this.sixteenths;
+        if (this.prefixStart !== null) {
+            this.prefixStart += 1;
+        }
+    }
+
+    /**
+     * The marks written before a note. A rest isn't played, so it has none.
+     *
+     * @param {Array} pitches - the note's pitches, ["R"] for a rest.
+     * @param {boolean} staccato
+     * @returns {string}
+     */
+    __decorations(pitches, staccato) {
+        if (pitches[0] === "R") return "";
+
+        return (
+            (this.articulationDepth > 0 ? "!accent!" : "") +
+            (this.harmonicsDepth > 0 ? "!open!" : "") +
+            (staccato ? "." : "")
+        );
+    }
+
+    processStringMarker(obj, i) {
+        switch (obj) {
+            case "break":
+                if (i > 0 && this.parts.join("") !== "" && !this.parts.join("").endsWith("\n")) {
+                    this.parts.push("\n");
+                }
+                this.counter = 0;
+                break;
+            case "begin articulation":
+                this.articulationDepth++;
+                break;
+            case "end articulation":
+                this.articulationDepth = Math.max(0, this.articulationDepth - 1);
+                break;
+            case "begin harmonics":
+                this.harmonicsDepth++;
+                break;
+            case "end harmonics":
+                this.harmonicsDepth = Math.max(0, this.harmonicsDepth - 1);
+                break;
+            case "begin crescendo":
+                this.__pushPrefix("!<(!");
+                break;
+            case "end crescendo":
+                this.__pushPrefix("!<)!");
+                break;
+            case "begin decrescendo":
+                this.__pushPrefix("!>(!");
+                break;
+            case "end decrescendo":
+                this.__pushPrefix("!>)!");
+                break;
+            case "begin slur":
+                this.queueSlur++;
+                break;
+            case "begin repeat":
+                if (i === this.repeatStart) {
+                    const at = this.prefixStart === null ? this.parts.length : this.prefixStart;
+                    let replaced = false;
+                    for (let p = at - 1; p >= 0 && p >= at - 2; p--) {
+                        if (this.parts[p] === "| ") {
+                            this.parts[p] = "|: ";
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced) {
+                        this.parts.splice(at, 0, "|: ");
+                        if (this.prefixStart !== null) {
+                            this.prefixStart += 1;
+                        }
+                    }
+                    this.lastBarSixteenths = this.sixteenths;
+                }
+                break;
+            case "end slur":
+                if (this.parts.length > 0 && this.parts[this.parts.length - 1] === "| ") {
+                    if (this.parts.length > 1 && this.parts[this.parts.length - 2].endsWith(" ")) {
+                        const last = this.parts[this.parts.length - 2];
+                        this.parts[this.parts.length - 2] = last.slice(0, -1) + ") ";
+                    } else {
+                        this.parts.splice(this.parts.length - 1, 0, ")");
+                    }
+                } else if (
+                    this.parts.length > 0 &&
+                    this.parts[this.parts.length - 1].endsWith(" ")
+                ) {
+                    const last = this.parts[this.parts.length - 1];
+                    this.parts[this.parts.length - 1] = last.slice(0, -1) + ") ";
+                } else {
+                    this.parts.push(")");
+                }
+                break;
+            case "tie":
+                if (this.parts.length > 0 && this.parts[this.parts.length - 1] === "| ") {
+                    if (this.parts.length > 1 && this.parts[this.parts.length - 2].endsWith(" ")) {
+                        const last = this.parts[this.parts.length - 2];
+                        this.parts[this.parts.length - 2] = last.slice(0, -1) + "- ";
+                    } else {
+                        this.parts.splice(this.parts.length - 1, 0, "-");
+                    }
+                } else if (
+                    this.parts.length > 0 &&
+                    this.parts[this.parts.length - 1].endsWith(" ")
+                ) {
+                    const last = this.parts[this.parts.length - 1];
+                    this.parts[this.parts.length - 1] = last.slice(0, -1) + "- ";
+                } else {
+                    this.parts.push("-");
+                }
+                break;
+            case "meter":
+                if (Number(this.staging[i + 1]) > 0 && Number(this.staging[i + 2]) > 0) {
+                    const num = Number(this.staging[i + 1]);
+                    const den = Number(this.staging[i + 2]);
+                    const newMeasureSixteenths = (num * 16) / den;
+                    const meterField = `M:${num}/${den}\n`;
+                    this.currentMeterField = meterField;
+
+                    // A meter arriving part way through a measure still closes it.
+                    if (this.sixteenths > 0) this.__pushBarLine();
+                    this.__pushField(meterField, true);
+                    this.counter = 0;
+                    this.measureSixteenths = newMeasureSixteenths;
+                    this.sixteenths = 0;
+                    this.pickupDuration = null;
+                    this.pickupOffset = null;
+                    this.lastBarSixteenths = null;
+
+                    if (this.voiceStates) {
+                        for (const v of Object.keys(this.voiceStates)) {
+                            this.voiceStates[v].sixteenths = 0;
+                            this.voiceStates[v].measureSixteenths = newMeasureSixteenths;
+                            this.voiceStates[v].pickupDuration = null;
+                            this.voiceStates[v].lastBarSixteenths = null;
+                            if (String(v) !== String(this.activeVoice)) {
+                                this.voiceStates[v].pendingMeter = meterField;
+                            }
+                        }
+                    }
+                }
+                i += 2;
+                break;
+            case "tempo": {
+                const bpm = this.staging[i + 1];
+                const lengths = lilypondDurationToAbcLengths(this.staging[i + 2]);
+                if (lengths !== null && Number(bpm) > 0) {
+                    this.__pushField(`[Q:${lengths}=${bpm}]`);
+                }
+                i += 2;
+                break;
+            }
+            case "pickup": {
+                const pickupWhole = lilypondDurationToWholeNotes(this.staging[i + 1]);
+                if (this.firstMeasure && pickupWhole > 0) {
+                    const pickup16ths = pickupWhole * 16;
+                    if (pickup16ths < this.measureSixteenths) {
+                        this.pickupDuration = pickup16ths;
+                        this.pickupOffset = pickup16ths;
+                        if (this.voiceStates) {
+                            for (const v of Object.keys(this.voiceStates)) {
+                                this.voiceStates[v].pickupDuration = pickup16ths;
+                            }
+                        }
+                    }
+                }
+                i += 1;
+                break;
+            }
+            case "key": {
+                const changed = abcKeySignature(`${this.staging[i + 1]} ${this.staging[i + 2]}`);
+                if (changed.field !== this.keyField) {
+                    if (this.hasNotes) {
+                        // A key change on a barline belongs to the measure after it.
+                        if (this.__onBarline() && this.sixteenths > 0) this.__pushBarLine();
+                        this.__pushField(`[K:${changed.field}]`);
+                    } else {
+                        this.startKeyField = changed.field;
+                    }
+                    this.keyField = changed.field;
+                    this.keyAlterations = changed.alterations;
+                }
+                i += 2;
+                break;
+            }
+            case "markup":
+            case "markdown": {
+                const text = this.staging[i + 1];
+                if (text !== undefined) {
+                    const annotation = abcAnnotation(text, obj === "markup" ? "^" : "_");
+                    if (this.lastNoteStart === null) {
+                        this.pendingAnnotations.push(annotation);
+                    } else {
+                        // Step past it so a second text on the same note follows the first.
+                        this.parts.splice(this.lastNoteStart, 0, annotation);
+                        this.lastNoteStart++;
+                        if (this.prefixStart !== null) {
+                            this.prefixStart++;
+                        }
+                    }
+                }
+                i += 1;
+                break;
+            }
+            case "swing":
+                this.pendingAnnotations.push(abcAnnotation("swing", "^"));
+                break;
+            case "voice one":
+                if (this.__onBarline() && this.sixteenths > 0) this.__pushBarLine();
+                this.__pushField(this.__voiceField(1));
+                this.__voiceChanged(1);
+                break;
+            case "voice two":
+                if (this.__onBarline() && this.sixteenths > 0) this.__pushBarLine();
+                this.__pushField(this.__voiceField(2));
+                this.__voiceChanged(2);
+                break;
+            case "voice three":
+                if (this.__onBarline() && this.sixteenths > 0) this.__pushBarLine();
+                this.__pushField(this.__voiceField(3));
+                this.__voiceChanged(3);
+                break;
+            case "voice four":
+                if (this.__onBarline() && this.sixteenths > 0) this.__pushBarLine();
+                this.__pushField(this.__voiceField(4));
+                this.__voiceChanged(4);
+                break;
+            case "one voice":
+                if (this.__onBarline() && this.sixteenths > 0) this.__pushBarLine();
+                this.__pushField(this.__voiceField(0));
+                this.__voiceChanged(0);
+                break;
+            default:
+                break;
+        }
+        return i;
+    }
+
+    processTupletNotes(i, count) {
+        let j = 0;
+        let k = 0;
+
+        while (k < count) {
+            // Text staged after the tuplet belongs to its last note. The first note starts
+            // at the "(3:2" header, which __beginNote has already recorded.
+            if (k > 0) this.lastNoteStart = this.parts.length;
+
+            const tupletNotes = this.staging[i + j];
+
+            if (typeof tupletNotes[NOTATIONNOTE] === "object") {
+                // A staged note with no pitches is silence for its duration, the same as
+                // one staged as ["R"]. Without this the note is left out and its duration
+                // runs on from the note before it, as in "G44".
+                const pitches =
+                    tupletNotes[NOTATIONNOTE].length > 0 ? tupletNotes[NOTATIONNOTE] : ["R"];
+
+                this.parts.push(this.__decorations(pitches, tupletNotes[NOTATIONSTACCATO]));
+
+                if (pitches.length > 1) {
+                    this.parts.push("[");
+                }
+
+                for (let ii = 0; ii < pitches.length; ii++) {
+                    this.parts.push(this.__toABCnote(pitches[ii]));
+                }
+
+                if (pitches.length > 1) {
+                    this.parts.push("]");
+                }
+
+                this.parts.push(
+                    convertDuration(
+                        tupletNotes[NOTATIONROUNDDOWN],
+                        tupletNotes[NOTATIONDOTCOUNT] || 0
+                    )
+                );
+                // A tuplet note is written as the value it rounds down to but sounds
+                // shorter, in the ratio its (n:t header states.
+                const inTuplet = tupletNotes[NOTATIONTUPLETVALUE][0];
+                this.sixteenths +=
+                    (sixteenthsOf(
+                        tupletNotes[NOTATIONROUNDDOWN],
+                        tupletNotes[NOTATIONDOTCOUNT] || 0
+                    ) *
+                        getTupletTime(inTuplet)) /
+                    inTuplet;
+            }
+            j++;
+            k++;
+        }
+
+        return j;
+    }
+
+    processNoteArray(obj, i) {
+        this.firstMeasure = false;
+        this.hasNotes = true;
+        const inChordContinuation =
+            obj[NOTATIONINSIDECHORD] > 0 &&
+            i > 0 &&
+            Array.isArray(this.staging[i - 1]) &&
+            this.staging[i - 1][NOTATIONINSIDECHORD] === obj[NOTATIONINSIDECHORD];
+
+        // Through __pushBarLine so the barline lands before any decoration already
+        // waiting for this note, rather than between the decoration and the note.
+        if (!inChordContinuation && this.__onBarline()) {
+            this.__pushBarLine();
+        }
+        if (this.counter % 8 === 0 && this.counter > 0 && !inChordContinuation) {
+            this.parts.push("\n");
+        }
+        if (!inChordContinuation) {
+            this.counter += 1;
+        }
+
+        let notes = typeof obj[NOTATIONNOTE] === "string" ? [obj[NOTATIONNOTE]] : obj[NOTATIONNOTE];
+        if (notes.length === 0) {
+            notes = ["R"];
+        }
+
+        let incompleteTuplet = 0;
+
+        if (obj[NOTATIONTUPLETVALUE] !== null) {
+            let j = 1;
+            let k = 1;
+            while (k < obj[NOTATIONTUPLETVALUE][0]) {
+                if (i + j >= this.staging.length) {
+                    incompleteTuplet = j;
+                    break;
+                }
+
+                if (
+                    this.staging[i + j][NOTATIONINSIDECHORD] > 0 &&
+                    this.staging[i + j][NOTATIONINSIDECHORD] ===
+                        this.staging[i + j - 1][NOTATIONINSIDECHORD]
+                ) {
+                    j++;
+                } else if (
+                    !isSameTuplet(
+                        this.staging[i + j][NOTATIONTUPLETVALUE],
+                        obj[NOTATIONTUPLETVALUE]
+                    )
+                ) {
+                    incompleteTuplet = j;
+                    break;
+                } else {
+                    j++;
+                    k++;
+                }
+            }
+        }
+
+        if (obj[NOTATIONTUPLETVALUE] !== null) {
+            const inTuplet = obj[NOTATIONTUPLETVALUE][0];
+            const count = incompleteTuplet === 0 ? inTuplet : incompleteTuplet;
+
+            this.__beginNote();
+            this.parts.push(
+                "(" +
+                    inTuplet +
+                    ":" +
+                    getTupletTime(inTuplet) +
+                    (count === inTuplet ? "" : ":" + count)
+            );
+
+            i += Math.max(1, this.processTupletNotes(i, count)) - 1;
+        } else {
+            if (obj[NOTATIONINSIDECHORD] <= 0) {
+                this.__beginNote();
+                this.parts.push(this.__decorations(notes, obj[NOTATIONSTACCATO]));
+
+                if (notes.length > 1) {
+                    this.parts.push("[");
+                }
+
+                for (let ii = 0; ii < notes.length; ii++) {
+                    this.parts.push(this.__toABCnote(notes[ii]));
+                }
+
+                if (notes.length > 1) {
+                    this.parts.push("]");
+                }
+
+                this.parts.push(convertDuration(obj[NOTATIONDURATION], obj[NOTATIONDOTCOUNT]));
+                this.sixteenths += sixteenthsOf(obj[NOTATIONDURATION], obj[NOTATIONDOTCOUNT]);
+            }
+
+            if (obj[NOTATIONINSIDECHORD] > 0) {
+                if (
+                    i === 0 ||
+                    this.staging[i - 1][NOTATIONINSIDECHORD] !== obj[NOTATIONINSIDECHORD]
+                ) {
+                    this.__beginNote();
+                    this.parts.push(this.__decorations(notes, obj[NOTATIONSTACCATO]));
+                    this.parts.push("[");
+                }
+
+                this.parts.push(this.__toABCnote(notes[0]));
+
+                if (
+                    i === this.staging.length - 1 ||
+                    this.staging[i + 1][NOTATIONINSIDECHORD] !== obj[NOTATIONINSIDECHORD]
+                ) {
+                    this.parts.push("]");
+                    this.parts.push(convertDuration(obj[NOTATIONDURATION], obj[NOTATIONDOTCOUNT]));
+                    this.sixteenths += sixteenthsOf(obj[NOTATIONDURATION], obj[NOTATIONDOTCOUNT]);
+                }
+            }
+        }
+
+        this.parts.push(" ");
+
+        return i;
+    }
+
+    process() {
+        for (let i = 0; i < this.staging.length; i++) {
+            const obj = this.staging[i];
+            if (typeof obj === "string") {
+                i = this.processStringMarker(obj, i);
+            } else if (Array.isArray(obj)) {
+                i = this.processNoteArray(obj, i);
+            }
+        }
+        if (this.__onBarline() && this.sixteenths > 0) {
+            this.__pushBarLine();
+        }
+        if (this.repeatStart !== -1) {
+            if (this.parts.length > 0 && this.parts[this.parts.length - 1] === "| ") {
+                this.parts[this.parts.length - 1] = ":|";
+            } else {
+                this.parts.push(":|");
+            }
+        }
+        this.logo.notationNotes[this.turtle] = this.parts.join("");
+    }
+}
+
+/**
+ * Processes musical notes and converts them into ABC notation format.
+ * @param {object} logo - The logo object containing notationNotes to update.
+ * @param {string} turtle - The identifier for the turtle.
+ * @param {string} [keySignature] - the key the turtle starts in, e.g. "G major". Staged
+ *   pitches are absolute, so accidentals are written against it until a staged key change.
+ * @param {string} [voiceId] - the ABC voice these notes belong to. Staged voice
+ *   changes are written inside it, so they cannot move notes to another turtle.
+ * @returns {string} the voice's K: field: the starting key, or a key set before its
+ *   first note.
+ */
+const processABCNotes = function (
+    logo,
+    turtle,
+    keySignature = "C major",
+    voiceId = "",
+    warningCollector = null
+) {
+    const exporter = new AbcExporter(logo, turtle, keySignature, voiceId);
+    exporter.process();
+    if (warningCollector !== null) {
+        warningCollector.push(...exporter.roundedFrequencyWarnings);
+    }
+    return exporter.startKeyField;
 };
 
 /**
@@ -422,24 +941,50 @@ const processABCNotes = function (logo, turtle) {
  */
 const saveAbcOutput = function (activity) {
     const outputParts = [getABCHeader()];
+    const roundedFrequencyWarnings = [];
+    let atLineStart = true;
+    let voice = 0;
 
     for (const t in activity.logo.notation.notationStaging) {
-        outputParts.push(
-            "K:" +
-                activity.turtles
-                    .ithTurtle(t)
-                    .singer.keySignature.toUpperCase()
-                    .replace(" ", "")
-                    .replace("♭", "b")
-                    .replace("♯", "#") +
-                "\n"
+        // A turtle that staged only fields, a meter say, has notation to write
+        // but no music, and an empty voice is worse than none.
+        const staged = activity.logo.notation.notationStaging[t] || [];
+        if (!staged.some(entry => Array.isArray(entry))) {
+            continue;
+        }
+
+        voice += 1;
+        const voiceId = "t" + voice;
+        // Every turtle starts a run in C major (Singer.reset()); its staged key changes
+        // follow. The turtle's keySignature is the key it ended in.
+        const keyField = processABCNotes(
+            activity.logo,
+            t,
+            "C major",
+            voiceId,
+            roundedFrequencyWarnings
         );
-        processABCNotes(activity.logo, t);
-        outputParts.push(activity.logo.notationNotes[t]);
+        const notes = activity.logo.notationNotes[t];
+        // A V: or K: field is only a field at the start of a line.
+        if (!atLineStart) {
+            outputParts.push("\n");
+        }
+        // Without a V: field every turtle lands in one voice, one after another.
+        outputParts.push("V:" + voiceId + "\n");
+        outputParts.push("K:" + keyField + "\n");
+        outputParts.push(notes);
+        atLineStart = notes === "" || notes.endsWith("\n");
     }
 
+    const uniqueWarnings = [...new Set(roundedFrequencyWarnings)];
+    for (const warning of uniqueWarnings) {
+        outputParts.push(
+            `% WARNING: Music Blocks ${warning}; the cents offset was not exported.\n`
+        );
+    }
     outputParts.push("\n");
     activity.logo.notationOutput = outputParts.join("");
+    activity.logo.abcExportWarnings = uniqueWarnings;
     return activity.logo.notationOutput;
 };
 
@@ -448,8 +993,10 @@ if (typeof module !== "undefined" && module.exports) {
         getABCHeader,
         processABCNotes,
         saveAbcOutput,
+        abcKeySignature,
         ACCIDENTAL_MAP,
-        OCTAVE_NOTATION_MAP
+        OCTAVE_NOTATION_MAP,
+        AbcExporter
     };
 }
 

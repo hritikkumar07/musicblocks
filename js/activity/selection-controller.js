@@ -117,6 +117,8 @@ class SelectionController {
 
         this.setupMouseEvents();
 
+        let pendingSelectionUpdate = null;
+
         activity.addEventListener(document, "mousemove", event => {
             this.hasMouseMoved = true;
             if (this.isDragging && this.isSelecting) {
@@ -129,14 +131,20 @@ class SelectionController {
                     !activity.turtles.running()
                 ) {
                     this._dragSelectRafPending = true;
-                    requestAnimationFrame(() => {
+                    const updateSelection = () => {
+                        if (pendingSelectionUpdate !== updateSelection) return;
+                        pendingSelectionUpdate = null;
                         this._dragSelectRafPending = false;
+                        if (!this.isDragging || !this.isSelecting) return;
                         this.setSelectionMode(true);
                         this.drawSelectionArea();
                         this.selectedBlocks = this.selectBlocksInDragArea();
+
                         this.unhighlightSelectedBlocks(true, true);
                         activity.blocks.setSelectedBlocks(this.selectedBlocks);
-                    });
+                    };
+                    pendingSelectionUpdate = updateSelection;
+                    requestAnimationFrame(() => updateSelection());
                 }
             }
         });
@@ -144,6 +152,23 @@ class SelectionController {
         activity.addEventListener(document, "mouseup", () => {
             // event.preventDefault();
             if (!this.isSelecting) return;
+
+            // Apply the last pending selection before clearing the drag coordinates.
+            if (this.isDragging) {
+                if (pendingSelectionUpdate) {
+                    pendingSelectionUpdate();
+                }
+
+                if (this.selectedBlocks.length > 0 && !this.selectionModeOn) {
+                    const selectedBlocks = this.selectedBlocks;
+                    this.setSelectionMode(true);
+                    this.selectedBlocks = selectedBlocks;
+                }
+            }
+
+            pendingSelectionUpdate = null;
+            this._dragSelectRafPending = false;
+
             this.isDragging = false;
             this.selectionArea.style.display = "none";
             this.startX = 0;
@@ -212,10 +237,11 @@ class SelectionController {
         this.dragRect = this.dragArea;
 
         activity.blocks.blockList.forEach(block => {
+            if (!block) return;
+
             this.blockRect = {
-                x: activity.scrollBlockContainer
-                    ? block.container.x + activity.blocksContainer.x
-                    : block.container.x,
+                // Disabling horizontal scrolling keeps the workspace's existing offset.
+                x: block.container.x + activity.blocksContainer.x,
                 y: block.container.y + activity.blocksContainer.y,
                 height: block.height,
                 width: block.width
@@ -323,23 +349,23 @@ class SelectionController {
             const blocksArray = activity.blocks.selectedBlocks;
             let pasteDx = 0,
                 pasteDy = 0;
-            const map = new Map();
-            for (let i = 0; i < blocksArray.length; i++) {
-                const idx = blocksArray[i].blockIndex;
-                map.set(
-                    idx,
-                    blocksArray[i].connections.filter(blk => blk !== null)
-                );
-
-                if (
-                    blocksArray[i].connections.some(blkno => {
-                        const a = map.get(blkno);
-                        return a && a.some(b => b === idx);
-                    }) ||
-                    blocksArray[i].trash
-                )
-                    continue;
-
+            const selectedIndices = new Set(
+                blocksArray.filter(block => !block.trash).map(block => block.blockIndex)
+            );
+            // A selected ancestor already copies this block as part of its drag group.
+            const roots = blocksArray.filter(block => {
+                if (block.trash) return false;
+                const visited = new Set([block.blockIndex]);
+                let parent = block.connections[0];
+                while (parent !== null && parent !== undefined && !visited.has(parent)) {
+                    if (selectedIndices.has(parent)) return false;
+                    visited.add(parent);
+                    parent = activity.blocks.blockList[parent]?.connections[0];
+                }
+                return true;
+            });
+            for (const block of roots) {
+                const idx = block.blockIndex;
                 activity.blocks.activeBlock = idx;
                 activity.blocks.pasteDx = pasteDx;
                 activity.blocks.pasteDy = pasteDy;

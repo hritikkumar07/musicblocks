@@ -98,6 +98,16 @@
       "via": "UtilsLogic"
     },
     {
+      "name": "isInt",
+      "kind": "function",
+      "params": [
+        "value"
+      ],
+      "arity": 1,
+      "hasRestParam": false,
+      "via": "UtilsLogic"
+    },
+    {
       "name": "isSafeUrl",
       "kind": "function",
       "params": [
@@ -275,6 +285,16 @@
       "via": "UtilsLogic"
     },
     {
+      "name": "toFraction",
+      "kind": "function",
+      "params": [
+        "d"
+      ],
+      "arity": 1,
+      "hasRestParam": false,
+      "via": "UtilsLogic"
+    },
+    {
       "name": "toTitleCase",
       "kind": "function",
       "params": [
@@ -323,7 +343,7 @@
       "isGenerator": false,
       "returns": 3,
       "throws": 0,
-      "branches": 4
+      "branches": 5
     },
     {
       "name": "escapeHTML",
@@ -419,6 +439,19 @@
       "branches": 3
     },
     {
+      "name": "isInt",
+      "params": [
+        "value"
+      ],
+      "arity": 1,
+      "hasRestParam": false,
+      "isAsync": false,
+      "isGenerator": false,
+      "returns": 1,
+      "throws": 0,
+      "branches": 1
+    },
+    {
       "name": "isSafeUrl",
       "params": [
         "urlString"
@@ -442,7 +475,7 @@
       "isGenerator": false,
       "returns": 0,
       "throws": 0,
-      "branches": 0
+      "branches": 2
     },
     {
       "name": "isValidHex",
@@ -493,9 +526,9 @@
       "hasRestParam": false,
       "isAsync": false,
       "isGenerator": false,
-      "returns": 6,
+      "returns": 7,
       "throws": 0,
-      "branches": 7
+      "branches": 9
     },
     {
       "name": "nearestBeat",
@@ -507,9 +540,9 @@
       "hasRestParam": false,
       "isAsync": false,
       "isGenerator": false,
-      "returns": 1,
+      "returns": 2,
       "throws": 0,
-      "branches": 0
+      "branches": 7
     },
     {
       "name": "oneHundredToFraction",
@@ -547,9 +580,9 @@
       "hasRestParam": false,
       "isAsync": false,
       "isGenerator": false,
-      "returns": 5,
+      "returns": 2,
       "throws": 0,
-      "branches": 10
+      "branches": 8
     },
     {
       "name": "resolveObject",
@@ -644,7 +677,20 @@
       "isGenerator": false,
       "returns": 3,
       "throws": 0,
-      "branches": 2
+      "branches": 3
+    },
+    {
+      "name": "toFraction",
+      "params": [
+        "d"
+      ],
+      "arity": 1,
+      "hasRestParam": false,
+      "isAsync": false,
+      "isGenerator": false,
+      "returns": 3,
+      "throws": 0,
+      "branches": 8
     },
     {
       "name": "toTitleCase",
@@ -691,6 +737,7 @@
     "isFinite",
     "isNaN",
     "module",
+    "parseFloat",
     "parseInt",
     "window"
   ],
@@ -784,6 +831,24 @@
       "tags": []
     },
     {
+      "target": "isInt",
+      "description": "Check if a value is an integer.",
+      "tags": [
+        {
+          "tag": "function",
+          "text": ""
+        },
+        {
+          "tag": "param",
+          "text": "{*} value - The value to check."
+        },
+        {
+          "tag": "returns",
+          "text": "{boolean} True if the value is an integer, false otherwise."
+        }
+      ]
+    },
+    {
       "target": "isSafeUrl",
       "description": "Checks if a URL is considered safe. Decodes HTML entities and handles common bypass attempts.",
       "tags": []
@@ -819,7 +884,7 @@
     },
     {
       "target": "mixedNumber",
-      "description": "Converts a number to a mixed fraction string.",
+      "description": "Converts a number to a mixed fraction string. The whole and fractional parts are taken from the magnitude and the sign is carried on the front, so -1.5 reads as \"-1 1/2\". Working straight off the signed value instead would floor -1.5 to -2 and render \"-2 1/2\", which reads as -2.5.",
       "tags": []
     },
     {
@@ -839,7 +904,7 @@
     },
     {
       "target": "rationalToFraction",
-      "description": "Convert float to its approximate fractional representation.",
+      "description": "Convert float to its approximate fractional representation. Returns a reduced [numerator, denominator] pair with a positive denominator. Uses continued fraction expansion to converge in logarithmic steps rather than linear brute-force stepping.",
       "tags": []
     },
     {
@@ -905,6 +970,24 @@
       "tags": []
     },
     {
+      "target": "toFraction",
+      "description": "Convert a floating-point number to its approximate fractional representation.",
+      "tags": [
+        {
+          "tag": "function",
+          "text": ""
+        },
+        {
+          "tag": "param",
+          "text": "{number} d - The floating-point number."
+        },
+        {
+          "tag": "returns",
+          "text": "{Array} An array containing the numerator and denominator of the fraction."
+        }
+      ]
+    },
+    {
       "target": "toTitleCase",
       "description": "Converts a string to Title Case.",
       "tags": []
@@ -921,8 +1004,8 @@
     }
   ],
   "totals": {
-    "branches": 196,
-    "returns": 107,
+    "branches": 216,
+    "returns": 110,
     "throws": 0
   }
 }

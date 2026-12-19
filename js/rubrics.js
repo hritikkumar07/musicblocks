@@ -31,8 +31,6 @@ Globals location
    getStatsFromNotation
 */
 
-/* eslint-disable no-dupe-keys */
-
 /**
  * TACAT (Turtle Art Category)
  * Maps individual block names to their category bins.
@@ -91,7 +89,6 @@ const TACAT = {
     register: "transpose",
     settransposition: "transpose",
     setratio: "transpose",
-    interval: "pitch",
     accidental: "pitch",
     hertz: "pitch",
     pitchnumber: "pitch",
@@ -172,13 +169,11 @@ const TACAT = {
     phaser: "tone",
     chorus: "tone",
     vibrato: "tone",
-    setvoice: "tone",
     glide: "tone",
     slur: "tone",
     staccato: "tone",
     newslur: "tone",
     newstaccato: "tone",
-    synthname: "tone",
     voicename: "tone",
     settimbre: "tone",
     settemperament: "tone",
@@ -378,9 +373,6 @@ const TACAT = {
     runblock: "programming",
     dockblock: "programming",
     makeblock: "programming",
-    saveabc: "ignore",
-    savelilypond: "ignore",
-    savesvg: "ignore",
     nobackground: "ignore",
     showblocks: "ignore",
     hideblocks: "ignore",
@@ -550,7 +542,7 @@ const analyzeProject = activity => {
 
     const blockList = [];
     for (let blk = 0; blk < activity.blocks.blockList.length; blk++) {
-        if (activity.blocks.blockList[blk].trash) {
+        if (!activity.blocks.blockList[blk] || activity.blocks.blockList[blk].trash) {
             continue;
         }
 
@@ -636,7 +628,7 @@ const analyzeProject = activity => {
 
     for (let b = 0; b < blockList.length; b++) {
         if (blockList[b] in TACAT) {
-            if (!(TACAT[blockList[b]] in cats)) {
+            if (!cats.includes(TACAT[blockList[b]])) {
                 cats.push(TACAT[blockList[b]]);
             }
         } else {
@@ -645,7 +637,7 @@ const analyzeProject = activity => {
     }
     for (let c = 0; c < cats.length; c++) {
         if (cats[c] in TAPAL) {
-            if (!(TAPAL[cats[c]] in pals)) {
+            if (!pals.includes(TAPAL[cats[c]])) {
                 pals.push(TAPAL[cats[c]]);
             }
         }
@@ -797,7 +789,8 @@ const getStatsFromNotation = activity => {
     const projectStats = {};
     // since we use the lilypond output to generate stats , please make sure to change these rules if
     // we ever change the lilypond notation structure.
-    const notation = activity.logo.notation;
+    const notation = activity && activity.logo ? activity.logo.notation : null;
+    const notationStaging = notation ? notation.notationStaging : null;
     projectStats["duples"] = 0;
     projectStats["triplets"] = 0;
     projectStats["quintuplets"] = 0;
@@ -811,48 +804,85 @@ const getStatsFromNotation = activity => {
 
     let noteId = 0;
 
-    for (const tur in notation.notationStaging) {
-        for (const it in notation.notationStaging[tur]) {
-            const item = notation.notationStaging[tur][it];
+    for (const tur in notationStaging || {}) {
+        for (const it in notationStaging[tur]) {
+            const item = notationStaging[tur][it];
 
-            if (typeof item === "object" && item[0].length) {
+            if (
+                item &&
+                typeof item === "object" &&
+                (Array.isArray(item[0]) || typeof item[0] === "string") &&
+                item[0].length
+            ) {
                 for (let note of item[0]) {
-                    let freq;
-                    if (isCustomTemperament(activity.logo.synth.inTemperament)) {
-                        freq = activity.logo.synth.getCustomFrequency(
-                            note,
-                            activity.logo.synth.inTemperament
-                        );
-                        const test = getTemperament(activity.logo.synth.inTemperament).filter(
-                            ele => ele[3] === note.slice(0, note.length - 1)
-                        );
-                        if (test.length > 0) {
-                            note = test[0][1] + note[note.length - 1];
-                        }
-                    } else {
-                        freq = activity.logo.synth._getFrequency(note);
+                    const isNumericNote =
+                        typeof note === "number" && Number.isFinite(note) && note > 0;
+                    if (!isNumericNote && typeof note !== "string") {
+                        continue;
                     }
-                    if (note.slice(0, note.length - 1) === "") {
+                    let freq;
+                    let pitchLabel;
+                    let isRest = false;
+                    if (isNumericNote) {
+                        freq = note;
+                        pitchLabel = String(note);
+                    } else {
+                        if (isCustomTemperament(activity.logo.synth.inTemperament)) {
+                            freq = activity.logo.synth.getCustomFrequency(
+                                note,
+                                activity.logo.synth.inTemperament
+                            );
+                            const temperament = getTemperament(activity.logo.synth.inTemperament);
+                            if (temperament) {
+                                const pitchName = note.slice(0, note.length - 1);
+                                const cleanPitchName = pitchName.replace(/\(.*?\)/g, "");
+                                for (const key in temperament) {
+                                    const ele = temperament[key];
+                                    if (!Array.isArray(ele)) continue;
+                                    const ele1 = ele[1];
+                                    const ele3 = ele[3];
+                                    const cleanEle1 =
+                                        typeof ele1 === "string"
+                                            ? ele1.replace(/\(.*?\)/g, "")
+                                            : ele1;
+                                    const cleanEle3 =
+                                        typeof ele3 === "string"
+                                            ? ele3.replace(/\(.*?\)/g, "")
+                                            : ele3;
+                                    if (
+                                        (ele.length > 3 &&
+                                            (ele3 === pitchName || cleanEle3 === cleanPitchName)) ||
+                                        ele1 === pitchName ||
+                                        cleanEle1 === cleanPitchName
+                                    ) {
+                                        note = ele[1] + note[note.length - 1];
+                                        break;
+                                    }
+                                }
+                            }
+                        } else {
+                            freq = activity.logo.synth._getFrequency(note);
+                        }
+                        pitchLabel = note.slice(0, note.length - 1);
+                        isRest = pitchLabel === "" || /^R\d*$/.test(note);
+                    }
+                    if (pitchLabel === "") {
                         projectStats["pitchNames"].add("R");
                     } else {
-                        projectStats["pitchNames"].add(note.slice(0, note.length - 1));
+                        projectStats["pitchNames"].add(pitchLabel);
                     }
                     projectStats["pitches"].push(freq);
-                    if (projectStats["lowestNote"] === undefined) {
-                        if (!isNaN(freq)) {
+                    if (!isRest && typeof freq === "number" && Number.isFinite(freq) && freq > 0) {
+                        if (
+                            projectStats["lowestNote"] === undefined ||
+                            freq < projectStats["lowestNote"][2]
+                        ) {
                             projectStats["lowestNote"] = [note, noteId, freq];
                         }
-                    } else {
-                        if (freq < projectStats["lowestNote"][2]) {
-                            projectStats["lowestNote"] = [note, noteId, freq];
-                        }
-                    }
-                    if (projectStats["highestNote"] === undefined) {
-                        if (!isNaN(freq)) {
-                            projectStats["highestNote"] = [note, noteId, freq];
-                        }
-                    } else {
-                        if (freq > projectStats["highestNote"][2]) {
+                        if (
+                            projectStats["highestNote"] === undefined ||
+                            freq > projectStats["highestNote"][2]
+                        ) {
                             projectStats["highestNote"] = [note, noteId, freq];
                         }
                     }
@@ -861,11 +891,15 @@ const getStatsFromNotation = activity => {
                 }
             }
 
-            if (item[1] === 2) {
+            // item[1] is the note value; the tuplet is item[3], e.g. [3, 4] for a
+            // triplet eighth (see doUpdateNotation and durationToNoteValue).
+            const tupletFactor =
+                item && typeof item === "object" && Array.isArray(item[3]) ? item[3][0] : null;
+            if (tupletFactor === 2) {
                 projectStats["duples"]++;
-            } else if (item[1] === 3) {
+            } else if (tupletFactor === 3) {
                 projectStats["triplets"]++;
-            } else if (item[1] === 5) {
+            } else if (tupletFactor === 5) {
                 projectStats["quintuplets"]++;
             }
 
@@ -873,17 +907,20 @@ const getStatsFromNotation = activity => {
                 if (item === "begin articulation") {
                     projectStats["articulation"].begin.push(it);
                 } else if (item === "end articulation") {
-                    projectStats["articulation"].begin.push(it);
+                    projectStats["articulation"].end.push(it);
                 }
             }
         }
     }
 
-    const blockList = activity.blocks.blockList;
+    const blockList =
+        activity && activity.blocks && Array.isArray(activity.blocks.blockList)
+            ? activity.blocks.blockList
+            : [];
     projectStats["rests"] = 0;
     projectStats["ornaments"] = 0;
     for (const b of blockList) {
-        if (b.trash) {
+        if (!b || b.trash) {
             continue;
         }
         switch (b.name) {
@@ -894,11 +931,8 @@ const getStatsFromNotation = activity => {
             default:
         }
 
-        switch (b.protoblock.palette.name) {
-            case "ornaments":
-                projectStats["ornaments"]++;
-                break;
-            default:
+        if (b.protoblock && b.protoblock.palette && b.protoblock.palette.name === "ornament") {
+            projectStats["ornaments"]++;
         }
     }
     // console.debug(projectStats);

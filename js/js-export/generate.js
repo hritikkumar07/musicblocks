@@ -14,7 +14,7 @@
  * MA 02110-1335 USA.
  */
 
-/* global globalActivity, JSInterface, last, ASTUtils, astring */
+/* global globalActivity, JSInterface, last, ASTUtils, astring, deepClone */
 
 /* exported JSGenerate */
 
@@ -99,6 +99,10 @@ class JSGenerate {
              * @returns {[*]} tree representation
              */
             function ParseArg(blk) {
+                if (!blk || !blk.protoblock) {
+                    return [];
+                }
+
                 let argLen = blk.protoblock.args;
                 if (blk.protoblock.style === "clamp") {
                     argLen -= 1;
@@ -114,6 +118,11 @@ class JSGenerate {
                         continue;
                     }
 
+                    if (!arg.protoblock) {
+                        args.push(null);
+                        continue;
+                    }
+
                     if (
                         arg.protoblock.style === "clamp" &&
                         arg.protoblock._style.flows.left === true
@@ -124,8 +133,13 @@ class JSGenerate {
                     }
 
                     // ignore horizontal spacers
-                    while (arg.name === "hspace") {
+                    while (arg && arg.name === "hspace") {
                         arg = globalActivity.blocks.blockList[arg.connections[1]];
+                    }
+
+                    if (!arg || !arg.protoblock) {
+                        args.push(null);
+                        continue;
                     }
 
                     if (arg.protoblock.style === "value") {
@@ -155,6 +169,20 @@ class JSGenerate {
                 return args;
             }
 
+            /**
+             * Returns the action name of a "do" block whose name slot holds a text block, or
+             * null. A name computed at run time (a box, a join) can't become a static call.
+             *
+             * @param {Object} blk - Block object
+             * @returns {?String} action name
+             */
+            function GetDoActionName(blk) {
+                if (blk.name !== "do") return null;
+                const arg = globalActivity.blocks.blockList[blk.connections[1]];
+                if (arg === undefined || arg === null || arg.name !== "text") return null;
+                return typeof arg.value === "string" && arg.value !== "" ? arg.value : null;
+            }
+
             if (level === undefined) level = 0;
 
             let nextBlk = blk.connections[blk.connections.length - 2 - level];
@@ -162,18 +190,24 @@ class JSGenerate {
             while (nextBlk !== undefined) {
                 // ignore vertical spacers and hidden blocks
                 if (nextBlk.name !== "hidden" && nextBlk.name !== "vspace") {
+                    // The beginner "do" block names its action in a text slot, where nameddo
+                    // keeps it in privateData. With a literal name it is the same call.
+                    const doName = GetDoActionName(nextBlk);
+
                     if (["storein2", "nameddo", "nameddoArg"].includes(nextBlk.name)) {
                         tree.push([nextBlk.name + "_" + nextBlk.privateData]);
+                    } else if (doName !== null) {
+                        tree.push(["nameddo_" + doName]);
                     } else {
                         tree.push([nextBlk.name]);
                     }
 
-                    const args = ParseArg(nextBlk);
+                    const args = doName !== null ? [] : ParseArg(nextBlk);
                     last(tree).push(args.length === 0 ? null : args);
 
-                    if (nextBlk.protoblock.style === "clamp") {
+                    if (nextBlk.protoblock && nextBlk.protoblock.style === "clamp") {
                         last(tree).push(GenerateStackTree(nextBlk, []));
-                    } else if (nextBlk.protoblock.style === "doubleclamp") {
+                    } else if (nextBlk.protoblock && nextBlk.protoblock.style === "doubleclamp") {
                         last(tree).push(GenerateStackTree(nextBlk, [], 1));
                         last(tree).push(GenerateStackTree(nextBlk, [], 0));
                     } else {
@@ -305,9 +339,14 @@ class JSGenerate {
     static generateCode() {
         JSGenerate.generateFailed = false;
 
-        JSGenerate.AST = JSON.parse(JSON.stringify(ASTUtils.BAREBONE_AST));
+        JSGenerate.AST = ASTUtils.BAREBONE_AST;
 
         try {
+            ASTUtils.setActionNames(
+                JSGenerate.actionNames,
+                ASTUtils.getBoxNames([...JSGenerate.actionTrees, ...JSGenerate.startTrees])
+            );
+            ASTUtils.setStoppingActions(JSGenerate.actionNames, JSGenerate.actionTrees);
             for (let i = 0; i < JSGenerate.actionTrees.length; i++) {
                 JSGenerate.AST["body"].splice(
                     i,
@@ -339,7 +378,7 @@ class JSGenerate {
         }
 
         if (JSGenerate.generateFailed) {
-            const AST = JSON.parse(JSON.stringify(ASTUtils.BAREBONE_AST));
+            const AST = ASTUtils.BAREBONE_AST;
             AST["body"].splice(0, 0, ASTUtils.getMouseAST([]));
             JSGenerate.code = astring.generate(AST);
         }

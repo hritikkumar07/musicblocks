@@ -18,7 +18,7 @@
 
 /*
    global Singer, MusicBlocks, Mouse, last, VOICENAMES, DRUMNAMES,
-   Tone, instruments, DEFAULTVOLUME, DEFAULTVOICE, clampNumber
+   Tone, DEFAULTVOLUME, DEFAULTVOICE, clampNumber, instruments
 */
 
 /*
@@ -27,10 +27,8 @@
         _, last
     js/turtle-singer.js
         Singer
-    js/js-export/interface.js
-        instruments
     js/utils/synthutils.js
-        VOICENAMES, DRUMNAMES
+        VOICENAMES, DRUMNAMES, instruments
     js/logo.js
         DEFAULTVOLUME
     js/js-export/export.js
@@ -46,6 +44,76 @@
  * @returns {void}
  */
 function setupVolumeActions(activity) {
+    const normalizeDrumName = name =>
+        name
+            .trim()
+            .toLowerCase()
+            .replace(/[\s-]+/g, " ")
+            .trim();
+
+    const resolveSynthName = synthname => {
+        if (synthname === DEFAULTVOICE || synthname === _(DEFAULTVOICE)) return DEFAULTVOICE;
+        if (synthname === "custom" || synthname === _("custom")) return "custom";
+        if (typeof synthname !== "string") return null;
+
+        const trimmed = synthname.trim();
+        if (!trimmed) return null;
+
+        const normalizedSynthName = trimmed.toLowerCase();
+        for (const voice in VOICENAMES) {
+            const entry = VOICENAMES[voice];
+            if (!entry) continue;
+            const displayName = typeof entry[0] === "string" ? entry[0].trim().toLowerCase() : "";
+            const technicalName = typeof entry[1] === "string" ? entry[1].trim().toLowerCase() : "";
+            if (
+                (displayName && displayName === normalizedSynthName) ||
+                (technicalName && technicalName === normalizedSynthName)
+            ) {
+                return entry[1];
+            }
+        }
+
+        const normalizedDrum = normalizeDrumName(trimmed);
+        if (!normalizedDrum) return null;
+
+        for (const drum in DRUMNAMES) {
+            const entry = DRUMNAMES[drum];
+            if (!entry) continue;
+            const displayName = typeof entry[0] === "string" ? entry[0] : "";
+            const technicalName = typeof entry[1] === "string" ? entry[1] : "";
+            const normDisplay = displayName ? normalizeDrumName(displayName) : "";
+            const normTech = technicalName ? normalizeDrumName(technicalName) : "";
+
+            if (normDisplay && normDisplay === normalizedDrum) {
+                return technicalName;
+            }
+
+            if (normTech && normTech === normalizedDrum) {
+                if (technicalName.replace("-", " ") === synthname) {
+                    return synthname;
+                }
+                return technicalName;
+            }
+        }
+
+        return null;
+    };
+
+    const cleanupTurtleListener = (tur, listenerName, listener) => {
+        if (activity.logo?.stage && typeof activity.logo.stage.removeEventListener === "function") {
+            activity.logo.stage.removeEventListener(listenerName, listener, false);
+        }
+
+        if (tur?.listeners && tur.listeners[listenerName] === listener) {
+            delete tur.listeners[listenerName];
+        }
+    };
+
+    const removeVolumeClamp = (tur, clamp) => {
+        const index = tur.singer.volumeClamps.indexOf(clamp);
+        if (index !== -1) tur.singer.volumeClamps.splice(index, 1);
+    };
+
     Singer.VolumeActions = class {
         /**
          * Increases/decreases the volume of the contained notes by a specified amount for every note played.
@@ -57,12 +125,17 @@ function setupVolumeActions(activity) {
          * @returns {void}
          */
         static doCrescendo(type, value, turtle, blk) {
+            if (!Number.isFinite(value)) return;
             value = clampNumber(value, 0, 100);
             const tur = activity.turtles.ithTurtle(turtle);
+            const synthList = Object.keys(tur.singer.synthVolume);
+            // A crescendo starts each synth at its current volume: a change of 0%.
+            const clamp = { change: 0, synths: synthList };
+            tur.singer.volumeClamps.push(clamp);
 
             tur.singer.crescendoDelta.push(type === "crescendo" ? value : -value);
 
-            for (const synth in tur.singer.synthVolume) {
+            for (const synth of synthList) {
                 const vol = last(tur.singer.synthVolume[synth]);
                 tur.singer.synthVolume[synth].push(vol);
                 if (tur.singer.crescendoInitialVolume[synth] === undefined) {
@@ -74,7 +147,7 @@ function setupVolumeActions(activity) {
 
             tur.singer.inCrescendo.push(true);
 
-            const listenerName = "_crescendo_" + turtle;
+            const listenerName = activity.logo.constructListenerName("crescendo", blk, turtle);
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -82,7 +155,12 @@ function setupVolumeActions(activity) {
                 if (mouse !== null) mouse.MB.listeners.push(listenerName);
             }
 
+            let cleanedUp = false;
             const __listener = () => {
+                if (cleanedUp) return;
+                cleanedUp = true;
+                cleanupTurtleListener(tur, listenerName, __listener);
+
                 if (tur.singer.justCounting.length === 0) {
                     activity.logo.notation.notationEndCrescendo(
                         turtle,
@@ -91,13 +169,23 @@ function setupVolumeActions(activity) {
                 }
 
                 tur.singer.crescendoDelta.pop();
-                for (const synth in tur.singer.synthVolume) {
-                    const len = tur.singer.synthVolume[synth].length;
-                    tur.singer.synthVolume[synth][len - 1] = last(
-                        tur.singer.crescendoInitialVolume[synth]
+                removeVolumeClamp(tur, clamp);
+                for (const synth of clamp.synths) {
+                    tur.singer.synthVolume[synth].pop();
+                    if (
+                        tur.singer.crescendoInitialVolume[synth] &&
+                        tur.singer.crescendoInitialVolume[synth].length > 0
+                    ) {
+                        tur.singer.crescendoInitialVolume[synth].pop();
+                    }
+                    Singer.setSynthVolume(
+                        activity.logo,
+                        turtle,
+                        synth,
+                        last(tur.singer.synthVolume[synth])
                     );
-                    tur.singer.crescendoInitialVolume[synth].pop();
                 }
+                tur.singer.inCrescendo.pop();
             };
 
             activity.logo.setTurtleListener(turtle, listenerName, __listener);
@@ -112,12 +200,19 @@ function setupVolumeActions(activity) {
          * @returns {void}
          */
         static setRelativeVolume(volume, turtle, blk) {
+            if (!Number.isFinite(volume)) return;
             const tur = activity.turtles.ithTurtle(turtle);
             const synthList = Object.keys(tur.singer.synthVolume);
+            const clamp = { change: volume, synths: synthList };
+            tur.singer.volumeClamps.push(clamp);
 
             for (const synth of synthList) {
                 let newVolume = (last(tur.singer.synthVolume[synth]) * (100 + volume)) / 100;
-                newVolume = clampNumber(newVolume, -100, 100);
+                // Clamp to 0 rather than -100, matching doCrescendo, setMasterVolume and
+                // setSynthVolume. A stored negative volume is not just unplayable: the
+                // next relative change multiplies by it, so a further decrease turns
+                // into an increase.
+                newVolume = clampNumber(newVolume, 0, 100);
 
                 if (tur.singer.synthVolume[synth] === undefined) {
                     tur.singer.synthVolume[synth] = [newVolume];
@@ -134,7 +229,7 @@ function setupVolumeActions(activity) {
                 activity.logo.notation.notationBeginArticulation(turtle);
             }
 
-            const listenerName = "_articulation_" + turtle;
+            const listenerName = activity.logo.constructListenerName("articulation", blk, turtle);
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -142,8 +237,14 @@ function setupVolumeActions(activity) {
                 if (mouse !== null) mouse.MB.listeners.push(listenerName);
             }
 
+            let cleanedUp = false;
             const __listener = () => {
-                for (const synth of synthList) {
+                if (cleanedUp) return;
+                cleanedUp = true;
+                cleanupTurtleListener(tur, listenerName, __listener);
+
+                removeVolumeClamp(tur, clamp);
+                for (const synth of clamp.synths) {
                     tur.singer.synthVolume[synth].pop();
                     Singer.setSynthVolume(
                         activity.logo,
@@ -162,6 +263,35 @@ function setupVolumeActions(activity) {
         }
 
         /**
+         * Gives a synth its first volume entry. Crescendo and set relative volume clamps push
+         * an entry for every synth when they start and pop it when they end, so a synth first
+         * played inside them (a drum, for example) gets an entry for each of them too.
+         * Otherwise the clamp neither changes its volume nor restores it at the end.
+         *
+         * @param {String} synth - synth name
+         * @param {Number} volume - the synth's volume outside any clamp
+         * @param {Number} turtle - Turtle index in turtles.turtleList
+         * @returns {void}
+         */
+        static initSynthVolume(synth, volume, turtle) {
+            const tur = activity.turtles.ithTurtle(turtle);
+            const volumes = [volume];
+
+            for (const clamp of tur.singer.volumeClamps) {
+                const newVolume = (last(volumes) * (100 + clamp.change)) / 100;
+                volumes.push(clampNumber(newVolume, 0, 100));
+                clamp.synths.push(synth);
+            }
+
+            tur.singer.synthVolume[synth] = volumes;
+            tur.singer.crescendoInitialVolume[synth] = [volume];
+
+            if (volumes.length > 1 && !tur.singer.suppressOutput) {
+                Singer.setSynthVolume(activity.logo, turtle, synth, last(volumes));
+            }
+        }
+
+        /**
          * Sets the volume for all synthesizers.
          *
          * @param {Number} volume
@@ -170,6 +300,7 @@ function setupVolumeActions(activity) {
          * @returns {void}
          */
         static setMasterVolume(volume, turtle, blk) {
+            if (!Number.isFinite(volume)) return;
             volume = clampNumber(volume, 0, 100);
 
             if (volume === 0) activity.errorMsg(_("Setting volume to 0."), blk);
@@ -194,17 +325,13 @@ function setupVolumeActions(activity) {
          * @returns {void}
          */
         static setPanning(value, turtle) {
-            value = clampNumber(value, -100, 100) / 100;
+            value = clampNumber(value, -100, 100, 0) / 100;
 
             const tur = activity.turtles.ithTurtle(turtle);
             if (!tur.singer.panner) {
                 tur.singer.panner = new Tone.Panner(value).toDestination();
             } else {
                 tur.singer.panner.pan.value = value;
-            }
-
-            for (const synth in instruments[turtle]) {
-                instruments[turtle][synth].connect(tur.singer.panner);
             }
         }
 
@@ -218,7 +345,8 @@ function setupVolumeActions(activity) {
          * @returns {void}
          */
         static setSynthVolume(synthname, volume, turtle, blk) {
-            let synth = null;
+            if (!Number.isFinite(volume)) return;
+            let synth = resolveSynthName(synthname);
             let firstConnection = null;
             let lastConnection = null;
 
@@ -227,51 +355,23 @@ function setupVolumeActions(activity) {
                 lastConnection = last(activity.logo.blockList[blk].connections);
             }
 
-            if (synthname === DEFAULTVOICE || synthname === _(DEFAULTVOICE)) {
-                synth = DEFAULTVOICE;
-            } else if (synthname === "custom" || synthname === _("custom")) {
-                synth = "custom";
-            }
-
             if (synth === null) {
-                for (const voice in VOICENAMES) {
-                    if (VOICENAMES[voice][0] === synthname) {
-                        synth = VOICENAMES[voice][1];
-                        break;
-                    } else if (VOICENAMES[voice][1] === synthname) {
-                        synth = synthname;
-                        break;
-                    }
-                }
-            }
-
-            if (synth === null) {
-                for (const drum in DRUMNAMES) {
-                    if (DRUMNAMES[drum][0].replace("-", " ") === synthname) {
-                        synth = DRUMNAMES[drum][1];
-                        break;
-                    } else if (DRUMNAMES[drum][1].replace("-", " ") === synthname) {
-                        synth = synthname;
-                        break;
-                    }
-                }
-            }
-
-            if (synth === null) {
-                activity.errorMsg(`${_("Synth not found: %s").replace(/%s/g, synthname)}`);
+                activity.errorMsg(`${_("Synth not found: %s").replace(/%s/g, () => synthname)}`);
                 synth = DEFAULTVOICE;
             }
 
             const tur = activity.turtles.ithTurtle(turtle);
 
-            if (!tur.singer.instrumentNames.includes(synth)) {
-                tur.singer.instrumentNames.push(synth);
+            // Load the synth if this turtle doesn't have it yet, but leave
+            // instrumentNames alone: notes play with its last entry, so pushing
+            // here would switch the current instrument to the volume target.
+            if (!(instruments[turtle] && synth in instruments[turtle])) {
                 activity.logo.synth.loadSynth(turtle, synth);
+            }
 
-                if (tur.singer.synthVolume[synth] === undefined) {
-                    tur.singer.synthVolume[synth] = [DEFAULTVOLUME];
-                    tur.singer.crescendoInitialVolume[synth] = [DEFAULTVOLUME];
-                }
+            if (tur.singer.synthVolume[synth] === undefined) {
+                tur.singer.synthVolume[synth] = [DEFAULTVOLUME];
+                tur.singer.crescendoInitialVolume[synth] = [DEFAULTVOLUME];
             }
 
             volume = clampNumber(volume, 0, 100);
@@ -279,9 +379,21 @@ function setupVolumeActions(activity) {
             if (!tur.singer.suppressOutput) {
                 Singer.setSynthVolume(activity.logo, turtle, synth, volume);
                 if (firstConnection === null && lastConnection === null) {
-                    setTimeout(() => {
-                        activity.logo.synth.trigger(0, "G4", 1 / 4, synthname, null, null, false);
-                    }, 250);
+                    activity.logo._timerManager.setGuardedTimeout(
+                        () => {
+                            activity.logo.synth.trigger(
+                                turtle,
+                                "G4",
+                                1 / 4,
+                                synth,
+                                null,
+                                null,
+                                false
+                            );
+                        },
+                        250,
+                        () => activity.logo.stopTurtle
+                    );
                 }
             }
         }
@@ -304,12 +416,16 @@ function setupVolumeActions(activity) {
          */
         static getSynthVolume(targetSynth, turtle) {
             const tur = activity.turtles.ithTurtle(turtle);
+            const synth = resolveSynthName(targetSynth) || targetSynth;
 
-            for (const synth in tur.singer.synthVolume) {
-                if (synth === targetSynth) {
-                    return last(tur.singer.synthVolume[synth]);
-                }
+            if (
+                synth !== null &&
+                Object.prototype.hasOwnProperty.call(tur.singer.synthVolume, synth)
+            ) {
+                return last(tur.singer.synthVolume[synth]);
             }
+
+            return 50;
         }
     };
 }

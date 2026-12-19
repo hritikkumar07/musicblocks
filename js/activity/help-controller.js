@@ -9,7 +9,7 @@
 // License along with this library; if not, write to the Free Software
 // Foundation, 51 Franklin Street, Suite 500 Boston, MA 02110-1335 USA
 
-/* global _, lazyLoad, HelpWidget, StatsWindow, JSEditor, getMacroExpansion, debugLog */
+/* global _, lazyLoad, HelpWidget, StatsWindow, CallGraphWidget, JSEditor, getMacroExpansion, debugLog */
 
 /* exported setupHelpController, HelpController */
 
@@ -19,6 +19,7 @@ class HelpController {
      */
     constructor(activity) {
         this.activity = activity;
+        this._codeMapLoadPromise = null;
     }
 
     /*
@@ -59,6 +60,7 @@ class HelpController {
             "activity/js-export/ASTutils",
             "activity/js-export/generate",
             "activity/js-export/ast2blocklist",
+            "activity/js-export/ast2blocks.config",
             "activity/js-export/API/GraphicsBlocksAPI",
             "activity/js-export/API/PenBlocksAPI",
             "activity/js-export/API/RhythmBlocksAPI",
@@ -79,6 +81,45 @@ class HelpController {
             await lazyLoad("widgets/statistics");
             this.activity.statsWindow = new StatsWindow(this.activity);
         }
+    }
+
+    async showCodeMap() {
+        const existingWidget = this.activity.codeMapWidget;
+        if (existingWidget && existingWidget.isOpen) {
+            existingWidget.refresh();
+            if (typeof existingWidget.widgetWindow?.show === "function") {
+                existingWidget.widgetWindow.show();
+            }
+            if (typeof existingWidget.widgetWindow?.takeFocus === "function") {
+                existingWidget.widgetWindow.takeFocus();
+            }
+            return existingWidget;
+        }
+
+        if (!this._codeMapLoadPromise) {
+            this._codeMapLoadPromise = (async () => {
+                await lazyLoad([
+                    "widgets/CallGraphAnalyzer",
+                    "widgets/CallGraphLayout",
+                    "widgets/CallGraphWidget"
+                ]);
+                if (!this.activity.codeMapWidget || !this.activity.codeMapWidget.isOpen) {
+                    this.activity.codeMapWidget = new CallGraphWidget(this.activity);
+                }
+                return this.activity.codeMapWidget;
+            })()
+                .catch(err => {
+                    if (typeof debugLog === "function") {
+                        debugLog("Failed to open Code Map:", err);
+                    }
+                    return null;
+                })
+                .finally(() => {
+                    this._codeMapLoadPromise = null;
+                });
+        }
+
+        return this._codeMapLoadPromise;
     }
 
     showKeyboardShortcuts() {
@@ -235,6 +276,13 @@ class HelpController {
                     {
                         keys: platformKeys("Ctrl + Shift + M", "Command + Shift + M"),
                         action: _("Maximize or restore the focused widget window.")
+                    },
+                    {
+                        keys: platformKeys(
+                            _("Shift + Arrow Up / Arrow Down"),
+                            _("Shift + Arrow Up / Arrow Down")
+                        ),
+                        action: _("Shift keyboard octave up or down in Music Keyboard widget.")
                     }
                 ]
             },
@@ -384,7 +432,15 @@ class HelpController {
                 const message = that.blocks.protoBlockDict[name].helpString;
                 if (message.length < 4) {
                     // If there is nothing specified, just load the block.
-                    const obj = that.palettes.getProtoNameAndPalette(name);
+                    let obj = that.palettes.getProtoNameAndPalette(name);
+                    if (obj[0] === null && that.blocks.protoBlockDict[name].palette) {
+                        // getProtoNameAndPalette() skips hidden blocks, but a
+                        // hidden block such as temperamentname still has help
+                        // artwork, so load it directly instead of saving an
+                        // empty image.
+                        const proto = that.blocks.protoBlockDict[name];
+                        obj = [name, proto.palette.name, proto.name];
+                    }
                     const protoblk = obj[0];
                     const paletteName = obj[1];
                     const protoName = obj[2];
@@ -434,6 +490,7 @@ const setupHelpController = activity => {
     activity.showKeyboardShortcuts = (...args) => controller.showKeyboardShortcuts(...args);
     activity.toggleJSWindow = (...args) => controller.toggleJSEditor(...args);
     activity.doAnalytics = (...args) => controller.showStats(...args);
+    activity.showCodeMap = (...args) => controller.showCodeMap(...args);
     activity._saveHelpBlocks = (...args) => controller.saveHelpBlocks(...args);
 
     return controller;

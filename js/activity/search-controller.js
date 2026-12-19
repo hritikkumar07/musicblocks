@@ -14,12 +14,14 @@
 /* exported setupSearchController, SearchController */
 
 class SearchController {
-    constructor(activity) {
+    constructor(activity, searchUI) {
         this.activity = activity;
+        this.searchUI = searchUI || activity.searchUI || null;
 
         this.searchSuggestions = [];
-        this._searchCache = {};
+        this._searchCache = Object.create(null);
         this._searchCloseListener = null;
+        this._searchEscapeListener = null;
         this.isHelpfulSearchWidgetOn = false;
         this.searchBlockPosition = [100, 100];
         this.deprecatedBlockNames = [];
@@ -34,7 +36,7 @@ class SearchController {
     prepSearchWidget() {
         this.searchBlockPosition = [100, 100];
         this.searchSuggestions = [];
-        this._searchCache = {};
+        this._searchCache = Object.create(null);
         this.deprecatedBlockNames = [];
 
         const activity = this.activity;
@@ -53,7 +55,16 @@ class SearchController {
                 if (block.deprecated) {
                     this.deprecatedBlockNames.push(blockLabel);
                 } else {
-                    let label = blockLabel;
+                    // staticLabels holds the block name followed by its
+                    // argument names; show them apart so results stay short.
+                    // A box named with a number gets the number itself as its
+                    // label, so turn each label into a string before trimming.
+                    const argLabels = block.staticLabels
+                        .slice(1)
+                        .map(argLabel => String(argLabel ?? "").trim())
+                        .filter(argLabel => argLabel.length > 0)
+                        .join(", ");
+                    let label = String(block.staticLabels[0] ?? "").trim();
                     if (label.length === 0) {
                         label = _(block.name);
                         switch (block.name) {
@@ -114,6 +125,9 @@ class SearchController {
                             case "wrapmode":
                                 label = _("wrap mode");
                                 break;
+                            case "turtlekey":
+                                label = _("turtle key");
+                                break;
                             case "loadFile":
                                 label = _("load file");
                                 break;
@@ -132,9 +146,13 @@ class SearchController {
                             }
                         }
                     }
+                    if (argLabels.length > 0) {
+                        searchTerms.push(argLabels.toLowerCase());
+                    }
 
                     this.searchSuggestions.push({
                         label: label,
+                        argLabels: argLabels,
                         value: block.name,
                         specialDict: block,
                         artwork: artwork,
@@ -148,7 +166,30 @@ class SearchController {
     }
 
     /**
-     * Filters searchSuggestions against a query term.
+     * Ranks how well a suggestion matches a search term; lower is better.
+     * Matches in the block name beat matches in extra search terms or
+     * argument names, and exact and prefix matches beat the rest.
+     * @param {object} item - A searchSuggestions entry.
+     * @param {string} term - Lowercased, trimmed search term.
+     * @returns {number} 0-4 for a match, -1 for no match.
+     */
+    _matchRank(item, term) {
+        const label = typeof item.label === "string" ? item.label.toLowerCase() : "";
+        if (label === term) return 0;
+        if (label.startsWith(term)) return 1;
+        if (label.split(/\s+/).some(word => word.startsWith(term))) return 2;
+        if (label.indexOf(term) !== -1) return 3;
+        if (
+            Array.isArray(item.searchTerms) &&
+            item.searchTerms.some(t => t && t.indexOf(term) !== -1)
+        ) {
+            return 4;
+        }
+        return -1;
+    }
+
+    /**
+     * Filters searchSuggestions against a query term, best matches first.
      * Returns matching items, respecting the result cache.
      * @param {string} term - Lowercased, trimmed search term.
      * @returns {Array}
@@ -158,19 +199,16 @@ class SearchController {
             return this._searchCache[term];
         }
 
-        const results = this.searchSuggestions.filter(item => {
-            if (!term || term.length === 0) {
-                return true;
-            }
-            if (item.searchTerms && Array.isArray(item.searchTerms)) {
-                return item.searchTerms.some(t => t && t.indexOf(term) !== -1);
-            }
-            return (
-                item.label &&
-                typeof item.label === "string" &&
-                item.label.toLowerCase().indexOf(term) !== -1
-            );
-        });
+        let results;
+        if (!term || term.length === 0) {
+            results = this.searchSuggestions.slice();
+        } else {
+            results = this.searchSuggestions
+                .map(item => ({ item, rank: this._matchRank(item, term) }))
+                .filter(entry => entry.rank !== -1)
+                .sort((a, b) => a.rank - b.rank)
+                .map(entry => entry.item);
+        }
 
         this._searchCache[term] = results;
         return results;
@@ -190,9 +228,18 @@ class SearchController {
             this._searchCloseListener = null;
         }
 
+        if (this._searchEscapeListener) {
+            this.activity.removeEventListener(document, "keydown", this._searchEscapeListener);
+            this._searchEscapeListener = null;
+        }
+
         this.activity.searchWidget.style.visibility = "hidden";
         this.activity.searchWidget.idInput_custom = "";
         this._hideSearchDragHandle();
+        const closeButton = document.getElementById("searchCloseButton");
+        if (closeButton) {
+            closeButton.style.display = "none";
+        }
     }
 
     /**
@@ -220,6 +267,7 @@ class SearchController {
                 activity.searchWidget.style.left = searchPos.x + "px";
                 activity.searchWidget.style.top = searchPos.y + "px";
                 this._addSearchDragHandle();
+                this._addSearchCloseButton();
             }
 
             this.searchBlockPosition = [100, 100];
@@ -231,11 +279,14 @@ class SearchController {
                 const menuEl = document.getElementById("ui-id-1");
                 const dragHandleEl = document.getElementById("searchDragHandle");
                 const paletteRowEl = document.querySelector("#palette tbody tr");
+                const closeButtonEl = document.getElementById("searchCloseButton");
 
                 if (
                     (searchEl && (e.target === searchEl || searchEl.contains(e.target))) ||
                     (dragHandleEl &&
                         (e.target === dragHandleEl || dragHandleEl.contains(e.target))) ||
+                    (closeButtonEl &&
+                        (e.target === closeButtonEl || closeButtonEl.contains(e.target))) ||
                     (menuEl &&
                         menuEl.style.display !== "none" &&
                         (e.target === menuEl || menuEl.contains(e.target))) ||
@@ -249,6 +300,17 @@ class SearchController {
 
             this._searchCloseListener = closeListener;
             activity.addEventListener(document, "mousedown", closeListener);
+
+            const escapeListener = event => {
+                if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.hideSearchWidget();
+                }
+            };
+
+            this._searchEscapeListener = escapeListener;
+            activity.addEventListener(document, "keydown", escapeListener);
 
             setTimeout(() => {
                 activity.searchWidget.focus();
@@ -280,17 +342,26 @@ class SearchController {
             $search.autocomplete({
                 source: (request, response) => {
                     const term = (request.term || "").toLowerCase().trim();
-                    response(that.filterSuggestions(term));
+                    response(
+                        that.searchUI.wrapEmptySearchResults(
+                            term,
+                            that.filterSuggestions(term),
+                            request.term
+                        )
+                    );
                 },
                 delay: 400,
                 appendTo: "body",
                 select: (event, ui) => {
                     event.preventDefault();
+                    if (that.searchUI.isEmptySearchResult(ui.item)) {
+                        return false;
+                    }
                     activity.searchWidget.value = ui.item.label;
                     activity.searchWidget.idInput_custom = ui.item.value;
                     activity.searchWidget.protoblk = ui.item.specialDict;
                     that.doSearch();
-                    if (event.keyCode === 13) activity.searchWidget.style.visibility = "visible";
+                    if (event.key === "Enter") activity.searchWidget.style.visibility = "visible";
                 },
                 focus: event => {
                     event.preventDefault();
@@ -307,6 +378,9 @@ class SearchController {
             const instance = $search.autocomplete("instance");
             if (instance) {
                 instance._renderItem = (ul, item) => {
+                    if (that.searchUI.isEmptySearchResult(item)) {
+                        return that.searchUI.renderEmptySearchItem($j, ul, item);
+                    }
                     const li = $j("<li></li>");
 
                     const img = document.createElement("img");
@@ -337,27 +411,49 @@ class SearchController {
                             img.style.top = pageY - img.offsetHeight / 2 + "px";
                         };
 
+                        let rAFId = null;
+                        let ticking = false;
+                        let lastX, lastY;
                         const onMouseMove = e => {
                             e.preventDefault();
-                            let x, y;
-                            if (e.type === "touchmove") {
-                                x = e.touches[0].clientX;
-                                y = e.touches[0].clientY;
+                            if (e.type === "touchstart" || e.type === "touchmove") {
+                                const touch = e.touches && e.touches[0];
+                                if (touch) {
+                                    lastX = touch.pageX !== undefined ? touch.pageX : touch.clientX;
+                                    lastY = touch.pageY !== undefined ? touch.pageY : touch.clientY;
+                                }
                             } else {
-                                x = e.pageX;
-                                y = e.pageY;
+                                lastX = e.pageX;
+                                lastY = e.pageY;
                             }
-                            moveAt(x, y);
+                            if (!ticking) {
+                                ticking = true;
+                                rAFId = window.requestAnimationFrame(() => {
+                                    moveAt(lastX, lastY);
+                                    ticking = false;
+                                });
+                            }
                         };
                         onMouseMove(event);
 
                         document.addEventListener("touchmove", onMouseMove, { passive: false });
                         document.addEventListener("mousemove", onMouseMove);
 
-                        const up = () => {
+                        let cancel;
+                        const up = (event, cancelled = false) => {
                             document.body.style.cursor = "default";
                             document.removeEventListener("mousemove", onMouseMove);
                             document.removeEventListener("touchmove", onMouseMove);
+                            document.removeEventListener("mouseup", up);
+                            document.removeEventListener("touchend", up);
+                            document.removeEventListener("touchcancel", cancel);
+
+                            if (rAFId) {
+                                window.cancelAnimationFrame(rAFId);
+                                rAFId = null;
+                                ticking = false;
+                                moveAt(lastX, lastY);
+                            }
 
                             const x = parseInt(img.style.left, 10);
                             const y = parseInt(img.style.top, 10);
@@ -368,6 +464,7 @@ class SearchController {
                                 document.body.removeChild(img);
                             }
 
+                            if (cancelled) return;
                             if (isNaN(x) && isNaN(y)) return;
 
                             const protoblk = item.specialDict;
@@ -388,9 +485,11 @@ class SearchController {
                                 }
                             );
                         };
+                        cancel = () => up(null, true);
 
                         document.addEventListener("mouseup", up, { once: true });
                         document.addEventListener("touchend", up, { once: true });
+                        document.addEventListener("touchcancel", cancel, { once: true });
                     };
 
                     li[0].addEventListener("mousedown", down, true);
@@ -400,7 +499,7 @@ class SearchController {
                     });
 
                     li.append(img);
-                    li.append($j("<a>").text(" " + item.label));
+                    that.searchUI.appendSuggestionLabel(li, item);
 
                     return li.appendTo(
                         ul.css({
@@ -452,6 +551,55 @@ class SearchController {
     }
 
     /**
+     * Creates and positions a close button for the main search input.
+     */
+    _addSearchCloseButton() {
+        const searchWidget = this.activity.searchWidget;
+        if (!searchWidget) return;
+
+        let closeButton = document.getElementById("searchCloseButton");
+
+        if (!closeButton) {
+            closeButton = document.createElement("button");
+            closeButton.id = "searchCloseButton";
+            closeButton.type = "button";
+            closeButton.textContent = "×";
+            closeButton.setAttribute("aria-label", _("Close search"));
+            closeButton.style.cssText =
+                "position:absolute;width:28px;height:28px;border:0;" +
+                "border-radius:50%;background:transparent;color:inherit;" +
+                "font-size:22px;line-height:28px;cursor:pointer;" +
+                "z-index:2002;display:flex;align-items:center;" +
+                "justify-content:center;padding:0;";
+
+            closeButton.addEventListener("click", () => {
+                this.hideSearchWidget();
+            });
+
+            document.body.appendChild(closeButton);
+        }
+
+        closeButton.style.display = "flex";
+        this._positionSearchCloseButton();
+    }
+
+    /**
+     * Keeps the close button aligned with the right edge of #search.
+     */
+    _positionSearchCloseButton() {
+        const searchWidget = this.activity.searchWidget;
+        const closeButton = document.getElementById("searchCloseButton");
+
+        if (!searchWidget || !closeButton) return;
+        if (typeof searchWidget.getBoundingClientRect !== "function") return;
+
+        const rect = searchWidget.getBoundingClientRect();
+
+        closeButton.style.left = rect.right - 36 + "px";
+        closeButton.style.top = rect.top + (rect.height - 28) / 2 + "px";
+    }
+
+    /**
      * Creates (once) and positions a drag handle for the classic #search
      * input, so it can be dragged the same way helpfulSearchDiv can.
      */
@@ -488,6 +636,7 @@ class SearchController {
                 activity.searchWidget.style.left = newLeft + "px";
                 activity.searchWidget.style.top = newTop + "px";
                 this._positionSearchDragHandle();
+                this._positionSearchCloseButton();
             });
 
             handle.addEventListener("pointerup", e => {
@@ -669,12 +818,21 @@ class SearchController {
             $helpfulSearch.autocomplete({
                 source: (request, response) => {
                     const term = (request.term || "").toLowerCase().trim();
-                    response(that.filterSuggestions(term));
+                    response(
+                        that.searchUI.wrapEmptySearchResults(
+                            term,
+                            that.filterSuggestions(term),
+                            request.term
+                        )
+                    );
                 },
                 delay: 400,
                 appendTo: "body",
                 select: (event, ui) => {
                     event.preventDefault();
+                    if (that.searchUI.isEmptySearchResult(ui.item)) {
+                        return false;
+                    }
                     activity.helpfulSearchWidget.value = ui.item.label;
                     activity.helpfulSearchWidget.idInput_custom = ui.item.value;
                     activity.helpfulSearchWidget.protoblk = ui.item.specialDict;
@@ -688,12 +846,15 @@ class SearchController {
             const instance = $helpfulSearch.autocomplete("instance");
             if (instance) {
                 instance._renderItem = (ul, item) => {
+                    if (that.searchUI.isEmptySearchResult(item)) {
+                        return that.searchUI.renderEmptySearchItem($j, ul, item);
+                    }
                     const li = $j("<li></li>");
                     const img = document.createElement("img");
                     img.src = item.artwork || "";
                     img.height = 20;
                     li.append(img);
-                    li.append($j("<a>").text(" " + item.label));
+                    that.searchUI.appendSuggestionLabel(li, item);
                     return li.appendTo(ul.css("z-index", 35000));
                 };
             }
@@ -747,9 +908,10 @@ class SearchController {
  * Installs delegation methods on activity so external callers
  * (palette.js, planetInterface.js) continue to work unchanged.
  * @param {object} activity - The Activity instance.
+ * @param {object} [searchUI] - SearchUI that owns empty-state rendering.
  */
-const setupSearchController = activity => {
-    activity.searchController = new SearchController(activity);
+const setupSearchController = (activity, searchUI) => {
+    activity.searchController = new SearchController(activity, searchUI || activity.searchUI);
 };
 
 if (typeof define === "function" && define.amd) {

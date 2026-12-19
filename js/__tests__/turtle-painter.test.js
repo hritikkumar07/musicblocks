@@ -65,7 +65,12 @@ const createMockTurtle = () => {
             getTurtleCount: jest.fn(() => 0),
             getTurtle: jest.fn()
         },
-        activity: { refreshCanvas: jest.fn(), errorMsg: jest.fn(), gifAnimator: {} },
+        activity: {
+            refreshCanvas: jest.fn(),
+            errorMsg: jest.fn(),
+            gifAnimator: {},
+            artworkRevision: 0
+        },
         canvas: { width: 800, height: 600 },
         container: { x: 0, y: 0, rotation: 0 },
         x: 0,
@@ -128,6 +133,42 @@ describe("Painter Class", () => {
             expect(painter._penDown).toBe(true);
         });
 
+        test("keeps Painter state isolated between turtles", () => {
+            const secondPainter = new Painter(createMockTurtle());
+
+            painter.color = 75;
+            painter.penState = false;
+
+            expect(secondPainter.color).toBe(0);
+            expect(secondPainter.penState).toBe(true);
+        });
+
+        test("reset() resets control points and closes open SVG path without wiping accumulated SVG output or pen styling", () => {
+            painter.cp1x = 10;
+            painter.cp1y = 20;
+            painter.cp2x = 30;
+            painter.cp2y = 40;
+            painter._svgPath = "M 0 0 ";
+            painter._svgOutput = '<path d="M 0 0 ';
+            painter.color = 75;
+            painter.stroke = 12;
+            painter.wrap = true;
+            painter._wrapStack = [null, false];
+
+            painter.reset();
+
+            expect(painter.cp1x).toBe(0);
+            expect(painter.cp1y).toBe(100);
+            expect(painter.cp2x).toBe(100);
+            expect(painter.cp2y).toBe(100);
+            expect(painter._svgPath).toBe(false);
+            expect(painter._svgOutput).toContain('<path d="M 0 0 ');
+            expect(painter.color).toBe(75);
+            expect(painter.stroke).toBe(12);
+            expect(painter.wrap).toBeNull();
+            expect(painter._wrapStack).toEqual([]);
+        });
+
         test("should initialize value to DEFAULTVALUE (50)", () => {
             expect(painter._value).toBe(50);
         });
@@ -141,7 +182,10 @@ describe("Painter Class", () => {
         });
 
         test("should initialize canvas color and alpha", () => {
-            expect(painter._canvasColor).toBe("rgba(255,0,49,1)");
+            // Hex, not rgba: _processColor() converts _canvasColor on every
+            // stroke, so storing a pre-converted rgba string here made the
+            // default pen color come out black.
+            expect(painter._canvasColor).toBe("#ff0031");
             expect(painter._canvasAlpha).toBe(1.0);
         });
 
@@ -232,6 +276,23 @@ describe("Painter Class", () => {
             expect(window.requestAnimationFrame).not.toHaveBeenCalled();
         });
 
+        test("should advance the artwork revision on every update request", () => {
+            painter._scheduleCanvasUpdate();
+            expect(painter.activity.artworkRevision).toBe(1);
+
+            painter._scheduleCanvasUpdate();
+            expect(painter.activity.artworkRevision).toBe(2);
+        });
+
+        test("should advance the artwork revision even when an update is already scheduled", () => {
+            painter._pendingCanvasUpdate = true;
+
+            painter._scheduleCanvasUpdate();
+
+            expect(painter.activity.artworkRevision).toBe(1);
+            expect(window.requestAnimationFrame).not.toHaveBeenCalled();
+        });
+
         test("should schedule canvas update and transition state correctly", () => {
             const raf = setupRafMock(true);
             const refreshSpy = jest.spyOn(painter.activity, "refreshCanvas");
@@ -273,10 +334,27 @@ describe("Pen operations", () => {
         expect(mockTurtle.ctx.lineWidth).toBe(10);
     });
 
-    test("doSetPensize should handle zero", () => {
-        painter.doSetPensize(0);
-        expect(painter.stroke).toBe(0);
-        expect(mockTurtle.ctx.lineWidth).toBe(0);
+    test.each([0, -5])("doSetPensize rejects %s and keeps the current size", size => {
+        painter.doSetPensize(20);
+        painter.doSetPensize(size);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(
+            "Pen size must be greater than 0."
+        );
+        expect(painter.stroke).toBe(20);
+        expect(mockTurtle.ctx.lineWidth).toBe(20);
+    });
+
+    test.each([NaN, Infinity, "abc"])("doSetPensize rejects the non-number %s", size => {
+        painter.doSetPensize(20);
+        painter.doSetPensize(size);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+        expect(painter.stroke).toBe(20);
+    });
+
+    test("doSetPensize accepts a fractional size", () => {
+        painter.doSetPensize(0.5);
+        expect(painter.stroke).toBe(0.5);
+        expect(mockTurtle.turtles.activity.errorMsg).not.toHaveBeenCalled();
     });
 
     test("doSetPensize should handle large values", () => {
@@ -316,6 +394,27 @@ describe("Pen operations", () => {
         expect(getMunsellColor).toHaveBeenCalledWith(120, painter.value, painter.chroma);
     });
 
+    test.each([
+        ["doSetColor", "color"],
+        ["doSetHue", "color"],
+        ["doSetValue", "value"],
+        ["doSetChroma", "chroma"]
+    ])("%s should reject a non-finite value and keep the pen colour", (method, field) => {
+        for (const bad of [-Infinity, Infinity, NaN]) {
+            const before = painter[field];
+            getcolor.mockClear();
+            getMunsellColor.mockClear();
+            mockTurtle.turtles.activity.errorMsg.mockClear();
+
+            painter[method](bad);
+
+            expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+            expect(painter[field]).toBe(before);
+            expect(getcolor).not.toHaveBeenCalled();
+            expect(getMunsellColor).not.toHaveBeenCalled();
+        }
+    });
+
     test("doSetPenAlpha should update canvas alpha", () => {
         painter.doSetPenAlpha(0.5);
         expect(painter.canvasAlpha).toBe(0.5);
@@ -330,6 +429,79 @@ describe("Pen operations", () => {
         painter.doSetPenAlpha(1);
         expect(painter.canvasAlpha).toBe(1);
     });
+
+    test("doSetPenAlpha should close active SVG path and update canvas styles", () => {
+        painter.doSetColor(0);
+        painter.doForward(50);
+        expect(painter._svgPath).toBe(true);
+
+        painter.doSetPenAlpha(0.5);
+
+        expect(painter._svgPath).toBe(false);
+        expect(mockTurtle.ctx.strokeStyle).toContain("0.5");
+        expect(mockTurtle.ctx.fillStyle).toContain("0.5");
+    });
+
+    test("doSetPenAlpha should reject non-finite values and retain canvas alpha", () => {
+        painter.doSetPenAlpha(0.7);
+        mockTurtle.turtles.activity.errorMsg.mockClear();
+
+        painter.doSetPenAlpha(NaN);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+        expect(painter.canvasAlpha).toBe(0.7);
+
+        mockTurtle.turtles.activity.errorMsg.mockClear();
+        painter.doSetPenAlpha("not-a-number");
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+        expect(painter.canvasAlpha).toBe(0.7);
+
+        mockTurtle.turtles.activity.errorMsg.mockClear();
+        painter.doSetPenAlpha(Infinity);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+        expect(painter.canvasAlpha).toBe(0.7);
+    });
+
+    test("doSetPenAlpha should clamp values below 0 or above 1", () => {
+        painter.doSetPenAlpha(-0.5);
+        expect(painter.canvasAlpha).toBe(0);
+
+        painter.doSetPenAlpha(1.5);
+        expect(painter.canvasAlpha).toBe(1);
+    });
+
+    test("doEndFill should fill with updated translucency", () => {
+        painter.doSetColor(0);
+        painter.doSetTranslucency(0);
+        painter.doStartFill();
+        painter.doForward(50);
+
+        painter.doSetTranslucency(50);
+        painter.doEndFill();
+
+        expect(mockTurtle.ctx.fill).toHaveBeenCalled();
+        expect(mockTurtle.ctx.fillStyle).toContain("0.5");
+    });
+
+    test.each([
+        [0, 1],
+        [25, 0.75],
+        [50, 0.5],
+        [100, 0],
+        [225, 1 - 23 / 100]
+    ])("doSetTranslucency(%s) sets the pen alpha to %s", (translucency, alpha) => {
+        painter.doSetTranslucency(translucency);
+        expect(painter.canvasAlpha).toBeCloseTo(alpha);
+    });
+
+    test.each([NaN, Infinity, "abc"])(
+        "doSetTranslucency rejects the non-number %s and keeps the alpha",
+        translucency => {
+            painter.doSetTranslucency(50);
+            painter.doSetTranslucency(translucency);
+            expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+            expect(painter.canvasAlpha).toBe(0.5);
+        }
+    );
 
     test("doPenUp should set penDown to false", () => {
         painter.doPenUp();
@@ -486,6 +658,89 @@ describe("Drawing - doForward", () => {
         expect(mockTurtle.container.y).toBe(595);
     });
 
+    test("doForward with wrap ON strokes each segment on its own path", () => {
+        painter.wrap = true;
+        mockTurtle.container.x = 795;
+        mockTurtle.orientation = 90;
+        mockTurtle.turtleX2screenX = jest.fn(x => x);
+        mockTurtle.turtleY2screenY = jest.fn(y => y);
+        painter.doForward(100);
+
+        const ctx = mockTurtle.ctx;
+        const calls = [
+            ...ctx.beginPath.mock.invocationCallOrder.map(order => [order, "beginPath"]),
+            ...ctx.lineTo.mock.invocationCallOrder.map(order => [order, "lineTo"]),
+            ...ctx.stroke.mock.invocationCallOrder.map(order => [order, "stroke"])
+        ].sort((a, b) => a[0] - b[0]);
+
+        let linesInPath = 0;
+        let strokes = 0;
+        for (const [, name] of calls) {
+            if (name === "beginPath") {
+                linesInPath = 0;
+            } else if (name === "lineTo") {
+                linesInPath++;
+            } else {
+                strokes++;
+                expect(linesInPath).toBe(1);
+            }
+        }
+        expect(strokes).toBeGreaterThan(1);
+    });
+
+    test.each([1000001, -1000001])(
+        "doForward with wrap ON rejects %p steps without moving",
+        steps => {
+            painter.wrap = true;
+            mockTurtle.container.x = 795;
+            mockTurtle.orientation = 90;
+            mockTurtle.turtleX2screenX = jest.fn(x => x);
+            mockTurtle.turtleY2screenY = jest.fn(y => y);
+            painter.doForward(steps);
+            expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(
+                "Steps must be within -1000000 to 1000000 when Wrap Mode is on."
+            );
+            expect(mockTurtle.container.x).toBe(795);
+            expect(mockTurtle.ctx.stroke).not.toHaveBeenCalled();
+        }
+    );
+
+    test("doForward with wrap ON rejects a part of a move whose total is too large", () => {
+        painter.wrap = true;
+        mockTurtle.container.x = 795;
+        mockTurtle.orientation = 90;
+        mockTurtle.turtleX2screenX = jest.fn(x => x);
+        mockTurtle.turtleY2screenY = jest.fn(y => y);
+        painter.doForward(250000, "middle", 2000000);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(
+            "Steps must be within -1000000 to 1000000 when Wrap Mode is on."
+        );
+        expect(mockTurtle.container.x).toBe(795);
+        expect(mockTurtle.ctx.stroke).not.toHaveBeenCalled();
+    });
+
+    test("doForward with wrap ON accepts the largest step count", () => {
+        painter.wrap = true;
+        mockTurtle.container.x = 795;
+        mockTurtle.orientation = 90;
+        mockTurtle.turtleX2screenX = jest.fn(x => x);
+        mockTurtle.turtleY2screenY = jest.fn(y => y);
+        painter.doForward(1000000);
+        expect(mockTurtle.turtles.activity.errorMsg).not.toHaveBeenCalled();
+        expect(mockTurtle.ctx.stroke).toHaveBeenCalled();
+    });
+
+    test("doForward with wrap OFF does not limit large step counts", () => {
+        painter.wrap = false;
+        mockTurtle.container.x = 795;
+        mockTurtle.orientation = 90;
+        mockTurtle.turtleX2screenX = jest.fn(x => x);
+        mockTurtle.turtleY2screenY = jest.fn(y => y);
+        painter.doForward(1e9);
+        expect(mockTurtle.turtles.activity.errorMsg).not.toHaveBeenCalled();
+        expect(mockTurtle.container.x).toBe(795 + 1e9);
+    });
+
     test("doForward with wrap OFF and out of bounds should stop at edge", () => {
         painter.wrap = false;
         mockTurtle.container.x = 795;
@@ -498,11 +753,15 @@ describe("Drawing - doForward", () => {
         expect(mockTurtle.container.x).toBe(startX + 20);
     });
 
-    test("doForward should trigger view media position updates if view exists", () => {
-        const mockView = { _updateMediaPositions: jest.fn() };
-        mockTurtle._view = mockView;
+    test("doForward repositions the turtle's media", () => {
+        mockTurtle._updateMediaPositions = jest.fn();
         painter.doForward(10);
-        expect(mockView._updateMediaPositions).toHaveBeenCalled();
+        expect(mockTurtle._updateMediaPositions).toHaveBeenCalled();
+    });
+
+    test("doForward does not throw when the turtle has no media hook", () => {
+        delete mockTurtle._updateMediaPositions;
+        expect(() => painter.doForward(10)).not.toThrow();
     });
 });
 
@@ -581,6 +840,45 @@ describe("Drawing - doArc", () => {
         painter.doArc(10, Infinity);
         expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalled();
     });
+
+    test("doArc should reject a very large positive angle instead of looping unbounded", () => {
+        const arcSpy = jest.spyOn(painter, "_doArcPart");
+        painter.doArc(9000000, 100);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalled();
+        expect(arcSpy).not.toHaveBeenCalled();
+    });
+
+    test("doArc should reject a very large negative angle instead of looping unbounded", () => {
+        const arcSpy = jest.spyOn(painter, "_doArcPart");
+        painter.doArc(-9000000, 100);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalled();
+        expect(arcSpy).not.toHaveBeenCalled();
+    });
+
+    test("doArc should reject an angle just past the cap and accept one just at it", () => {
+        const arcSpy = jest.spyOn(painter, "_doArcPart");
+        painter.doArc(45001, 100);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalled();
+        expect(arcSpy).not.toHaveBeenCalled();
+
+        mockTurtle.turtles.activity.errorMsg.mockClear();
+        painter.doArc(45000, 100);
+        expect(mockTurtle.turtles.activity.errorMsg).not.toHaveBeenCalled();
+        expect(arcSpy).toHaveBeenCalled();
+    });
+
+    test("doArc rejects an out-of-range angle regardless of caller, closing the embedded-playback gap", () => {
+        // embedded-graphics-scheduler.js re-reads an Arc block's angle from its
+        // block connections at note-playback time via logo.parseArg(), so a
+        // dynamic input (e.g. a random or box block) can hand doArc() a value
+        // that never went through ArcBlock.flow()'s own dispatch-time check.
+        // doArc() must reject a runaway angle on its own, independent of caller.
+        const arcSpy = jest.spyOn(painter, "_doArcPart");
+        const dynamicAngleFromPlayback = 9000000;
+        painter.doArc(dynamicAngleFromPlayback, 100);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalled();
+        expect(arcSpy).not.toHaveBeenCalled();
+    });
 });
 
 describe("Heading and orientation", () => {
@@ -618,15 +916,47 @@ describe("Heading and orientation", () => {
         expect(mockTurtle.container.rotation).toBe(180);
     });
 
-    test("doSetHeading should update cache when not blinking", () => {
+    test("doSetHeading should schedule canvas update and not update cache", () => {
         painter.doSetHeading(90);
-        expect(mockTurtle.updateCache).toHaveBeenCalled();
+        expect(mockTurtle.activity.refreshCanvas).toHaveBeenCalled();
+        expect(mockTurtle.updateCache).not.toHaveBeenCalled();
     });
 
-    test("doSetHeading should not update cache when blinking", () => {
-        mockTurtle.blinking.mockReturnValue(true);
-        painter.doSetHeading(90);
+    test("doRight should schedule canvas update and not update cache", () => {
+        painter.doRight(90);
+        expect(mockTurtle.activity.refreshCanvas).toHaveBeenCalled();
         expect(mockTurtle.updateCache).not.toHaveBeenCalled();
+    });
+
+    test.each([-1e20, 1e20, -1e300, -Number.MAX_VALUE])(
+        "doSetHeading(%s) returns a heading in [0, 360) without looping",
+        degrees => {
+            painter.doSetHeading(degrees);
+            expect(mockTurtle.orientation).toBeGreaterThanOrEqual(0);
+            expect(mockTurtle.orientation).toBeLessThan(360);
+        }
+    );
+
+    test.each([-1e20, 1e20, -1e300])(
+        "doRight(%s) returns a heading in [0, 360) without looping",
+        degrees => {
+            mockTurtle.orientation = 90;
+            painter.doRight(degrees);
+            expect(mockTurtle.orientation).toBeGreaterThanOrEqual(0);
+            expect(mockTurtle.orientation).toBeLessThan(360);
+        }
+    );
+
+    test.each([
+        [-90, 270],
+        [-360, 0],
+        [-450, 270],
+        [-1e9, 80],
+        [720, 0],
+        [-0.5, 359.5]
+    ])("doSetHeading(%s) normalizes to %s", (degrees, expected) => {
+        painter.doSetHeading(degrees);
+        expect(mockTurtle.orientation).toBeCloseTo(expected);
     });
 
     test("doSetHeading should handle NaN or Infinity gracefully", () => {
@@ -743,6 +1073,58 @@ describe("Bezier control points", () => {
         expect(painter.cp2x).toBe(200);
         expect(painter.cp2y).toBe(150);
     });
+
+    test("setControlPoint1 should accept dual arguments (x, y)", () => {
+        painter.setControlPoint1(120, 140);
+        expect(painter.cp1x).toBe(120);
+        expect(painter.cp1y).toBe(140);
+    });
+
+    test("setControlPoint2 should accept dual arguments (x, y)", () => {
+        painter.setControlPoint2(220, 240);
+        expect(painter.cp2x).toBe(220);
+        expect(painter.cp2y).toBe(240);
+    });
+
+    test.each([
+        ["array with NaN", () => painter.setControlPoint1([NaN, 50]), "cp1"],
+        ["separate args with NaN", () => painter.setControlPoint1(50, NaN), "cp1"],
+        ["array with null", () => painter.setControlPoint1([null, 50]), "cp1"],
+        ["empty array []", () => painter.setControlPoint1([]), "cp1"],
+        ["single-element array [10]", () => painter.setControlPoint1([10]), "cp1"],
+        ["omitted second arg", () => painter.setControlPoint1(10), "cp1"],
+        ["blank string arg", () => painter.setControlPoint1(["", 50]), "cp1"],
+        ["boolean arg", () => painter.setControlPoint1(true, 50), "cp1"],
+        ["array with Infinity (cp2)", () => painter.setControlPoint2([50, Infinity]), "cp2"],
+        [
+            "separate args with undefined (cp2)",
+            () => painter.setControlPoint2(undefined, 50),
+            "cp2"
+        ],
+        ["empty array [] (cp2)", () => painter.setControlPoint2([]), "cp2"],
+        ["single-element array [10] (cp2)", () => painter.setControlPoint2([10]), "cp2"],
+        ["omitted second arg (cp2)", () => painter.setControlPoint2(10), "cp2"],
+        ["whitespace string (cp2)", () => painter.setControlPoint2(50, "   "), "cp2"],
+        ["boolean arg (cp2)", () => painter.setControlPoint2(50, false), "cp2"]
+    ])(
+        "setControlPoint1 and setControlPoint2 reject %s and retain points",
+        (_label, invoke, target) => {
+            painter.setControlPoint1([10, 20]);
+            painter.setControlPoint2([30, 40]);
+            mockTurtle.turtles.activity.errorMsg.mockClear();
+
+            invoke();
+
+            expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+            if (target === "cp1") {
+                expect(painter.cp1x).toBe(10);
+                expect(painter.cp1y).toBe(20);
+            } else {
+                expect(painter.cp2x).toBe(30);
+                expect(painter.cp2y).toBe(40);
+            }
+        }
+    );
 });
 
 describe("Font setting", () => {
@@ -961,11 +1343,15 @@ describe("doSetXY operations", () => {
         expect(mockTurtle.ctx.beginPath).not.toHaveBeenCalled();
     });
 
-    test("doSetXY should trigger view update if view exists", () => {
-        const mockView = { _updateMediaPositions: jest.fn() };
-        mockTurtle._view = mockView;
+    test("doSetXY repositions the turtle's media", () => {
+        mockTurtle._updateMediaPositions = jest.fn();
         painter.doSetXY(100, 200);
-        expect(mockView._updateMediaPositions).toHaveBeenCalled();
+        expect(mockTurtle._updateMediaPositions).toHaveBeenCalled();
+    });
+
+    test("doSetXY does not throw when the turtle has no media hook", () => {
+        delete mockTurtle._updateMediaPositions;
+        expect(() => painter.doSetXY(100, 200)).not.toThrow();
     });
 
     test("doSetXY should handle NaN or Infinity gracefully", () => {
@@ -1034,6 +1420,34 @@ describe("doBezier, doClearMedia, doClear and doScrollXY", () => {
         expect(painter.svgOutput).toContain('<path d="M');
     });
 
+    test("doBezier starts a new path so the previous line is not stroked again", () => {
+        const ctx = mockTurtle.ctx;
+        painter.turtle.x = 20;
+        painter.turtle.y = 30;
+        painter.cp1x = 10;
+        painter.cp1y = 10;
+        painter.cp2x = 50;
+        painter.cp2y = 50;
+
+        painter.doBezier(100, 100);
+        expect(ctx.beginPath).toHaveBeenCalled();
+        expect(ctx.moveTo).toHaveBeenCalledWith(20, 30);
+        expect(ctx.beginPath.mock.invocationCallOrder[0]).toBeLessThan(
+            ctx.lineTo.mock.invocationCallOrder[0]
+        );
+        expect(ctx.closePath.mock.invocationCallOrder[0]).toBeGreaterThan(
+            ctx.stroke.mock.invocationCallOrder[0]
+        );
+    });
+
+    test("doBezier inside a fill keeps adding to the fill path", () => {
+        painter._fillState = true;
+        painter.doBezier(100, 100);
+        expect(mockTurtle.ctx.beginPath).not.toHaveBeenCalled();
+        expect(mockTurtle.ctx.closePath).not.toHaveBeenCalled();
+        expect(mockTurtle.ctx.stroke).toHaveBeenCalled();
+    });
+
     test("doBezier with penUp", () => {
         painter._penDown = false;
         painter.doBezier(100, 100);
@@ -1042,6 +1456,45 @@ describe("doBezier, doClearMedia, doClear and doScrollXY", () => {
         expect(mockTurtle.ctx.lineTo).not.toHaveBeenCalled();
         expect(mockTurtle.ctx.stroke).not.toHaveBeenCalled();
         expect(painter.svgOutput).toBe("");
+    });
+
+    test.each([
+        ["NaN x", [NaN, 50]],
+        ["NaN y", [50, NaN]],
+        ["Infinity x", [Infinity, 50]],
+        ["-Infinity y", [50, -Infinity]],
+        ["null x", [null, 50]],
+        ["undefined x", [undefined, 50]],
+        ["undefined y", [50, undefined]],
+        ["both omitted", []],
+        ["blank string", ["", 50]],
+        ["whitespace string", [50, "   "]],
+        ["boolean true", [true, 50]],
+        ["boolean false", [50, false]]
+    ])(
+        "doBezier rejects %s destination coordinates and preserves turtle position",
+        (_label, coords) => {
+            painter.turtle.x = 25;
+            painter.turtle.y = 35;
+            mockTurtle.turtles.activity.errorMsg.mockClear();
+
+            painter.doBezier(...coords);
+            expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+            expect(painter.turtle.x).toBe(25);
+            expect(painter.turtle.y).toBe(35);
+        }
+    );
+
+    test("doBezier rejects non-finite control points and preserves turtle position", () => {
+        painter.turtle.x = 10;
+        painter.turtle.y = 15;
+        painter.cp1x = NaN;
+        mockTurtle.turtles.activity.errorMsg.mockClear();
+
+        painter.doBezier(100, 100);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+        expect(painter.turtle.x).toBe(10);
+        expect(painter.turtle.y).toBe(15);
     });
 
     test("doClearMedia should return early if no media", () => {
@@ -1110,17 +1563,137 @@ describe("doBezier, doClearMedia, doClear and doScrollXY", () => {
 
         expect(painter.turtles.canvas1).toBeDefined();
         expect(turtle1.painter._processColor).toHaveBeenCalled();
-        expect(painter.turtles.gx).toBe(790); // 800 - 10
-        expect(painter.turtles.gy).toBe(580); // 600 - 20
+        expect(painter.turtles.gx).toBe(390); // (1600 - 800) / 2 - 10
+        expect(painter.turtles.gy).toBe(280); // (1200 - 600) / 2 - 20
         expect(mockTurtle.ctx.beginPath).toHaveBeenCalled();
         expect(mockTurtle.ctx.moveTo).toHaveBeenCalledWith(20, 40); // 10+10, 20+20
         expect(mockTurtle.ctx.lineTo).toHaveBeenCalledWith(10, 20);
         expect(mockTurtle.ctx.stroke).toHaveBeenCalled();
 
-        // Test scroll coordinates clamping to boundary bounds
+        // Past the edge of the buffer, the scroll recenters instead of stopping
         painter.doScrollXY(1000, 1000);
+        expect(painter.turtles.gx).toBe(400);
+        expect(painter.turtles.gy).toBe(300);
+    });
+
+    test("doScrollXY with negative values keeps the read inside the scroll buffer", () => {
+        // The buffer gets its own context, so its reads are not mixed up with the turtle canvas
+        const bufferImage = { width: 800, height: 600, data: [] };
+        const bufferCtx = {
+            rect: jest.fn(),
+            fill: jest.fn(),
+            clearRect: jest.fn(),
+            putImageData: jest.fn(),
+            getImageData: jest.fn(() => bufferImage)
+        };
+        HTMLCanvasElement.prototype.getContext.mockReturnValueOnce(bufferCtx);
+
+        painter.doScrollXY(-100, -100);
+        expect(painter.turtles.c1ctx).toBe(bufferCtx);
+        expect(painter.turtles.canvas1.width).toBe(1600);
+        expect(painter.turtles.canvas1.height).toBe(1200);
+        expect(bufferCtx.getImageData).toHaveBeenLastCalledWith(500, 400, 800, 600);
+        expect(mockTurtle.ctx.putImageData).toHaveBeenLastCalledWith(bufferImage, 0, 0);
+
+        painter.doScrollXY(-1000, -1000);
+        expect(bufferCtx.getImageData).toHaveBeenLastCalledWith(400, 300, 800, 600);
+    });
+
+    test("doScrollXY keeps scrolling past the edge of the scroll buffer", () => {
+        const bufferCtx = {
+            rect: jest.fn(),
+            fill: jest.fn(),
+            clearRect: jest.fn(),
+            putImageData: jest.fn(),
+            getImageData: jest.fn((x, y, width, height) => ({ width, height, data: [] }))
+        };
+        HTMLCanvasElement.prototype.getContext.mockReturnValueOnce(bufferCtx);
+
+        for (let i = 0; i < 40; i++) {
+            painter.doScrollXY(10, 0);
+        }
         expect(painter.turtles.gx).toBe(0);
-        expect(painter.turtles.gy).toBe(0);
+        expect(bufferCtx.clearRect).not.toHaveBeenCalled();
+
+        // The next scroll would leave the buffer: its contents move 410 px right,
+        // so the drawing keeps moving and the view is back in the middle
+        bufferCtx.getImageData.mockClear();
+        painter.doScrollXY(10, 0);
+        const [bufferImage, viewImage] = bufferCtx.getImageData.mock.results.map(r => r.value);
+        expect(bufferCtx.getImageData.mock.calls).toEqual([
+            [0, 0, 1600, 1200],
+            [400, 300, 800, 600]
+        ]);
+        expect(bufferCtx.clearRect).toHaveBeenCalledWith(0, 0, 1600, 1200);
+        expect(bufferCtx.putImageData).toHaveBeenLastCalledWith(bufferImage, 410, 0);
+        expect(mockTurtle.ctx.putImageData).toHaveBeenLastCalledWith(viewImage, 0, 0);
+        expect(painter.turtles.gx).toBe(400);
+        expect(painter.turtles.gy).toBe(300);
+
+        painter.doScrollXY(10, 0);
+        expect(painter.turtles.gx).toBe(390);
+    });
+
+    test("doScrollXY recenters only the axis that leaves the buffer and keeps fractions", () => {
+        const bufferCtx = {
+            rect: jest.fn(),
+            fill: jest.fn(),
+            clearRect: jest.fn(),
+            putImageData: jest.fn(),
+            getImageData: jest.fn((x, y, width, height) => ({ width, height, data: [] }))
+        };
+        HTMLCanvasElement.prototype.getContext.mockReturnValueOnce(bufferCtx);
+
+        // A half-pixel vertical scroll, then a horizontal scroll past the edge
+        painter.doScrollXY(0, 0.5);
+        expect(painter.turtles.gy).toBe(299.5);
+        painter.doScrollXY(400.5, 0);
+
+        // x moves back by whole pixels and keeps its half pixel; y does not move
+        expect(bufferCtx.putImageData).toHaveBeenLastCalledWith(expect.anything(), 401, 0);
+        expect(painter.turtles.gx).toBe(400.5);
+        expect(painter.turtles.gy).toBe(299.5);
+        expect(bufferCtx.getImageData).toHaveBeenLastCalledWith(400.5, 299.5, 800, 600);
+    });
+
+    test("doClear with resetPosition moves the scroll back to the middle of the buffer", () => {
+        painter.doScrollXY(-300, -200);
+        expect(painter.turtles.gx).toBe(700);
+
+        painter.doClear(false, false, true);
+        expect(painter.turtles.gx).toBe(400);
+        expect(painter.turtles.gy).toBe(300);
+    });
+
+    test("doScrollXY creates the scroll buffer with willReadFrequently", () => {
+        painter.doScrollXY(10, 20);
+        expect(HTMLCanvasElement.prototype.getContext).toHaveBeenCalledWith("2d", {
+            willReadFrequently: true
+        });
+    });
+
+    test.each([
+        ["NaN dx", [NaN, 10]],
+        ["NaN dy", [10, NaN]],
+        ["Infinity dx", [Infinity, 10]],
+        ["-Infinity dy", [10, -Infinity]],
+        ["null dx", [null, 10]],
+        ["undefined dx", [undefined, 10]],
+        ["undefined dy", [10, undefined]],
+        ["both omitted", []],
+        ["blank string", ["", 10]],
+        ["whitespace string", [10, "   "]],
+        ["boolean true", [true, 10]],
+        ["boolean false", [10, false]]
+    ])("doScrollXY rejects %s inputs and avoids mutating scroll offsets", (_label, coords) => {
+        painter.turtles.gx = 400;
+        painter.turtles.gy = 300;
+        mockTurtle.turtles.activity.errorMsg.mockClear();
+
+        painter.doScrollXY(...coords);
+        expect(mockTurtle.turtles.activity.errorMsg).toHaveBeenCalledWith(NANERRORMSG);
+        expect(painter.turtles.gx).toBe(400);
+        expect(painter.turtles.gy).toBe(300);
     });
 });
 
@@ -1301,5 +1874,107 @@ describe("Additional Robustness & Missing Coverage Tests", () => {
         painter._hollowState = true;
         painter._arc(0, 0, 0, 0, 100, 200, 10, 0, Math.PI, false, false);
         expect(mockTurtle.ctx.lineCap).toBe("round");
+    });
+});
+
+describe("Canvas color representation (regression: turtle colors lost on Run)", () => {
+    // The mocks at the top of this file stub getMunsellColor() and hex2rgb()
+    // with constant return values, which hides any format mismatch between the
+    // code that writes _canvasColor and the code that reads it. These tests
+    // deliberately restore the real implementations.
+    const realUtils = require("../utils/utils-logic.js");
+    let painter;
+    let mockTurtle;
+    let savedHex2rgb;
+    let savedGetMunsellColor;
+
+    // The real getMunsellColor(20, 50, 100) from js/utils/munsell.js.
+    const MUNSELL_HEX = "#b06d00";
+
+    beforeEach(() => {
+        savedHex2rgb = global.hex2rgb;
+        savedGetMunsellColor = global.getMunsellColor;
+        global.hex2rgb = realUtils.hex2rgb;
+        global.getMunsellColor = jest.fn(() => MUNSELL_HEX);
+
+        setupRafMock();
+        mockTurtle = createMockTurtle();
+        painter = new Painter(mockTurtle);
+    });
+
+    afterEach(() => {
+        global.hex2rgb = savedHex2rgb;
+        global.getMunsellColor = savedGetMunsellColor;
+        teardownRafMock();
+        jest.clearAllMocks();
+    });
+
+    test("the default pen color draws as red, not black", () => {
+        painter._processColor();
+
+        expect(mockTurtle.ctx.strokeStyle).toBe("rgba(255,0,49,1)");
+    });
+
+    test("drawing after doClear keeps the turtle's color instead of going black", () => {
+        // This is the Run path: the toolbar clears every turtle before running,
+        // and every stroke afterwards came out black.
+        painter.turtles.c1ctx = { beginPath: jest.fn(), clearRect: jest.fn() };
+        painter.doClear(true, false, false);
+
+        painter._processColor();
+
+        expect(mockTurtle.ctx.strokeStyle).toBe("rgba(176,109,0,1)");
+        expect(mockTurtle.ctx.strokeStyle).not.toBe("rgba(0,0,0,1)");
+        expect(mockTurtle.ctx.fillStyle).toBe("rgba(176,109,0,1)");
+    });
+
+    test("doClear leaves _canvasColor in the same hex form the doSet* methods use", () => {
+        painter.turtles.c1ctx = { beginPath: jest.fn(), clearRect: jest.fn() };
+        painter.doClear(true, false, false);
+
+        expect(painter._canvasColor).toBe(MUNSELL_HEX);
+    });
+
+    test("_processColor applies the pen alpha to a hex canvas color", () => {
+        painter._canvasColor = MUNSELL_HEX;
+        painter._canvasAlpha = 0.5;
+
+        painter._processColor();
+
+        expect(mockTurtle.ctx.strokeStyle).toBe("rgba(176,109,0,0.5)");
+    });
+
+    test("_processColor tolerates an rgba canvas color and still applies the alpha", () => {
+        painter._canvasColor = "rgba(176,109,0,1)";
+        painter._canvasAlpha = 0.25;
+
+        painter._processColor();
+
+        expect(mockTurtle.ctx.strokeStyle).toBe("rgba(176,109,0,0.25)");
+    });
+
+    test("closeSVG emits a well-formed rgb() color from a hex canvas color", () => {
+        painter._canvasColor = MUNSELL_HEX;
+        painter._canvasAlpha = 1;
+        painter._svgPath = true;
+        painter._fillState = true;
+        painter.svgOutput = "M 0,0 ";
+
+        painter.closeSVG();
+
+        expect(painter.svgOutput).toContain("fill:rgb(176,109,0);");
+        expect(painter.svgOutput).toContain("stroke:rgb(176,109,0);");
+    });
+
+    test("closeSVG still handles an rgba canvas color", () => {
+        painter._canvasColor = "rgba(176,109,0,1)";
+        painter._canvasAlpha = 1;
+        painter._svgPath = true;
+        painter._fillState = false;
+        painter.svgOutput = "M 0,0 ";
+
+        painter.closeSVG();
+
+        expect(painter.svgOutput).toContain("stroke:rgb(176,109,0);");
     });
 });

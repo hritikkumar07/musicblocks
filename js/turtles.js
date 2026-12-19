@@ -99,10 +99,8 @@ class Turtles {
      */
     add(startBlock, infoDict) {
         if (startBlock !== null) {
-            // console.debug("adding a new turtle " + startBlock.name);
             if (startBlock.value !== this.getTurtleCount()) {
                 startBlock.value = this.getTurtleCount();
-                // console.debug("turtle #" + startBlock.value);
             }
         }
 
@@ -119,6 +117,26 @@ class Turtles {
 
         // Instantiate a new Turtle object
         const turtle = new Turtle(this.activity, id, turtleName, this, startBlock);
+        // The companion that plays a mouse's "on every beat" action follows
+        // that mouse (which already points to the index it is about to get).
+        // Otherwise, a mouse saved as muted loads muted, and a mouse added
+        // while another one is soloed is muted, so the solo goes on.
+        let owner = null;
+        for (let j = 0; j < this.getTurtleCount(); j++) {
+            if (this.getTurtle(j).companionTurtle === this.getTurtleCount()) {
+                owner = this.getTurtle(j);
+                break;
+            }
+        }
+        const soloed = this._soloTurtle;
+        if (owner) {
+            turtle.muted = owner.muted;
+        } else if (
+            (blkInfoAvailable && infoDict["muted"] === true) ||
+            (soloed && !soloed.inTrash && this.turtleList.includes(soloed))
+        ) {
+            this._mute(turtle, true);
+        }
 
         // Add turtle model properties and store color index for turtle
         this.addTurtleStageProps(turtle, blkInfoAvailable, infoDict);
@@ -162,7 +180,6 @@ class Turtles {
             };
 
             turtlesStage.dispatchEvent("CursorDown" + turtle.id);
-            // console.debug("--> [CursorDown " + turtle.name + "]");
 
             turtle.container.removeAllEventListeners("pressmove");
             turtle.container.on("pressmove", event => {
@@ -179,24 +196,23 @@ class Turtles {
         });
 
         turtle.container.on("pressup", () => {
-            // console.debug("--> [CursorUp " + turtle.name + "]");
             turtlesStage.dispatchEvent("CursorUp" + turtle.id);
         });
 
         turtle.container.on("click", () => {
             // If turtles listen for clicks then they can be used as buttons
-            // console.debug("--> [click " + turtle.name + "]");
             turtlesStage.dispatchEvent("click" + turtle.id);
         });
 
         turtle.container.on("mouseover", () => {
-            // console.debug("--> [mouseover " + turtle.name + "]");
             turtlesStage.dispatchEvent("CursorOver" + turtle.id);
 
-            if (turtle.running) {
+            if (turtle.running || turtle._isHovered) {
                 return;
             }
 
+            turtle._isHovered = true;
+            turtle._baseScale = turtle.container.scaleX;
             turtle.container.scaleX *= 1.2;
             turtle.container.scaleY = turtle.container.scaleX;
             turtle.container.scale = turtle.container.scaleX;
@@ -204,16 +220,18 @@ class Turtles {
         });
 
         turtle.container.on("mouseout", () => {
-            // console.debug("--> [mouseout " + turtle.name + "]");
             turtlesStage.dispatchEvent("CursorOut" + turtle.id);
 
-            if (turtle.running) {
+            if (!turtle._isHovered) {
                 return;
             }
 
-            turtle.container.scaleX /= 1.2;
-            turtle.container.scaleY = turtle.container.scaleX;
-            turtle.container.scale = turtle.container.scaleX;
+            turtle._isHovered = false;
+            const targetScale =
+                turtle._baseScale !== undefined ? turtle._baseScale : turtle.container.scaleX / 1.2;
+            turtle.container.scaleX = targetScale;
+            turtle.container.scaleY = targetScale;
+            turtle.container.scale = targetScale;
             this.activity.refreshCanvas();
         });
 
@@ -232,9 +250,86 @@ class Turtles {
         for (let i = 0; i < this.getTurtleCount(); i++) {
             const turtle = this.getTurtle(i);
             turtle.running = false;
+            // Stop's clearAll() cancels managed timers, including a pending blink's
+            // "show the turtle again", so restore visibility explicitly.
+            turtle.stopBlink();
         }
 
         this.activity.refreshCanvas();
+    }
+
+    /**
+     * Mutes or unmutes a mouse. A muted mouse still runs and keeps time, so it
+     * stays in step with the others, but its notes and drums are not heard.
+     * Its Start block is drawn faded.
+     *
+     * @param {Object} turtle - Turtle object
+     * @param {Boolean} muted
+     * @returns {void}
+     */
+    setMuted(turtle, muted) {
+        this._mute(turtle, muted);
+        // Muting by hand ends a solo, so the next Solo solos again.
+        this._soloTurtle = null;
+    }
+
+    /**
+     * @private
+     * @param {Object} turtle - Turtle object
+     * @param {Boolean} muted
+     * @returns {void}
+     */
+    _mute(turtle, muted) {
+        turtle.muted = muted;
+        // The companion that plays this mouse's "on every beat" action follows
+        // it. Read the list directly, since getTurtle() throws for a bad index.
+        const companion = this.turtleList?.[turtle.companionTurtle];
+        if (companion) {
+            companion.muted = muted;
+        }
+        const startBlock = turtle.startBlock;
+        if (startBlock?.container && ["start", "drum"].includes(startBlock.name)) {
+            startBlock.container.alpha = muted ? 0.5 : 1;
+        }
+        this.activity.refreshCanvas();
+    }
+
+    /**
+     * @private
+     * @param {Object} turtle - Turtle object
+     * @returns {Boolean} Whether this is the companion that plays another
+     *     mouse's "on every beat" action.
+     */
+    _isCompanion(turtle) {
+        const index = this.turtleList.indexOf(turtle);
+        return index !== -1 && this.turtleList.some(other => other.companionTurtle === index);
+    }
+
+    /**
+     * @param {Object} turtle - Turtle object
+     * @returns {Boolean} Whether this mouse was soloed and nothing was muted by hand since.
+     */
+    isSoloed(turtle) {
+        return this._soloTurtle === turtle;
+    }
+
+    /**
+     * Solo: hears only this mouse by muting every other one. Soloing the same
+     * mouse again unmutes them all.
+     *
+     * @param {Object} turtle - Turtle object
+     * @returns {void}
+     */
+    toggleSolo(turtle) {
+        const unsolo = this.isSoloed(turtle);
+        this._mute(turtle, false);
+        // Companions are muted and unmuted with their mouse.
+        for (const other of this.turtleList) {
+            if (other !== turtle && !other.inTrash && !this._isCompanion(other)) {
+                this._mute(other, !unsolo);
+            }
+        }
+        this._soloTurtle = unsolo ? null : turtle;
     }
 
     // ================================ MODEL =================================
@@ -486,6 +581,18 @@ Turtles.TurtlesModel = class {
                     if (child) {
                         turtlesStage.removeChild(child);
                     }
+                }
+            }
+
+            for (const remainingTurtle of this._turtleList) {
+                if (remainingTurtle === turtle || remainingTurtle.companionTurtle === undefined) {
+                    continue;
+                }
+
+                if (remainingTurtle.companionTurtle === index) {
+                    delete remainingTurtle.companionTurtle;
+                } else if (remainingTurtle.companionTurtle > index) {
+                    remainingTurtle.companionTurtle -= 1;
                 }
             }
 
@@ -879,6 +986,7 @@ Turtles.TurtlesView = class {
      */
     makeBackground(setCollapsed) {
         const activity = this.activity;
+        const getTopButtonY = () => 70 + LEADING + 6 + activity.toolbarHeight;
 
         const _doCollapse = setCollapsed === undefined ? false : setCollapsed;
 
@@ -893,11 +1001,6 @@ Turtles.TurtlesView = class {
             canvas.style.backgroundColor = this._backgroundColor;
         }
 
-        // Also update body background if available
-        if (typeof document !== "undefined") {
-            document.body.style.backgroundColor = this._backgroundColor;
-        }
-
         const turtlesStage = this.stage;
         // We put the buttons on the stage so they will be on top
 
@@ -910,8 +1013,7 @@ Turtles.TurtlesView = class {
             makeKeyboardAccessible(container, object.label || object.name || "Canvas button");
             if (typeof container.addEventListener === "function") {
                 container.addEventListener("keydown", event => {
-                    const isEscape =
-                        event.key === "Escape" || event.key === "Esc" || event.keyCode === 27;
+                    const isEscape = event.key === "Escape" || event.key === "Esc";
                     if (!isEscape) return;
 
                     event.preventDefault();
@@ -984,6 +1086,26 @@ Turtles.TurtlesView = class {
         };
 
         /**
+         * Hides the auxiliary toolbar and refreshes widget window geometry.
+         *
+         * @returns {void}
+         */
+        const __hideAuxToolbar = () => {
+            const auxToolbar = docById("aux-toolbar");
+
+            if (auxToolbar.style.display !== "block") return;
+
+            const menuIcon = docById("menu");
+            auxToolbar.style.display = "none";
+            menuIcon.textContent = "menu";
+            docById("toggleAuxBtn").classList.remove("blue", "darken-1");
+
+            if (window.widgetWindows && typeof window.widgetWindows._handleResize === "function") {
+                window.widgetWindows._handleResize();
+            }
+        };
+
+        /**
          * Toggles visibility of menu and grids.
          * Scales down all 'turtles' in turtleList.
          * Removes the stage and adds it back at the top.
@@ -1025,7 +1147,7 @@ Turtles.TurtlesView = class {
                     label: _("Grid")
                 },
                 this._w - 10 - 3 * 55,
-                70 + LEADING + 6
+                getTopButtonY()
             );
             const that = this;
             this.gridButton.onclick = () => {
@@ -1042,7 +1164,7 @@ Turtles.TurtlesView = class {
                     label: _("Clear")
                 },
                 this._w - 5 - 2 * 55,
-                70 + LEADING + 6
+                getTopButtonY()
             );
 
             // Assign click listener to the Clear button
@@ -1063,18 +1185,11 @@ Turtles.TurtlesView = class {
                     label: _("Collapse")
                 },
                 this._w - 55,
-                70 + LEADING + 6
+                getTopButtonY()
             );
 
             this._collapseButton.onclick = () => {
-                // If the aux toolbar is open, close it.
-                const auxToolbar = docById("aux-toolbar");
-                if (auxToolbar.style.display === "block") {
-                    const menuIcon = docById("menu");
-                    auxToolbar.style.display = "none";
-                    menuIcon.textContent = "menu";
-                    docById("toggleAuxBtn").classList.remove("blue", "darken-1");
-                }
+                __hideAuxToolbar();
                 this._expandButton.style.visibility = "visible";
                 this._collapseButton.style.visibility = "hidden";
                 this.activity.helpfulWheelItems.forEach(ele => {
@@ -1091,13 +1206,7 @@ Turtles.TurtlesView = class {
         };
 
         this.collapse = () => {
-            const auxToolbar = docById("aux-toolbar");
-            if (auxToolbar.style.display === "block") {
-                const menuIcon = docById("menu");
-                auxToolbar.style.display = "none";
-                menuIcon.textContent = "menu";
-                docById("toggleAuxBtn").classList.remove("blue", "darken-1");
-            }
+            __hideAuxToolbar();
 
             this._expandButton.style.visibility = "visible";
             this._collapseButton.style.visibility = "hidden";
@@ -1130,7 +1239,7 @@ Turtles.TurtlesView = class {
                     label: _("Expand")
                 },
                 this._w - 55,
-                70 + LEADING + 6
+                getTopButtonY()
             );
             if (this._expandButton !== null) {
                 this._expandButton.style.visibility = "hidden";
@@ -1142,14 +1251,7 @@ Turtles.TurtlesView = class {
         };
 
         this.expand = () => {
-            // If the aux toolbar is open, close it.
-            const auxToolbar = docById("aux-toolbar");
-            if (auxToolbar.style.display === "block") {
-                const menuIcon = docById("menu");
-                auxToolbar.style.display = "none";
-                menuIcon.textContent = "menu";
-                docById("toggleAuxBtn").classList.remove("blue", "darken-1");
-            }
+            __hideAuxToolbar();
             this.hideMenu();
             this.setStageScale(1.0);
             this._expandedBoundary.visible = true;
@@ -1260,6 +1362,7 @@ Turtles.TurtlesView = class {
             // Calculate new SVG container dimensions
             // const dx = newCanvasWidth - 20;
             // const dy = newCanvasHeight - 55 - LEADING;
+            this.activity.refreshCanvas();
         };
 
         const __makeBoundary2 = () => {

@@ -22,7 +22,7 @@
  * Private members' names begin with underscore '_".
  */
 
-/* global docById, MusicBlocks, hljs, CodeJar, JSGenerate, JS_API, pubsub */
+/* global docById, MusicBlocks, hljs, CodeJar, JSGenerate, JS_API, pubsub, _, announceToScreenReader */
 
 /* exported JSEditor */
 
@@ -34,6 +34,7 @@ class JSEditor {
         this.activity = activity;
         this.isOpen = true;
         this._showingHelp = false;
+        this._tooltips = [];
 
         this.widgetWindow = window.widgetWindows.windowFor(
             this,
@@ -43,6 +44,7 @@ class JSEditor {
         this.widgetWindow.clear();
         this.widgetWindow.show();
         this.widgetWindow.setPosition(160, 132);
+        announceToScreenReader(_("JavaScript Editor opened"));
 
         /** topmost DOM container for the widget contents */
         this._editor = document.createElement("div");
@@ -53,6 +55,8 @@ class JSEditor {
         this._code = null;
         /** actual code backup up when help is shown */
         this._codeBck = null;
+        /** trashsignal listener registered while converting code to blocks */
+        this._trashSignalListener = null;
 
         // setup editor window styles
         this._currentStyle = 0;
@@ -185,7 +189,9 @@ class JSEditor {
                 this._markErrorAtPosition(editor, error.pos, error.message);
             }
 
-            JSEditor.logConsole(`Syntax Error at position ${error.pos}: ${error.message}`);
+            JSEditor.logConsole(
+                _("Syntax Error at position %s:").replace("%s", error.pos) + ` ${error.message}`
+            );
         }
     }
 
@@ -246,33 +252,68 @@ class JSEditor {
     }
 
     /**
-     * Marks an error span in the editor with a simple approach
+     * Marks an error span in the editor by wrapping the error range inside
+     * the existing DOM tree. Unlike the previous approach that replaced the
+     * entire editor content with plain text (destroying hljs highlighting),
+     * this walks the text nodes with a TreeWalker and only wraps the
+     * overlapping portions, preserving all syntax-highlighting spans.
+     *
      * @param {HTMLElement} editor - the editor element
-     * @param {Number} start - the start position of the error
-     * @param {Number} end - the end position of the error
-     * @param {String} message - the error message
+     * @param {Number} start - the start character position of the error
+     * @param {Number} end - the end character position of the error
+     * @param {String} message - the error message (shown as tooltip)
      * @returns {void}
      */
     _markErrorSpan(editor, start, end, message) {
-        const text = editor.textContent;
-        const errorText = text.substring(start, end);
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, null);
+        let charOffset = 0;
+        let node;
+        const nodesToWrap = [];
 
-        const beforeError = text.substring(0, start);
-        const afterError = text.substring(end);
+        // Collect all text nodes that overlap with the error range [start, end)
+        while ((node = walker.nextNode())) {
+            const nodeStart = charOffset;
+            const nodeEnd = charOffset + node.textContent.length;
 
-        const highlightedContent = document.createDocumentFragment();
-        highlightedContent.appendChild(document.createTextNode(beforeError));
+            if (nodeEnd > start && nodeStart < end) {
+                nodesToWrap.push({
+                    node,
+                    overlapStart: Math.max(0, start - nodeStart),
+                    overlapEnd: Math.min(node.textContent.length, end - nodeStart)
+                });
+            }
 
-        const errorSpan = document.createElement("span");
-        errorSpan.className = "error";
-        errorSpan.title = String(message);
-        errorSpan.textContent = errorText;
-        highlightedContent.appendChild(errorSpan);
+            charOffset = nodeEnd;
+            if (charOffset >= end) break;
+        }
 
-        highlightedContent.appendChild(document.createTextNode(afterError));
+        // Process in reverse order so earlier node positions remain valid
+        for (let i = nodesToWrap.length - 1; i >= 0; i--) {
+            const { node: textNode, overlapStart, overlapEnd } = nodesToWrap[i];
+            const content = textNode.textContent;
 
-        editor.textContent = "";
-        editor.appendChild(highlightedContent);
+            const beforeText = content.substring(0, overlapStart);
+            const errorText = content.substring(overlapStart, overlapEnd);
+            const afterText = content.substring(overlapEnd);
+
+            const fragment = document.createDocumentFragment();
+
+            if (beforeText) {
+                fragment.appendChild(document.createTextNode(beforeText));
+            }
+
+            const errorSpan = document.createElement("span");
+            errorSpan.className = "error";
+            errorSpan.title = String(message);
+            errorSpan.textContent = errorText;
+            fragment.appendChild(errorSpan);
+
+            if (afterText) {
+                fragment.appendChild(document.createTextNode(afterText));
+            }
+
+            textNode.parentNode.replaceChild(fragment, textNode);
+        }
     }
 
     /**
@@ -292,6 +333,12 @@ class JSEditor {
             // Each open() adds a fresh set of theme <link> elements to
             // document.head (see constructor); remove this instance's set
             // on close so repeated open/close cycles don't leak them.
+            if (this._tooltips) {
+                for (const tooltipBox of this._tooltips) {
+                    tooltipBox.remove();
+                }
+                this._tooltips = null;
+            }
             if (this._styles) {
                 for (const link of this._styles) {
                     link.remove();
@@ -299,6 +346,7 @@ class JSEditor {
                 this._styles = null;
             }
             this.isOpen = false;
+            announceToScreenReader(_("JavaScript Editor closed"));
             defaultOnClose();
         };
 
@@ -316,7 +364,7 @@ class JSEditor {
         this._editor.style.flexDirection = "column";
 
         const menubar = document.createElement("div");
-        menubar.style.width = "100%";
+        menubar.classList.add("mb-w-full");
         menubar.style.height = "3rem";
         menubar.style.display = "flex";
         menubar.style.flexDirection = "row";
@@ -331,13 +379,16 @@ class JSEditor {
         menuLeft.style.justifyContent = "end";
         menuLeft.style.alignItems = "center";
 
-        function generateTooltip(targetButton, tooltipText, positionOfTooltip = "bottom") {
+        const generateTooltip = (targetButton, tooltipText, positionOfTooltip = "bottom") => {
             const tooltipBox = document.createElement("div");
             const tooltip = document.createElement("div");
 
             tooltipBox.appendChild(tooltip);
 
             document.body.appendChild(tooltipBox);
+            if (this._tooltips) {
+                this._tooltips.push(tooltipBox);
+            }
 
             targetButton.addEventListener("mouseover", () => {
                 const rect = targetButton.getBoundingClientRect();
@@ -372,7 +423,7 @@ class JSEditor {
             });
 
             return tooltip;
-        }
+        };
 
         const helpBtn = document.createElement("span");
         helpBtn.id = "js_editor_help_btn";
@@ -453,7 +504,7 @@ class JSEditor {
 
         const editorContainer = document.createElement("div");
         editorContainer.id = "editor_container";
-        editorContainer.style.width = "100%";
+        editorContainer.classList.add("mb-w-full");
         editorContainer.style.flex = "2 1 auto";
         editorContainer.style.position = "relative";
         editorContainer.style.background = "#1e88e5";
@@ -498,14 +549,14 @@ class JSEditor {
         debugButtons.style.lineHeight = "20px";
         debugButtons.style.background = "rgba(255, 255, 255, 0.05)";
         debugButtons.style.color = "rgba(255, 255, 255, 0.5)";
-        debugButtons.style.textAlign = "center";
+        debugButtons.classList.add("mb-text-center");
         debugButtons.style.pointerEvents = "none";
         editorContainer.appendChild(debugButtons);
 
         const codebox = document.createElement("div");
         codebox.classList.add("editor");
         codebox.classList.add("language-javascript");
-        codebox.style.width = "100%";
+        codebox.classList.add("mb-w-full");
         codebox.style.height = "100%";
         codebox.style.position = "absolute";
         codebox.style.top = "0";
@@ -524,7 +575,7 @@ class JSEditor {
 
         const divider = document.createElement("div");
         divider.id = "editor_divider";
-        divider.style.width = "100%";
+        divider.classList.add("mb-w-full");
         divider.style.height = "5px";
         divider.style.cursor = "row-resize";
         divider.style.background = "gray";
@@ -533,7 +584,7 @@ class JSEditor {
 
         const consolelabel = document.createElement("div");
         consolelabel.id = "console_label";
-        consolelabel.style.width = "100%";
+        consolelabel.classList.add("mb-w-full");
         consolelabel.style.flex = "0 0 auto";
         consolelabel.style.boxSizing = "border-box";
         consolelabel.style.borderTop = "1px solid gray";
@@ -547,7 +598,7 @@ class JSEditor {
         consolelabel.style.background = "white";
         consolelabel.style.display = "flex";
         consolelabel.style.justifyContent = "space-between";
-        consolelabel.textContent = "\u00a0\u00a0\u00a0\u00a0CONSOLE";
+        consolelabel.textContent = "\u00a0\u00a0\u00a0\u00a0" + _("CONSOLE");
         this._editor.appendChild(consolelabel);
 
         const arrowBtn = document.createElement("span");
@@ -565,7 +616,7 @@ class JSEditor {
 
         const editorconsole = document.createElement("div");
         editorconsole.id = "editorConsole";
-        editorconsole.style.width = "100%";
+        editorconsole.classList.add("mb-w-full");
         editorconsole.style.flex = "1 1 auto";
         editorconsole.style.overflow = "auto";
         editorconsole.style.boxSizing = "border-box";
@@ -950,22 +1001,22 @@ class JSEditor {
         try {
             acorn.parse(this._code, { ecmaVersion: 2020 });
         } catch (e) {
-            JSEditor.logConsole(`Syntax Error: ${e.message}`, "red");
+            JSEditor.logConsole(_("Syntax Error:") + ` ${e.message}`, "red");
             return;
         }
 
         try {
             await this._codeToBlocks();
-            JSEditor.logConsole("Code executed successfully!", "green");
+            JSEditor.logConsole(_("Code executed successfully!"), "green");
 
             const playNativeBtn = docById("play");
             if (playNativeBtn) {
                 playNativeBtn.click();
             }
         } catch (e) {
-            JSEditor.logConsole(`Sandbox Error: ${e.message}`, "maroon");
+            JSEditor.logConsole(_("Sandbox Error:") + ` ${e.message}`, "maroon");
             if (e.stack) {
-                JSEditor.logConsole(`Stack trace: ${e.stack}`, "maroon");
+                JSEditor.logConsole(_("Stack trace:") + ` ${e.stack}`, "maroon");
             }
         }
     }
@@ -987,6 +1038,26 @@ class JSEditor {
                 }
             }
 
+            if (
+                !window.ast2blocklist_config &&
+                typeof window !== "undefined" &&
+                typeof window.require === "function"
+            ) {
+                try {
+                    await new Promise((resolve, reject) => {
+                        window.require(
+                            ["activity/js-export/ast2blocks.config"],
+                            () => {
+                                resolve(window.ast2blocklist_config);
+                            },
+                            reject
+                        );
+                    });
+                } catch {
+                    window.ast2blocklist_config_failed = true;
+                }
+            }
+
             if (!window.ast2blocklist_config) {
                 throw new Error(
                     window.ast2blocklist_config_failed
@@ -999,6 +1070,9 @@ class JSEditor {
 
             let ast = acorn.parse(this._code, { ecmaVersion: 2020 });
             let blockList = AST2BlockList.toBlockList(ast, window.ast2blocklist_config);
+            if (!blockList || blockList.length === 0) {
+                throw new Error(_("No valid blocks could be generated from the code."));
+            }
             const activity = this.activity;
             // Wait for blocks to be trashed, loaded, and fully processed
             // before returning. loadNewBlocks processes blocks in async
@@ -1013,9 +1087,17 @@ class JSEditor {
 
                 const __listener = () => {
                     activity.blocks.loadNewBlocks(blockList);
-                    activity.stage.removeAllEventListeners("trashsignal");
+                    activity.stage.removeEventListener("trashsignal", __listener, false);
+                    this._trashSignalListener = null;
                 };
-                activity.stage.removeAllEventListeners("trashsignal");
+                if (this._trashSignalListener) {
+                    activity.stage.removeEventListener(
+                        "trashsignal",
+                        this._trashSignalListener,
+                        false
+                    );
+                }
+                this._trashSignalListener = __listener;
                 activity.stage.addEventListener("trashsignal", __listener, false);
                 // Clear the canvas but leave the JS editor open
                 activity.sendAllToTrash(false, false, false);
@@ -1134,15 +1216,17 @@ class JSEditor {
      */
     _addDebuggerToLine(lineNumber) {
         const lines = this._code.split("\n");
-        const insertIndex = lineNumber - 1;
+        if (lineNumber < 0 || lineNumber >= lines.length || !lines[lineNumber]) {
+            return;
+        }
 
         // Check if the line ends with '{' or ';'
-        const currentLine = lines[insertIndex].trim();
+        const currentLine = lines[lineNumber].trim();
         if (!currentLine.endsWith("{") && !currentLine.endsWith(";")) {
             JSEditor.logConsole(
-                `Cannot add breakpoint to line ${
-                    lineNumber + 1
-                }. Breakpoints can only be added after lines ending with '{' or ';'`,
+                _(
+                    "Cannot add breakpoint to line %s. Breakpoints can only be added after lines ending with '{' or ';'"
+                ).replace("%s", lineNumber + 1),
                 "red"
             );
             return;
@@ -1150,13 +1234,13 @@ class JSEditor {
 
         // Prevent adding two breakpoints right next to each other
         if (
-            (lines[insertIndex] && lines[insertIndex].trim() === "debugger;") ||
-            (lines[insertIndex + 1] && lines[insertIndex + 1].trim() === "debugger;")
+            (lines[lineNumber] && lines[lineNumber].trim() === "debugger;") ||
+            (lines[lineNumber + 1] && lines[lineNumber + 1].trim() === "debugger;")
         ) {
             JSEditor.logConsole(
-                `Cannot add breakpoint to line ${
-                    lineNumber + 1
-                } because there is already a breakpoint on an adjacent line.`,
+                _(
+                    "Cannot add breakpoint to line %s because there is already a breakpoint on an adjacent line."
+                ).replace("%s", lineNumber + 1),
                 "red"
             );
             return;
@@ -1164,10 +1248,10 @@ class JSEditor {
 
         let indent = "";
         let extraIndent = "";
-        if (insertIndex >= 0 && lines[insertIndex]) {
-            const match = lines[insertIndex].match(/^(\s*)/);
+        if (lines[lineNumber]) {
+            const match = lines[lineNumber].match(/^(\s*)/);
             if (match) indent = match[1];
-            if (lines[insertIndex].trim().endsWith("{")) {
+            if (lines[lineNumber].trim().endsWith("{")) {
                 extraIndent = "\t";
             }
         } else if (lines.length > 0) {
@@ -1175,11 +1259,11 @@ class JSEditor {
             if (match) indent = match[1];
         }
         // Insert debugger statement after the specified line, with matching indentation
-        lines.splice(insertIndex + 1, 0, indent + extraIndent + "debugger;");
+        lines.splice(lineNumber + 1, 0, indent + extraIndent + "debugger;");
         this._code = lines.join("\n");
         this._jar.updateCode(this._code);
         this._setLinesCount(this._code);
-        JSEditor.logConsole(`Debugger added to line ${lineNumber + 1}`, "green");
+        JSEditor.logConsole(_("Debugger added to line %s").replace("%s", lineNumber + 1), "green");
     }
 
     /**
@@ -1191,14 +1275,21 @@ class JSEditor {
     _removeDebuggerFromLine(lineNumber) {
         // Allow removing breakpoints at any time
         const lines = this._code.split("\n");
-        const currentLine = lines[lineNumber].trim();
-        if (currentLine === "debugger;") {
-            lines.splice(lineNumber, 1);
+        if (lineNumber < 0 || lineNumber >= lines.length || !lines[lineNumber]) {
+            return;
         }
+        const currentLine = lines[lineNumber].trim();
+        if (currentLine !== "debugger;") {
+            return;
+        }
+        lines.splice(lineNumber, 1);
         this._code = lines.join("\n");
         this._jar.updateCode(this._code);
         this._setLinesCount(this._code);
-        JSEditor.logConsole(`Debugger removed from line ${lineNumber + 1}`, "orange");
+        JSEditor.logConsole(
+            _("Debugger removed from line %s").replace("%s", lineNumber + 1),
+            "orange"
+        );
     }
 
     /**
@@ -1292,7 +1383,7 @@ class JSEditor {
     _triggerStatusWindow() {
         // Check if status window is already open
         if (window.widgetWindows.isOpen("status")) {
-            JSEditor.logConsole("Status window is already open.", "blue");
+            JSEditor.logConsole(_("Status window is already open."), "blue");
             return;
         }
 
@@ -1304,7 +1395,7 @@ class JSEditor {
         // this.activity.logo.statusFields = [];
         this.activity.logo.inStatusMatrix = true;
 
-        JSEditor.logConsole("Status window opened.", "green");
+        JSEditor.logConsole(_("Status window opened."), "green");
     }
 }
 

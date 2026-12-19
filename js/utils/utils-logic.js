@@ -21,7 +21,8 @@
    deepClone, fileBasename, fileExt, hex2rgb, hexToRGB, isSafeUrl, isUnsafeObjectKey, last,
    mixedNumber, nearestBeat, oneHundredToFraction, rationalSum, rgbToHex,
    safeSVG, safeJSONParse, toFixed2, toTitleCase, unescapeHTML, escapeHTML,
-   rationalToFraction, GCD, LCD, resolveObject, clampNumber, isValidHex, safeNumber, toArray, formatSeconds
+   rationalToFraction, GCD, LCD, toFraction, isInt, resolveObject, clampNumber, isValidHex,
+   safeNumber, toArray, formatSeconds
 */
 
 /**
@@ -58,7 +59,7 @@ var deepClone = obj => {
     if (Array.isArray(obj)) return obj.map(item => deepClone(item));
     const cloned = {};
     for (const key in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, key)) {
+        if (Object.prototype.hasOwnProperty.call(obj, key) && !isUnsafeObjectKey(key)) {
             cloned[key] = deepClone(obj[key]);
         }
     }
@@ -69,7 +70,7 @@ var deepClone = obj => {
  * Extracts the file extension from a filename or URL.
  */
 var fileExt = file => {
-    if (file === null) {
+    if (typeof file !== "string") {
         return "";
     }
 
@@ -85,7 +86,7 @@ var fileExt = file => {
  * Extracts the base name (filename without extension) from a filename or URL.
  */
 var fileBasename = file => {
-    if (file === null) {
+    if (typeof file !== "string") {
         return "";
     }
 
@@ -199,7 +200,8 @@ var RESERVED_OBJECT_KEYS = ["__proto__", "constructor", "prototype"];
 /**
  * Checks whether a key is unsafe to assign onto a plain object.
  */
-var isUnsafeObjectKey = key => RESERVED_OBJECT_KEYS.includes(key);
+var isUnsafeObjectKey = key =>
+    key !== null && key !== undefined && RESERVED_OBJECT_KEYS.includes(String(key));
 
 /**
  * Formats a number to at most two decimal places.
@@ -207,10 +209,13 @@ var isUnsafeObjectKey = key => RESERVED_OBJECT_KEYS.includes(key);
  */
 var toFixed2 = n => {
     if (typeof n !== "number") return n;
-    const s = n.toString();
-    const decimalIndex = s.indexOf(".");
-    if (decimalIndex === -1) return s;
-    return n.toFixed(2).replace(/\.?0+$/, "");
+    // Integers are shown as they are. Everything else is rounded, including values
+    // whose toString() has no "." because it is in exponent form: a turtle at x = 0
+    // after a quarter turn holds 6.1e-15, which used to be shown as "6.123...e-15".
+    if (Number.isInteger(n)) return n.toString();
+    const s = n.toFixed(2).replace(/\.?0+$/, "");
+    // A small negative value rounds to "-0.00", which should read as 0.
+    return s === "-0" ? "0" : s;
 };
 
 /**
@@ -235,80 +240,169 @@ var LCD = (a, b) => {
 };
 
 /**
+ * Convert a floating-point number to its approximate fractional representation.
+ * @function
+ * @param {number} d - The floating-point number.
+ * @returns {Array} An array containing the numerator and denominator of the fraction.
+ */
+var toFraction = d => {
+    // Convert float to its approximate fractional representation.
+    if (d === 0) return [0, 2];
+    if (isNaN(d) || !isFinite(d)) return [0, 1];
+
+    const sign = Math.sign(d);
+    const tolerance = 1e-7;
+    const maxDenominator = 20000;
+
+    let h0 = 0;
+    let h1 = 1;
+    let k0 = 1;
+    let k1 = 0;
+    let b = Math.abs(d);
+
+    let iterations = 0;
+    const maxIterations = 50;
+
+    while (iterations++ < maxIterations) {
+        const a = Math.floor(b);
+        const h2 = a * h1 + h0;
+        const k2 = a * k1 + k0;
+
+        if (k2 > maxDenominator) {
+            break;
+        }
+
+        h0 = h1;
+        h1 = h2;
+        k0 = k1;
+        k1 = k2;
+
+        const diff = b - a;
+        if (Math.abs(Math.abs(d) - h1 / k1) <= tolerance || Math.abs(diff) < 1e-12) {
+            break;
+        }
+
+        b = 1 / diff;
+    }
+
+    if (h1 === 0 || k1 === 0) {
+        h1 = 1;
+        k1 = maxDenominator;
+    }
+
+    return [sign * h1, k1];
+};
+
+/**
+ * Check if a value is an integer.
+ * @function
+ * @param {*} value - The value to check.
+ * @returns {boolean} True if the value is an integer, false otherwise.
+ */
+var isInt = value => {
+    return !isNaN(parseFloat(value)) && Number.isInteger(Number(value));
+};
+
+/**
  * Convert float to its approximate fractional representation.
+ *
+ * Returns a reduced [numerator, denominator] pair with a positive denominator.
+ * Uses continued fraction expansion to converge in logarithmic steps rather than
+ * linear brute-force stepping.
  */
 function rationalToFraction(d) {
     if (d === 0 || isNaN(d) || !isFinite(d)) {
         return [0, 1];
     }
 
-    let invert;
-    if (d > 1) {
-        invert = true;
-        d = 1 / d;
-    } else {
-        invert = false;
-    }
+    const sign = Math.sign(d);
+    d = Math.abs(d);
 
-    let df = 1.0;
-    let top = 1;
+    const tolerance = 1e-7;
+    const maxDenominator = 20000;
+
+    let h0 = 0;
+    let h1 = 1;
+    let k0 = 1;
+    let k1 = 0;
+    let b = d;
+
     let iterations = 0;
-    const maxIterations = 10000;
-    let bot = 1;
+    const maxIterations = 50;
 
-    while (Math.abs(df - d) > 0.00000001 && iterations < maxIterations) {
-        if (df < d) {
-            top += 1;
-        } else {
-            bot += 1;
-            top = Math.round(d * bot);
+    while (iterations++ < maxIterations) {
+        const a = Math.floor(b);
+        const h2 = a * h1 + h0;
+        const k2 = a * k1 + k0;
+
+        if (k2 > maxDenominator) {
+            break;
         }
 
-        df = top / bot;
-        iterations++;
+        h0 = h1;
+        h1 = h2;
+        k0 = k1;
+        k1 = k2;
+
+        const diff = b - a;
+        if (Math.abs(d - h1 / k1) <= tolerance || Math.abs(diff) < 1e-12) {
+            break;
+        }
+
+        b = 1 / diff;
     }
 
-    if (iterations === maxIterations) {
-        return [top, bot];
+    if (k1 === 0 || h1 === 0) {
+        h1 = 1;
+        k1 = maxDenominator;
     }
 
-    if (bot === 0 || top === 0) {
-        return [0, 1];
-    }
+    // Reduce the result so it comes back in standard musical subdivision form.
+    const divisor = GCD(h1, k1);
+    const top = h1 / divisor;
+    const bot = k1 / divisor;
 
-    if (invert) {
-        return [bot, top];
-    } else {
-        return [top, bot];
-    }
+    return [sign * top, bot];
 }
 
 /**
  * Converts a number to a mixed fraction string.
+ *
+ * The whole and fractional parts are taken from the magnitude and the sign is
+ * carried on the front, so -1.5 reads as "-1 1/2". Working straight off the
+ * signed value instead would floor -1.5 to -2 and render "-2 1/2", which reads
+ * as -2.5.
  */
 var mixedNumber = d => {
-    if (typeof d === "number") {
-        const floor = Math.floor(d);
-        if (d > floor) {
-            const obj = rationalToFraction(d - floor);
-            if (floor === 0) {
-                return obj[0] + "/" + obj[1];
+    if (typeof d !== "number") {
+        return d;
+    }
+
+    if (!Number.isFinite(d)) {
+        return String(d);
+    }
+
+    const sign = d < 0 ? "-" : "";
+    const magnitude = Math.abs(d);
+    const floor = Math.floor(magnitude);
+
+    if (magnitude > floor) {
+        const obj = rationalToFraction(magnitude - floor);
+        if (floor === 0) {
+            return sign + obj[0] + "/" + obj[1];
+        } else {
+            if (obj[0] === 1 && obj[1] === 1) {
+                return sign + (floor + 1).toString();
             } else {
-                if (obj[0] === 1 && obj[1] === 1) {
-                    return (floor + 1).toString();
+                if (obj[1] > 99) {
+                    return sign + magnitude.toFixed(2);
                 } else {
-                    if (obj[1] > 99) {
-                        return d.toFixed(2);
-                    } else {
-                        return floor + " " + obj[0] + "/" + obj[1];
-                    }
+                    return sign + floor + " " + obj[0] + "/" + obj[1];
                 }
             }
-        } else if (floor === d) {
-            return d.toString() + "/1";
         }
-    } else {
-        return d;
+    } else if (floor === magnitude) {
+        return sign + magnitude.toString() + "/1";
     }
 };
 
@@ -326,10 +420,10 @@ var rationalSum = (a, b) => {
         a.length < 2 ||
         !Array.isArray(b) ||
         b.length < 2 ||
-        typeof a[0] !== "number" ||
-        typeof a[1] !== "number" ||
-        typeof b[0] !== "number" ||
-        typeof b[1] !== "number"
+        !Number.isFinite(a[0]) ||
+        !Number.isFinite(a[1]) ||
+        !Number.isFinite(b[0]) ||
+        !Number.isFinite(b[1])
     ) {
         if (typeof console !== "undefined") {
             console.warn("Invalid input passed to rationalSum:", a, b);
@@ -381,6 +475,9 @@ var rationalSum = (a, b) => {
  * Finds the nearest beat for a given fraction.
  */
 var nearestBeat = (d, b) => {
+    if (typeof b !== "number" || b <= 0 || !Number.isFinite(b) || !Number.isFinite(d)) {
+        return [0, typeof b === "number" && Number.isFinite(b) && b > 0 ? b : 0];
+    }
     let sum = 1 / (2 * b);
     let count = 0;
     const dd = d / 100;
@@ -593,7 +690,7 @@ var toArray = val => {
  * @returns {string} Formatted duration string e.g. "02:05" or "01:01:05", defaulting to "00:00" for invalid inputs
  */
 var formatSeconds = seconds => {
-    if (seconds === null || seconds === undefined) return "00:00";
+    if (typeof seconds !== "number" && typeof seconds !== "string") return "00:00";
     const num = Number(seconds);
     if (!Number.isFinite(num) || num < 0) return "00:00";
 
@@ -614,7 +711,11 @@ var formatSeconds = seconds => {
  * Converts RGB values to a hexadecimal color code.
  */
 var rgbToHex = (r, g, b) => {
-    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+    const toByte = val => Math.round(clampNumber(val, 0, 255, 0));
+    const safeR = toByte(r);
+    const safeG = toByte(g);
+    const safeB = toByte(b);
+    return "#" + ((1 << 24) + (safeR << 16) + (safeG << 8) + safeB).toString(16).slice(1);
 };
 
 /**
@@ -721,6 +822,8 @@ var UtilsLogic = {
     rationalToFraction,
     GCD,
     LCD,
+    toFraction,
+    isInt,
     mixedNumber,
     rationalSum,
     nearestBeat,

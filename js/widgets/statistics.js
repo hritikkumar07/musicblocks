@@ -13,7 +13,7 @@
    global
 
    docById, analyzeProject, runAnalytics, scoreToChartData,
-   getChartOptions
+   getChartOptions, _, announceToScreenReader
  */
 
 /* exported StatsWindow */
@@ -27,17 +27,25 @@ class StatsWindow {
         this.activity = activity;
         this.isOpen = true;
         this._inFlight = false;
+        this._chart = null;
 
         this.widgetWindow = window.widgetWindows.windowFor(this, "stats", "stats");
         this.widgetWindow.clear();
         this.widgetWindow.show();
+        announceToScreenReader(_("Statistics opened"));
         this.widgetWindow.addButton("reload.svg", 32, _("Refresh")).onclick = () => {
             this.refresh();
         };
         this.widgetWindow.onclose = () => {
             this.isOpen = false;
+            if (this._chart) {
+                this.activity.loading = false;
+                document.body.style.cursor = "default";
+            }
+            this._destroyChart();
             this._inFlight = false;
             this.activity.blocks.showBlocks();
+            announceToScreenReader(_("Statistics closed"));
             this.widgetWindow.destroy();
             this.activity.logo.statsWindow = null;
         };
@@ -59,14 +67,27 @@ class StatsWindow {
         }
 
         this.widgetWindow.onmaximize = () => {
-            this.widgetWindow.getWidgetBody().textContent = "";
+            const body = this.widgetWindow.getWidgetBody();
+            body.textContent = "";
+
             if (this.widgetWindow.isMaximized()) {
-                this.widgetWindow.getWidgetBody().style.display = "flex";
-                this.widgetWindow.getWidgetBody().style.justifyContent = "space-between";
-                this.widgetWindow.getWidgetBody().style.padding = "0px 2vw";
+                body.style.display = "flex";
+                body.style.justifyContent = "space-between";
+                body.style.alignItems = "flex-start";
+                body.style.flexWrap = "wrap";
+                body.style.gap = "16px";
+                body.style.padding = "0px 2vw";
+                body.style.overflow = "auto";
             } else {
-                this.widgetWindow.getWidgetBody().style.padding = "0px";
+                body.style.display = "";
+                body.style.justifyContent = "";
+                body.style.alignItems = "";
+                body.style.flexWrap = "";
+                body.style.gap = "";
+                body.style.overflow = "";
+                body.style.padding = "0px";
             }
+
             this.doAnalytics();
         };
         this.widgetWindow.sendToCenter();
@@ -78,7 +99,7 @@ class StatsWindow {
      * @returns {void}
      */
     refresh() {
-        if (this._inFlight) {
+        if (!this.isOpen || this._inFlight) {
             return;
         }
         this._inFlight = true;
@@ -94,6 +115,16 @@ class StatsWindow {
                     this._inFlight = false;
                     console.error("Failed to load Chart.js:", err);
                 });
+        }
+    }
+
+    /** Release the temporary chart and cancel its pending animation. */
+    _destroyChart() {
+        const chart = this._chart;
+        this._chart = null;
+        if (chart) {
+            chart.stop();
+            chart.destroy();
         }
     }
 
@@ -122,34 +153,77 @@ class StatsWindow {
      * @returns {void}
      */
     doAnalytics() {
+        const __releaseBusyState = () => {
+            this.activity.loading = false;
+            document.body.style.cursor = "default";
+            this._inFlight = false;
+        };
+
+        if (!this.isOpen) {
+            this._inFlight = false;
+            return;
+        }
+        this._destroyChart();
         this.activity.blocks.activeBlock = null;
         const myChart = docById("myChart");
+        const ctx = myChart ? myChart.getContext("2d") : null;
+        if (!myChart || !ctx) {
+            console.error("Statistics canvas or 2D context is unavailable");
+            __releaseBusyState();
+            return;
+        }
 
-        const ctx = myChart.getContext("2d");
         this.activity.loading = true;
         document.body.style.cursor = "wait";
 
         let myRadarChart = null;
-        const scores = analyzeProject(this.activity);
-        runAnalytics(this.activity);
-        const data = scoreToChartData(scores);
+
         const __callback = () => {
-            const imageData = myRadarChart.toBase64Image();
-            const img = new Image();
-            img.src = imageData;
-            if (this.widgetWindow.isMaximized()) {
-                img.width = this.widgetWindow.getWidgetFrame().getBoundingClientRect().height - 80;
-            } else {
-                img.width = 200;
+            if (!this.isOpen || this._chart !== myRadarChart) {
+                return;
             }
-            this.widgetWindow.getWidgetBody().appendChild(img);
-            this.activity.blocks.hideBlocks();
-            this.activity.showBlocksAfterRun = false;
-            document.body.style.cursor = "default";
-            this._inFlight = false;
+
+            try {
+                const imageData = myRadarChart.toBase64Image();
+                const img = new Image();
+                img.src = imageData;
+
+                if (this.widgetWindow.isMaximized()) {
+                    img.width =
+                        this.widgetWindow.getWidgetFrame().getBoundingClientRect().height - 80;
+                } else {
+                    img.width = 200;
+                }
+
+                img.style.maxWidth = "100%";
+                img.style.height = "auto";
+                img.style.minWidth = "0";
+                img.style.objectFit = "contain";
+
+                this.widgetWindow.getWidgetBody().appendChild(img);
+                this.activity.blocks.hideBlocks();
+                this.activity.showBlocksAfterRun = false;
+            } finally {
+                this._destroyChart();
+                __releaseBusyState();
+            }
         };
-        const options = getChartOptions(__callback);
-        myRadarChart = new window.Chart(ctx).Radar(data, options);
+
+        // Only the analysis and chart construction are guarded: those are the
+        // steps that consume project data and can throw on a malformed or
+        // oversized project, and they are the only ones that run while the busy
+        // state is set.
+        try {
+            const scores = analyzeProject(this.activity);
+            runAnalytics(this.activity);
+            const data = scoreToChartData(scores);
+            const options = getChartOptions(__callback);
+            this._chart = myRadarChart = new window.Chart(ctx).Radar(data, options);
+        } catch (err) {
+            console.error("Statistics analysis failed:", err);
+            __releaseBusyState();
+            return;
+        }
 
         this.jsonObject = document.createElement("ul");
         this.jsonObject.style.float = "left";
@@ -162,19 +236,24 @@ class StatsWindow {
      * @returns {void}
      */
     displayInfo(stats) {
+        if (!this.isOpen || !this.jsonObject || !stats) {
+            return;
+        }
         const lowestNote = stats["lowestNote"];
         const highestNote = stats["highestNote"];
-        const lowestNoteLabel = lowestNote
-            ? `${lowestNote[0]},${(lowestNote[2] + 0.5).toFixed(0)}Hz`
-            : "N/A";
-        const highestNoteLabel = highestNote
-            ? `${highestNote[0]},${(highestNote[2] + 0.5).toFixed(0)}Hz`
-            : "N/A";
+        const lowestNoteLabel =
+            lowestNote && Number.isFinite(lowestNote[2])
+                ? `${lowestNote[0]},${lowestNote[2].toFixed(0)}Hz`
+                : "N/A";
+        const highestNoteLabel =
+            highestNote && Number.isFinite(highestNote[2])
+                ? `${highestNote[0]},${highestNote[2].toFixed(0)}Hz`
+                : "N/A";
         const items = [
             ["duples", stats["duples"]],
             ["triplets", stats["triplets"]],
             ["quintuplets", stats["quintuplets"]],
-            ["pitch names", Array.from(stats["pitchNames"]).join(", ")],
+            ["pitch names", stats["pitchNames"] ? Array.from(stats["pitchNames"]).join(", ") : ""],
             ["number of notes", stats["numberOfNotes"]],
             ["lowest note", lowestNoteLabel],
             ["highest note", highestNoteLabel],

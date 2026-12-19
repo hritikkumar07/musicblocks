@@ -22,7 +22,7 @@
 /*
    global
 
-   Singer, DEFAULTDRUM, DRUMNAMES, last, DEFAULTVOLUME, MusicBlocks,
+   Singer, DEFAULTDRUM, DRUMNAMES, DRUM_ALIASES, last, DEFAULTVOLUME, MusicBlocks,
    Mouse, NOISENAMES, _
 */
 
@@ -35,7 +35,7 @@
     js/utils/synthutils.js
         DRUMNAMES, NOISENAMES
     js/utils/musicutils.js
-        DEFAULTDRUM
+        DEFAULTDRUM, DRUM_ALIASES
     js/logo.js/
         DEFAULTVOLUME
     js/js-export/export.js
@@ -43,6 +43,10 @@
 */
 
 /* exported setupDrumActions */
+
+const FALLBACK_DRUM_ALIASES = Object.assign(Object.create(null), {
+    floortomtom: "floor tom"
+});
 
 /**
  * Sets up all the methods related to different actions for each block in Drum palette.
@@ -58,13 +62,34 @@ function setupDrumActions(activity) {
          * @returns {String}
          */
         static GetDrumname(drum) {
-            if (drum.slice(0, 4) === "http") return drum;
+            if (typeof drum !== "string") return DEFAULTDRUM;
+            const trimmed = drum.trim();
+            if (trimmed.slice(0, 4) === "http") return trimmed;
 
-            for (const [, value] of Object.entries(DRUMNAMES)) {
-                if (value[0] === drum) {
-                    return value[1];
-                } else if (value[1] === drum) {
-                    return drum;
+            const rawTarget = trimmed.toLowerCase();
+            if (!rawTarget) return DEFAULTDRUM;
+            const rawNoSpaces = rawTarget.replace(/\s+/g, "");
+            const aliases =
+                typeof DRUM_ALIASES === "object" && DRUM_ALIASES !== null
+                    ? DRUM_ALIASES
+                    : FALLBACK_DRUM_ALIASES;
+            const target = aliases[rawNoSpaces] || rawTarget;
+            const targetNoSpaces = target.replace(/\s+/g, "");
+
+            if (typeof DRUMNAMES === "object" && DRUMNAMES !== null) {
+                for (const [, value] of Object.entries(DRUMNAMES)) {
+                    if (!value) continue;
+                    const localized = typeof value[0] === "string" ? value[0].toLowerCase() : "";
+                    const english = typeof value[1] === "string" ? value[1].toLowerCase() : "";
+                    if (
+                        localized === target ||
+                        english === target ||
+                        (targetNoSpaces &&
+                            (localized.replace(/\s+/g, "") === targetNoSpaces ||
+                                english.replace(/\s+/g, "") === targetNoSpaces))
+                    ) {
+                        return value[1];
+                    }
                 }
             }
 
@@ -88,12 +113,13 @@ function setupDrumActions(activity) {
                 drumname = last(tur.singer.drumStyle);
             }
 
+            // A drum gets its volume entry the first time it plays, inside a Note or on its own.
+            if (tur.singer.synthVolume[drumname] === undefined) {
+                Singer.VolumeActions.initSynthVolume(drumname, DEFAULTVOLUME, turtle);
+            }
+
             if (tur.singer.inNoteBlock.length > 0) {
                 tur.singer.noteDrums[last(tur.singer.inNoteBlock)].push(drumname);
-                if (tur.singer.synthVolume[drumname] === undefined) {
-                    tur.singer.synthVolume[drumname] = [DEFAULTVOLUME];
-                    tur.singer.crescendoInitialVolume[drumname] = [DEFAULTVOLUME];
-                }
             } else {
                 // Play a stand-alone drum block as a quarter note.
                 activity.logo.clearNoteParams(tur, blk, []);
@@ -102,8 +128,12 @@ function setupDrumActions(activity) {
 
                 const noteBeatValue = 4;
 
-                const __callback = () =>
-                    tur.singer.inNoteBlock.splice(tur.singer.inNoteBlock.indexOf(blk), 1);
+                const __callback = () => {
+                    const idx = tur.singer.inNoteBlock.indexOf(blk);
+                    if (idx !== -1) {
+                        tur.singer.inNoteBlock.splice(idx, 1);
+                    }
+                };
 
                 Singer.processNote(activity, noteBeatValue, false, blk, turtle, __callback);
             }
@@ -119,14 +149,7 @@ function setupDrumActions(activity) {
          * @param {Number} blk - corresponding Block object in blocks.blockList
          */
         static setDrum(drum, turtle, blk) {
-            let drumname = DEFAULTDRUM;
-            for (const d in DRUMNAMES) {
-                if (DRUMNAMES[d][0] === drum) {
-                    drumname = DRUMNAMES[d][1];
-                } else if (DRUMNAMES[d][1] === drum) {
-                    drumname = drum;
-                }
-            }
+            const drumname = Singer.DrumActions.GetDrumname(drum);
 
             const tur = activity.turtles.ithTurtle(turtle);
 
@@ -139,7 +162,7 @@ function setupDrumActions(activity) {
             // mapping that happens to exist when this clamp closes.
             const pitchDrumTableSnapshot = { ...tur.singer.pitchDrumTable };
 
-            const listenerName = "_setdrum_" + turtle;
+            const listenerName = "_setdrum_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -173,14 +196,7 @@ function setupDrumActions(activity) {
          * @param {Number} blk - corresponding Block object in blocks.blockList
          */
         static mapPitchToDrum(drum, turtle, blk) {
-            let drumname = DEFAULTDRUM;
-            for (const d in DRUMNAMES) {
-                if (DRUMNAMES[d][0] === drum) {
-                    drumname = DRUMNAMES[d][1];
-                } else if (DRUMNAMES[d][1] === drum) {
-                    drumname = drum;
-                }
-            }
+            const drumname = Singer.DrumActions.GetDrumname(drum);
 
             const tur = activity.turtles.ithTurtle(turtle);
 
@@ -212,16 +228,71 @@ function setupDrumActions(activity) {
          * @param {Number} blk - corresponding Block index in blocks.blockList
          */
         static playNoise(noise, turtle, blk) {
-            let noisename = noise;
-            for (const n in NOISENAMES) {
-                if (NOISENAMES[n][0] === noise) {
-                    noisename = NOISENAMES[n][1];
-                    break;
-                } else if (NOISENAMES[n][1] === noise) {
-                    noisename = noise;
-                    break;
+            if (typeof noise !== "string") return;
+            const trimmed = noise.trim();
+            if (!trimmed) return;
+            const target = trimmed.toLowerCase();
+            const targetNoSpaces = target.replace(/\s+/g, "");
+
+            // A noise sample can be loaded from a URL, just as a drum can. Only the
+            // scheme is lower-cased; the rest of the URL is case-sensitive.
+            let noisename = null;
+            const schemeMatch = /^(https?):\/\//i.exec(trimmed);
+            if (schemeMatch) {
+                // Validate the whole value, so a malformed URL such as "http://?"
+                // is ignored instead of stored as a broken sample.
+                try {
+                    if (new URL(trimmed).hostname) {
+                        noisename =
+                            schemeMatch[1].toLowerCase() + trimmed.slice(schemeMatch[1].length);
+                    }
+                } catch {
+                    // Not a valid URL; ignore the value.
                 }
             }
+
+            if (!noisename && typeof NOISENAMES === "object" && NOISENAMES !== null) {
+                for (const [, value] of Object.entries(NOISENAMES)) {
+                    if (!value) continue;
+                    const localized =
+                        typeof value[0] === "string" ? value[0].trim().toLowerCase() : "";
+                    const english =
+                        typeof value[1] === "string" ? value[1].trim().toLowerCase() : "";
+                    const localizedNoSpaces = localized.replace(/\s+/g, "");
+                    const englishNoSpaces = english.replace(/\s+/g, "");
+                    if (
+                        localized === target ||
+                        english === target ||
+                        (targetNoSpaces &&
+                            (localizedNoSpaces === targetNoSpaces ||
+                                englishNoSpaces === targetNoSpaces)) ||
+                        (localized &&
+                            (localized.startsWith(target + " ") ||
+                                localized.endsWith(" " + target))) ||
+                        (english &&
+                            (english.startsWith(target + " ") || english.endsWith(" " + target)))
+                    ) {
+                        noisename = value[1];
+                        break;
+                    }
+                }
+            }
+
+            if (!noisename) {
+                const colorMap = {
+                    white: "noise1",
+                    whitenoise: "noise1",
+                    brown: "noise2",
+                    brownnoise: "noise2",
+                    pink: "noise3",
+                    pinknoise: "noise3"
+                };
+                if (colorMap[target] || colorMap[targetNoSpaces]) {
+                    noisename = colorMap[target] || colorMap[targetNoSpaces];
+                }
+            }
+
+            if (!noisename) return;
 
             const tur = activity.turtles.ithTurtle(turtle);
 
@@ -229,8 +300,7 @@ function setupDrumActions(activity) {
                 // Add the noise sound as if it were a drum
                 tur.singer.noteDrums[last(tur.singer.inNoteBlock)].push(noisename);
                 if (tur.singer.synthVolume[noisename] === undefined) {
-                    tur.singer.synthVolume[noisename] = [DEFAULTVOLUME];
-                    tur.singer.crescendoInitialVolume[noisename] = [DEFAULTVOLUME];
+                    Singer.VolumeActions.initSynthVolume(noisename, DEFAULTVOLUME, turtle);
                 }
                 tur.singer.noteBeatValues[last(tur.singer.inNoteBlock)].push(tur.singer.beatFactor);
 

@@ -58,7 +58,7 @@ describe("StringHelper", () => {
             helperObj.init();
 
             const elem = document.getElementById("logo-container");
-            expect(elem.textContent).toBe("InitialPlanet");
+            expect(elem.textContent).toBe("InitialGit Planet");
         });
 
         it("should init and set attribute if property is provided", () => {
@@ -142,28 +142,54 @@ describe("StringHelper", () => {
                 document.body.innerHTML = '<div id="logo-container"></div>';
                 helper.init();
                 const elem = document.getElementById("logo-container");
-                expect(elem.textContent).toBe("Planet");
+                expect(elem.textContent).toBe("Git Planet");
             });
 
             it("should append to existing textContent", () => {
                 document.body.innerHTML = '<div id="logo-container">Prefix</div>';
                 helper.init();
                 const elem = document.getElementById("logo-container");
-                expect(elem.textContent).toBe("PrefixPlanet");
+                expect(elem.textContent).toBe("PrefixGit Planet");
             });
 
-            it("should set placeholder attribute for search input", () => {
-                document.body.innerHTML = '<input id="global-search" />';
+            it("should set translated placeholders for project search inputs", () => {
+                document.body.innerHTML = `
+                    <input id="local-search" />
+                    <input id="global-search" />
+                `;
+
                 helper.init();
-                const elem = document.getElementById("global-search");
-                expect(elem.getAttribute("placeholder")).toBe("Search for a project");
+
+                expect(document.getElementById("local-search").getAttribute("placeholder")).toBe(
+                    "Search for projects"
+                );
+                expect(document.getElementById("global-search").getAttribute("placeholder")).toBe(
+                    "Search for projects"
+                );
+            });
+
+            it("should set accessible labels for project search inputs", () => {
+                document.body.innerHTML = `
+                    <input id="local-search" />
+                    <input id="global-search" />
+                `;
+
+                helper.init();
+
+                expect(document.getElementById("local-search").getAttribute("aria-label")).toBe(
+                    "Search for projects"
+                );
+
+                expect(document.getElementById("global-search").getAttribute("aria-label")).toBe(
+                    "Search for projects"
+                );
             });
 
             it("should handle a mix of present and missing elements", () => {
                 document.body.innerHTML =
                     '<div id="logo-container"></div><div id="localtitle"></div>';
                 helper.init();
-                expect(document.getElementById("logo-container").textContent).toBe("Planet");
+                expect(document.getElementById("logo-container").textContent).toBe("Git Planet");
                 expect(document.getElementById("localtitle").textContent).toBe("My Projects");
             });
 
@@ -229,11 +255,17 @@ describe("StringHelper", () => {
             it("should render sort option labels as plain text", () => {
                 document.body.innerHTML =
                     '<div id="option-recent"></div>' +
+                    '<div id="option-created"></div>' +
                     '<div id="option-liked"></div>' +
                     '<div id="option-downloaded"></div>' +
                     '<div id="option-alphabetical"></div>';
                 helper.init();
-                expect(document.getElementById("option-recent").textContent).toBe("Most recent");
+                expect(document.getElementById("option-recent").textContent).toBe(
+                    "Recently updated"
+                );
+                expect(document.getElementById("option-created").textContent).toBe(
+                    "Recently created"
+                );
                 expect(document.getElementById("option-liked").textContent).toBe("Most liked");
                 expect(document.getElementById("option-downloaded").textContent).toBe(
                     "Most downloaded"

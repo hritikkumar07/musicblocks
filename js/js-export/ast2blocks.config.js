@@ -24,6 +24,7 @@ window.ast2blocklist_config = {
                 "/": "divide",
                 "%": "mod",
                 "==": "equal",
+                "===": "equal",
                 "!=": "not_equal_to",
                 "<": "less",
                 ">": "greater",
@@ -87,6 +88,66 @@ window.ast2blocklist_config = {
             name_map: { getValue: "getDict2" }
         },
         {
+            comment: "Notes played block",
+            ast: {
+                identifiers: [
+                    { property: "type", value: "AwaitExpression" },
+                    { property: "argument.type", value: "CallExpression" },
+                    { property: "argument.callee.type", value: "MemberExpression" },
+                    { property: "argument.callee.property.name", value: "getNotesPlayed" },
+                    { property: "argument.arguments", size: 1 }
+                ],
+                name_property: "argument.callee.property.name",
+                argument_properties: ["argument.arguments[0]"]
+            },
+            name_map: { getNotesPlayed: "elapsednotes2" }
+        },
+        {
+            comment: "Number to pitch block",
+            ast: {
+                identifiers: [
+                    { property: "type", value: "AwaitExpression" },
+                    { property: "argument.type", value: "CallExpression" },
+                    { property: "argument.callee.type", value: "MemberExpression" },
+                    { property: "argument.callee.property.name", value: "numToPitch" },
+                    { property: "argument.arguments", size: 1 }
+                ],
+                name_property: "argument.callee.property.name",
+                argument_properties: ["argument.arguments[0]"]
+            },
+            name_map: { numToPitch: "number2pitch" }
+        },
+        {
+            comment: "Number to octave block",
+            ast: {
+                identifiers: [
+                    { property: "type", value: "AwaitExpression" },
+                    { property: "argument.type", value: "CallExpression" },
+                    { property: "argument.callee.type", value: "MemberExpression" },
+                    { property: "argument.callee.property.name", value: "numToOctave" },
+                    { property: "argument.arguments", size: 1 }
+                ],
+                name_property: "argument.callee.property.name",
+                argument_properties: ["argument.arguments[0]"]
+            },
+            name_map: { numToOctave: "number2octave" }
+        },
+        {
+            comment: "Synth volume block",
+            ast: {
+                identifiers: [
+                    { property: "type", value: "AwaitExpression" },
+                    { property: "argument.type", value: "CallExpression" },
+                    { property: "argument.callee.type", value: "MemberExpression" },
+                    { property: "argument.callee.property.name", value: "getSynthVolume" },
+                    { property: "argument.arguments", size: 1 }
+                ],
+                name_property: "argument.callee.property.name",
+                argument_properties: ["argument.arguments[0]"]
+            },
+            name_map: { getSynthVolume: "synthvolumefactor" }
+        },
+        {
             comment: "Skip, this is for children",
             ast: { identifiers: [{ property: "type", value: "ArrowFunctionExpression" }] }
         },
@@ -102,7 +163,7 @@ window.ast2blocklist_config = {
                 name_property: "callee.property.name",
                 arguments_property: "arguments"
             },
-            name_map: { abs: "abs", floor: "int", pow: "power", sqrt: "sqrt" }
+            name_map: { abs: "abs", pow: "power", sqrt: "sqrt" }
         },
         {
             comment: "Math utility operators such as distance or random",
@@ -116,7 +177,13 @@ window.ast2blocklist_config = {
                 name_property: "callee.property.name",
                 arguments_property: "arguments"
             },
-            name_map: { doCalculateDistance: "distance", doOneOf: "oneOf", doRandom: "random" }
+            name_map: {
+                doCalculateDistance: "distance",
+                doInt: "int",
+                doOneOf: "oneOf",
+                doRandom: "random",
+                doXor: "xor"
+            }
         },
         {
             comment: "Singular argument mouse blocks",
@@ -132,7 +199,7 @@ window.ast2blocklist_config = {
                 MODELENGTH: "modelength",
                 SCALARCHANGEINPITCH: "deltapitch2",
                 CHANGEINPITCH: "deltapitch",
-                CURRENTKEY: "currentkey",
+                CURRENTKEY: "key",
                 CURRENTMODE: "currentmode",
                 X: "x",
                 Y: "y",
@@ -145,12 +212,15 @@ window.ast2blocklist_config = {
                 COLOR: "color",
                 BOTTOMPOS: "bottompos",
                 CAMERA: "camera",
-                BEATCOUNT: "nopValueBlock",
+                BEATCOUNT: "beatvalue",
                 MEASURECOUNT: "nopValueBlock",
-                BPM: "nopValueBlock",
+                BPM: "bpmfactor",
+                CURRENTMETER: "currentmeter",
+                HEADING: "heading",
                 WHOLENOTESPLAYED: "elapsednotes",
                 BEATFACTOR: "beatfactor",
-                NOTEVALUE: "notevalue"
+                NOTEVALUE: "notevalue",
+                MASTERVOLUME: "notevolumefactor"
             }
         },
         {
@@ -226,7 +296,8 @@ window.ast2blocklist_config = {
                     { property: "declarations[0].init.type", value: "Literal" },
                     { property: "declarations[0].init.type", value: "BinaryExpression" },
                     { property: "declarations[0].init.type", value: "UnaryExpression" },
-                    { property: "declarations[0].init.type", value: "CallExpression" }
+                    { property: "declarations[0].init.type", value: "CallExpression" },
+                    { property: "declarations[0].init.type", value: "AwaitExpression" }
                 ],
                 name_property: "declarations[0].id.name",
                 argument_properties: ["declarations[0].init"]
@@ -499,10 +570,48 @@ window.ast2blocklist_config = {
         },
         {
             name: "repeat",
-            comment: "Repeat block in the Flow palette",
+            comment:
+                "Repeat block as exported: for (let i0 = 0, limit0 = MathUtility.doRepeatCount(n); i0 < limit0; i0++)",
             arguments: [{ type: "NumberExpression" }],
             ast: {
-                identifiers: [{ property: "type", value: "ForStatement" }],
+                identifiers: [
+                    { property: "type", value: "ForStatement" },
+                    { property: "init.declarations.length", value: 2 },
+                    { property: "init.declarations[0].init.value", value: 0 },
+                    {
+                        property: "init.declarations[1].init.callee.object.name",
+                        value: "MathUtility"
+                    },
+                    {
+                        property: "init.declarations[1].init.callee.property.name",
+                        value: "doRepeatCount"
+                    },
+                    { property: "test.operator", value: "<" },
+                    { property: "test.left.name", same_as: "init.declarations[0].id.name" },
+                    { property: "test.right.name", same_as: "init.declarations[1].id.name" },
+                    { property: "update.operator", value: "++" },
+                    { property: "update.argument.name", same_as: "init.declarations[0].id.name" }
+                ],
+                argument_properties: ["init.declarations[1].init.arguments[0]"],
+                children_properties: ["body.body"]
+            },
+            default_vspaces: { argument: 1 }
+        },
+        {
+            name: "repeat",
+            comment: "Repeat block in the Flow palette: for (let i = 0; i < 4; i++)",
+            arguments: [{ type: "NumberExpression" }],
+            ast: {
+                identifiers: [
+                    { property: "type", value: "ForStatement" },
+                    { property: "init.declarations.length", value: 1 },
+                    { property: "init.declarations[0].init.value", value: 0 },
+                    { property: "test.operator", value: "<" },
+                    { property: "test.left.name", same_as: "init.declarations[0].id.name" },
+                    { property: "test.right.value", integer: true },
+                    { property: "update.operator", value: "++" },
+                    { property: "update.argument.name", same_as: "init.declarations[0].id.name" }
+                ],
                 argument_properties: ["test.right"],
                 children_properties: ["body.body"]
             },
@@ -942,7 +1051,7 @@ window.ast2blocklist_config = {
         {
             name: "setscalartransposition",
             comment: "Set scalar transposition block",
-            arguments: [{ type: "modelength" }],
+            arguments: [{ type: "NumberExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1097,7 +1206,7 @@ window.ast2blocklist_config = {
         {
             name: "semitoneinterval",
             comment: "Set semitone interval block",
-            arguments: [{ type: "intervalname" }],
+            arguments: [{ type: "IntervalExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1372,9 +1481,25 @@ window.ast2blocklist_config = {
             blocklist_connections: ["parent_or_previous_sibling", "argument", "next_sibling"]
         },
         {
+            name: "playnoise",
+            comment: "Play noise block",
+            arguments: [{ type: "noisename" }],
+            ast: {
+                identifiers: [
+                    { property: "type", value: "ExpressionStatement" },
+                    { property: "expression.type", value: "AwaitExpression" },
+                    { property: "expression.argument.type", value: "CallExpression" },
+                    { property: "expression.argument.callee.type", value: "MemberExpression" },
+                    { property: "expression.argument.callee.property.name", value: "playNoise" }
+                ],
+                argument_properties: ["expression.argument.arguments[0]"]
+            },
+            blocklist_connections: ["parent_or_previous_sibling", "argument", "next_sibling"]
+        },
+        {
             name: "setdrum",
             comment: "Set drum block",
-            arguments: [{ type: "effectsname" }],
+            arguments: [{ type: "drumname" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1427,7 +1552,7 @@ window.ast2blocklist_config = {
         {
             name: "setdrum",
             comment: "Set drum block",
-            arguments: [{ type: "effectsname" }],
+            arguments: [{ type: "drumname" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1689,7 +1814,7 @@ window.ast2blocklist_config = {
         {
             name: "scrollxy",
             comment: "Scroll XY block",
-            arguments: [{ type: "x" }, { type: "y" }],
+            arguments: [{ type: "NumberExpression" }, { type: "NumberExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1730,7 +1855,7 @@ window.ast2blocklist_config = {
         {
             name: "setgrey",
             comment: "Set grey block",
-            arguments: [{ type: "grey" }],
+            arguments: [{ type: "NumberExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1746,7 +1871,7 @@ window.ast2blocklist_config = {
         {
             name: "setshade",
             comment: "Set shade block",
-            arguments: [{ type: "shade" }],
+            arguments: [{ type: "NumberExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1762,7 +1887,7 @@ window.ast2blocklist_config = {
         {
             name: "sethue",
             comment: "Set hue block",
-            arguments: [{ type: "color" }],
+            arguments: [{ type: "NumberExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },
@@ -1797,7 +1922,7 @@ window.ast2blocklist_config = {
         {
             name: "setpensize",
             comment: "Set pen size block",
-            arguments: [{ type: "pensize" }],
+            arguments: [{ type: "NumberExpression" }],
             ast: {
                 identifiers: [
                     { property: "type", value: "ExpressionStatement" },

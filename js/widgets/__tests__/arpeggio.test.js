@@ -21,8 +21,14 @@
  */
 
 const Arpeggio = require("../arpeggio.js");
+const ManagedTimer = require("../../utils/ManagedTimer");
+const { parseNoteString } = require("../../utils/musicutils-pitch");
+
+global.ManagedTimer = ManagedTimer;
+global.parseNoteString = parseNoteString;
 
 global._ = msg => msg;
+global.announceToScreenReader = jest.fn();
 global.platformColor = {
     labelColor: "#90c100",
     selectorBackground: "#f0f0f0",
@@ -87,7 +93,8 @@ describe("Arpeggio Widget", () => {
                 synth: {
                     whichTemperament: jest.fn(() => "12-TET"),
                     stop: jest.fn(),
-                    trigger: jest.fn()
+                    trigger: jest.fn(),
+                    setMasterVolume: jest.fn()
                 },
                 turtleDelay: 100
             },
@@ -175,6 +182,12 @@ describe("Arpeggio Widget", () => {
 
     // --- Init Tests ---
     describe("init", () => {
+        test("announces Arpeggio opened", () => {
+            arpeggio.init(activityMock);
+
+            expect(announceToScreenReader).toHaveBeenCalledWith("Arpeggio opened");
+        });
+
         test("should set up DOM table properly", () => {
             arpeggio.init(activityMock);
 
@@ -184,6 +197,10 @@ describe("Arpeggio Widget", () => {
 
             // 12 pitches + 1 extra for time steps = 14 rows total (0-12 + 1)
             expect(arpeggioTable.rows.length).toBe(14);
+            expect(arpeggioTable.rows[0].cells[0].classList.contains("mb-bg-label")).toBe(true);
+            expect(arpeggioTable.rows[0].cells[0].classList.contains("headcol")).toBe(true);
+            expect(arpeggioTable.rows[13].cells[0].classList.contains("mb-bg-label")).toBe(true);
+            expect(arpeggioTable.rows[13].cells[0].classList.contains("headcol")).toBe(true);
 
             // Check the mode extraction
             expect(arpeggio._modeNumbers).toEqual(["0", "2", "4", "5", "7", "9", "11"]);
@@ -211,22 +228,34 @@ describe("Arpeggio Widget", () => {
             );
         });
 
-        test("should handle window maximize logic", () => {
+        test("should handle window maximize and restore logic", () => {
             arpeggio.init(activityMock);
+            const outerDiv = document.getElementById("arpeggioOuterDiv");
+            const innerDiv = document.getElementById("arpeggioInnerDiv");
+
             // Simulate maximize
             mockWidgetWindow._maximized = true;
             mockWidgetWindow.onmaximize();
 
             expect(mockWidgetBody.style.position).toBe("absolute");
-            expect(document.getElementById("arpeggioOuterDiv").style.height).toBe(
-                "calc(100vh - 80px)"
-            );
+            expect(mockWidgetBody.style.height).toBe("calc(100vh - 80px)");
+            expect(mockWidgetBody.style.width).toBe("200vh");
+            expect(outerDiv.style.height).toBe("calc(100vh - 80px)");
+            expect(outerDiv.style.width).toBe("calc(200vh - 64px)");
+            expect(innerDiv.style.height).toBe("calc(100vh - 80px)");
+            expect(innerDiv.style.width).toBe("calc(200vh - 64px)");
 
             // Simulate restore
             mockWidgetWindow._maximized = false;
             mockWidgetWindow.onmaximize();
 
             expect(mockWidgetBody.style.position).toBe("relative");
+            expect(mockWidgetBody.style.height).toBe("400px");
+            expect(mockWidgetBody.style.width).toBe("400px");
+            expect(outerDiv.style.height).toBe("400px");
+            expect(outerDiv.style.width).toBe("400px");
+            expect(innerDiv.style.height).toBe("400px");
+            expect(innerDiv.style.width).toBe("400px");
         });
     });
 
@@ -235,6 +264,41 @@ describe("Arpeggio Widget", () => {
         beforeEach(() => {
             arpeggio.notesToPlay = [["C4", 1]];
             arpeggio.init(activityMock);
+        });
+
+        test.each([
+            [0, "var(--color-brand-primary-hover)", "var(--color-selector-selected)"],
+            [2, "var(--color-selector-selected)", "var(--color-selector-bg)"]
+        ])(
+            "hovering row %i is temporary and preserves its scale color",
+            (row, hoverColor, background) => {
+                const cell = document.getElementById(`${row},0`);
+                const selectedNodes = arpeggio._blockMap.map(node => [...node]);
+
+                cell.dispatchEvent(new MouseEvent("mouseover"));
+                expect(cell.style.backgroundColor).toBe(hoverColor);
+                expect(arpeggio._blockMap).toEqual(selectedNodes);
+
+                cell.dispatchEvent(new MouseEvent("mouseout"));
+                expect(cell.style.backgroundColor).toBe(background);
+                expect(arpeggio._blockMap).toEqual(selectedNodes);
+
+                cell.dispatchEvent(new MouseEvent("mouseover"));
+                cell.dispatchEvent(new MouseEvent("mouseout"));
+                expect(cell.style.backgroundColor).toBe(background);
+                expect(arpeggio._blockMap).toEqual(selectedNodes);
+            }
+        );
+
+        test("keeps selected cells black when hovered", () => {
+            const cell = document.getElementById("2,0");
+            cell.click();
+
+            cell.dispatchEvent(new MouseEvent("mouseover"));
+            expect(cell.style.backgroundColor).toBe("black");
+
+            cell.dispatchEvent(new MouseEvent("mouseout"));
+            expect(cell.style.backgroundColor).toBe("black");
         });
 
         test("should highlight cell and add node on click", () => {
@@ -287,6 +351,22 @@ describe("Arpeggio Widget", () => {
             expect(cell2.style.backgroundColor).toBe("black");
             expect(cell1.style.backgroundColor).not.toBe("black");
         });
+
+        test("should not highlight the column label when hovering a grid cell", () => {
+            const cell = document.getElementById("2,1");
+            const headerCell = document.getElementById("1");
+
+            expect(cell).not.toBeNull();
+            expect(headerCell).not.toBeNull();
+
+            cell.onmouseover();
+            expect(cell.style.backgroundColor).toBe("var(--color-selector-selected)");
+            expect(headerCell.style.backgroundColor).toBe("var(--color-selector-bg)");
+
+            cell.onmouseout();
+            expect(cell.style.backgroundColor).toBe("var(--color-selector-bg)");
+            expect(headerCell.style.backgroundColor).toBe("var(--color-selector-bg)");
+        });
     });
 
     // --- Action Button Tests ---
@@ -306,10 +386,35 @@ describe("Arpeggio Widget", () => {
             expect(arpeggio._playing).toBe(true);
             expect(activityMock.logo.synth.stop).toHaveBeenCalled();
             expect(activityMock.logo.synth.trigger).toHaveBeenCalled(); // Triggered due to __playNote
+            expect(arpeggio.playButton.getAttribute("aria-label")).toBe("Stop");
 
             // Click again to stop
             arpeggio.playButton.onclick();
             expect(arpeggio._playing).toBe(false);
+            expect(arpeggio.playButton.getAttribute("aria-label")).toBe("Play");
+        });
+
+        test.each([
+            ["C-1", "C", -1],
+            ["C10", "C", 10],
+            ["Db-1", "Db", -1]
+        ])("playback parses %s with its full octave", (note, letter, octave) => {
+            const cell = document.getElementById("2,0");
+            cell.onclick({ target: cell });
+            arpeggio.notesToPlay = [[note, 1 / 16]];
+            global.getNote.mockClear();
+
+            arpeggio.playButton.onclick();
+
+            expect(global.getNote).toHaveBeenCalledWith(
+                letter,
+                octave,
+                expect.any(Number),
+                expect.anything(),
+                false,
+                null,
+                expect.anything()
+            );
         });
 
         test("play button uses a C4 sixteenth-note fallback when notesToPlay is empty", () => {
@@ -431,6 +536,16 @@ describe("Arpeggio Widget", () => {
             // row 2 maps to ii = (13 - 2 - 1) % 12 = 10, which is NOT in mode
             const color = arpeggio._getBackgroundColor(2);
             expect(color).toBe("var(--color-selector-bg)");
+        });
+
+        test("_getHoverColor returns brandPrimaryHover for a mode row", () => {
+            const color = arpeggio._getHoverColor(0);
+            expect(color).toBe("var(--color-brand-primary-hover)");
+        });
+
+        test("_getHoverColor returns selectorSelected for a non-mode row", () => {
+            const color = arpeggio._getHoverColor(2);
+            expect(color).toBe("var(--color-selector-selected)");
         });
     });
 
@@ -568,6 +683,7 @@ describe("Arpeggio Widget", () => {
             arpeggio.__playNote(0);
 
             expect(arpeggio._playing).toBe(false);
+            expect(arpeggio.playButton.getAttribute("aria-label")).toBe("Play");
         });
 
         test("returns immediately if not playing", () => {
@@ -601,6 +717,25 @@ describe("Arpeggio Widget", () => {
                 expect.anything()
             );
             expect(activityMock.logo.synth.trigger).toHaveBeenCalled();
+        });
+
+        test.each([
+            ["C-1", "C", -1],
+            ["C10", "C", 10],
+            ["Db-1", "Db", -1]
+        ])("parses %s with its full octave", (note, letter, octave) => {
+            arpeggio.notesToPlay = [[note, 1 / 16]];
+            arpeggio.__playCell(3, 0, document.createElement("td"), true);
+
+            expect(global.getNote).toHaveBeenCalledWith(
+                letter,
+                octave,
+                expect.any(Number),
+                expect.anything(),
+                false,
+                null,
+                expect.anything()
+            );
         });
 
         test("defaults to C4 when notesToPlay is empty", () => {
@@ -675,6 +810,14 @@ describe("Arpeggio Widget", () => {
             jest.useRealTimers();
         });
 
+        test("announces Arpeggio closed on onclose", () => {
+            announceToScreenReader.mockClear();
+
+            arpeggio.widgetWindow.onclose();
+
+            expect(announceToScreenReader).toHaveBeenCalledWith("Arpeggio closed");
+        });
+
         test("widgetWindow.onclose stops playback and clears timeout", () => {
             // Start playing
             const cell = document.getElementById("2,1");
@@ -682,6 +825,7 @@ describe("Arpeggio Widget", () => {
             arpeggio.playButton.onclick();
             expect(arpeggio._playing).toBe(true);
             expect(arpeggio._playTimeout).not.toBeNull();
+            expect(arpeggio._timerManager.activeTimeoutCount).toBe(1);
 
             const timeoutSpy = jest.spyOn(global, "clearTimeout");
 
@@ -690,6 +834,7 @@ describe("Arpeggio Widget", () => {
 
             expect(arpeggio._playing).toBe(false);
             expect(arpeggio._playTimeout).toBeNull();
+            expect(arpeggio._timerManager.activeTimeoutCount).toBe(0);
             expect(timeoutSpy).toHaveBeenCalled();
             expect(activityMock.logo.synth.stop).toHaveBeenCalled();
             expect(mockWidgetWindow.destroy).toHaveBeenCalled();
@@ -703,6 +848,7 @@ describe("Arpeggio Widget", () => {
             arpeggio.playButton.onclick();
             expect(arpeggio._playing).toBe(true);
             expect(arpeggio._playTimeout).not.toBeNull();
+            expect(arpeggio._timerManager.activeTimeoutCount).toBe(1);
 
             const timeoutSpy = jest.spyOn(global, "clearTimeout");
 
@@ -711,6 +857,7 @@ describe("Arpeggio Widget", () => {
 
             expect(arpeggio._playing).toBe(false);
             expect(arpeggio._playTimeout).toBeNull();
+            expect(arpeggio._timerManager.activeTimeoutCount).toBe(0);
             expect(timeoutSpy).toHaveBeenCalled();
             expect(activityMock.logo.synth.stop).toHaveBeenCalled();
 
@@ -722,12 +869,14 @@ describe("Arpeggio Widget", () => {
             cell.onclick({ target: cell });
             arpeggio.playButton.onclick();
             expect(arpeggio._playing).toBe(true);
+            expect(arpeggio._timerManager.activeTimeoutCount).toBe(1);
 
             // Clear widget
             arpeggio._clear();
 
             expect(arpeggio._playing).toBe(false);
             expect(arpeggio._playTimeout).toBeNull();
+            expect(arpeggio._timerManager.activeTimeoutCount).toBe(0);
             expect(activityMock.logo.synth.stop).toHaveBeenCalled();
         });
 
@@ -753,6 +902,17 @@ describe("Arpeggio Widget", () => {
             }
         });
 
+        test("ignores stale blockMap entries when shifting octave", () => {
+            arpeggio._blockMap = [
+                [999, 1],
+                [1, 999]
+            ];
+
+            arpeggio._shiftOctave(1);
+
+            expect(arpeggio._blockMap).toEqual([]);
+        });
+
         test("widgetWindow.onclose restores Singer.masterVolume if present", () => {
             global.Singer = { masterVolume: [0.8] };
             activityMock.logo.synth.setMasterVolume = jest.fn();
@@ -763,6 +923,239 @@ describe("Arpeggio Widget", () => {
             expect(activityMock.logo.synth.setMasterVolume).toHaveBeenCalledWith(0.8);
             expect(arpeggio._playing).toBe(false);
             expect(mockWidgetWindow.destroy).toHaveBeenCalled();
+        });
+
+        describe("Keyboard navigation", () => {
+            beforeEach(() => {
+                global.window.widgetWindows.focused = mockWidgetWindow;
+            });
+
+            test("Space key toggles playback via playButton.onclick", () => {
+                arpeggio.playButton.onclick = jest.fn();
+                const spaceEvent = new KeyboardEvent("keydown", {
+                    key: " ",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(spaceEvent);
+
+                expect(arpeggio.playButton.onclick).toHaveBeenCalledTimes(1);
+            });
+
+            test("Space key code fallback triggers playback when playButton.onclick is absent", () => {
+                arpeggio.playButton = null;
+                arpeggio._playAll = jest.fn();
+                const spaceEvent = new KeyboardEvent("keydown", {
+                    code: "Space",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(spaceEvent);
+
+                expect(arpeggio._playing).toBe(true);
+                expect(arpeggio._playAll).toHaveBeenCalledTimes(1);
+            });
+
+            test("Space key ignores repeat events", () => {
+                arpeggio.playButton.onclick = jest.fn();
+                const repeatSpace = new KeyboardEvent("keydown", {
+                    key: " ",
+                    repeat: true,
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(repeatSpace);
+                expect(arpeggio.playButton.onclick).not.toHaveBeenCalled();
+            });
+
+            test("Shift+ArrowUp shifts octave up and plain ArrowUp is ignored", () => {
+                arpeggio.addNode(1, 1);
+                expect(arpeggio._blockMap).toContainEqual([1, 1]);
+
+                // Plain ArrowUp should NOT shift octave (kept free for cell navigation)
+                const arrowUpEvent = new KeyboardEvent("keydown", {
+                    key: "ArrowUp",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(arrowUpEvent);
+                expect(arpeggio._blockMap).toContainEqual([1, 1]);
+
+                // Shift+ArrowUp shifts octave up
+                const shiftArrowUpEvent = new KeyboardEvent("keydown", {
+                    key: "ArrowUp",
+                    shiftKey: true,
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(shiftArrowUpEvent);
+                expect(arpeggio._blockMap).toContainEqual([0, 1]);
+            });
+
+            test("Shift+ArrowDown shifts octave down and plain ArrowDown is ignored", () => {
+                arpeggio.addNode(0, 1);
+                expect(arpeggio._blockMap).toContainEqual([0, 1]);
+
+                // Plain ArrowDown should NOT shift octave
+                const arrowDownEvent = new KeyboardEvent("keydown", {
+                    key: "ArrowDown",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(arrowDownEvent);
+                expect(arpeggio._blockMap).toContainEqual([0, 1]);
+
+                // Shift+ArrowDown shifts octave down
+                const shiftArrowDownEvent = new KeyboardEvent("keydown", {
+                    key: "ArrowDown",
+                    shiftKey: true,
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(shiftArrowDownEvent);
+                expect(arpeggio._blockMap).toContainEqual([1, 1]);
+            });
+
+            test("keyCode fallbacks trigger octave shift and play toggle", () => {
+                arpeggio.addNode(1, 1);
+                arpeggio.playButton.onclick = jest.fn();
+
+                // keyCode 38 (Up) with shiftKey
+                const upEvent = {
+                    keyCode: 38,
+                    shiftKey: true,
+                    preventDefault: jest.fn(),
+                    stopPropagation: jest.fn()
+                };
+                arpeggio._keyHandler(upEvent);
+                expect(arpeggio._blockMap).toContainEqual([0, 1]);
+                expect(upEvent.preventDefault).toHaveBeenCalled();
+
+                // keyCode 40 (Down) with shiftKey
+                const downEvent = {
+                    keyCode: 40,
+                    shiftKey: true,
+                    preventDefault: jest.fn(),
+                    stopPropagation: jest.fn()
+                };
+                arpeggio._keyHandler(downEvent);
+                expect(arpeggio._blockMap).toContainEqual([1, 1]);
+                expect(downEvent.preventDefault).toHaveBeenCalled();
+
+                // keyCode 32 (Space)
+                const spaceEvent = {
+                    keyCode: 32,
+                    preventDefault: jest.fn(),
+                    stopPropagation: jest.fn()
+                };
+                arpeggio._keyHandler(spaceEvent);
+                expect(arpeggio.playButton.onclick).toHaveBeenCalled();
+                expect(spaceEvent.preventDefault).toHaveBeenCalled();
+            });
+
+            test("keyboard shortcuts are ignored when widget is not focused", () => {
+                global.window.widgetWindows.focused = {}; // different widget
+                arpeggio.playButton.onclick = jest.fn();
+
+                const spaceEvent = new KeyboardEvent("keydown", {
+                    key: " ",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(spaceEvent);
+
+                expect(arpeggio.playButton.onclick).not.toHaveBeenCalled();
+            });
+
+            test("keyboard shortcuts are ignored when an active block is present", () => {
+                activityMock.blocks = { activeBlock: "block1" };
+                arpeggio.playButton.onclick = jest.fn();
+
+                const spaceEvent = new KeyboardEvent("keydown", {
+                    key: " ",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(spaceEvent);
+
+                expect(arpeggio.playButton.onclick).not.toHaveBeenCalled();
+            });
+
+            test("keyboard shortcuts are ignored when typing in input, textarea, button, or select", () => {
+                arpeggio.playButton.onclick = jest.fn();
+
+                const elements = [
+                    document.createElement("input"),
+                    document.createElement("textarea"),
+                    document.createElement("button"),
+                    document.createElement("select")
+                ];
+
+                for (const el of elements) {
+                    document.body.appendChild(el);
+                    el.focus();
+
+                    const spaceEvent = new KeyboardEvent("keydown", {
+                        key: " ",
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    document.dispatchEvent(spaceEvent);
+
+                    expect(arpeggio.playButton.onclick).not.toHaveBeenCalled();
+                    document.body.removeChild(el);
+                }
+            });
+
+            test("spacebar fallback runs without throwing when playButton is null", () => {
+                arpeggio.playButton = null;
+                const spaceEvent = new KeyboardEvent("keydown", {
+                    key: " ",
+                    bubbles: true,
+                    cancelable: true
+                });
+
+                expect(() => {
+                    document.dispatchEvent(spaceEvent);
+                }).not.toThrow();
+
+                expect(arpeggio._playing).toBe(true);
+
+                // _clear() should also gracefully handle null playButton while playing
+                expect(() => {
+                    arpeggio._clear();
+                }).not.toThrow();
+                expect(arpeggio._playing).toBe(false);
+
+                // Space again to toggle on then off
+                document.dispatchEvent(spaceEvent);
+                expect(arpeggio._playing).toBe(true);
+                document.dispatchEvent(spaceEvent);
+                expect(arpeggio._playing).toBe(false);
+            });
+
+            test("widgetWindow.onclose removes the keydown listener", () => {
+                const registeredHandler = arpeggio._keyHandler;
+                expect(typeof registeredHandler).toBe("function");
+
+                const removeSpy = jest.spyOn(document, "removeEventListener");
+                arpeggio.playButton.onclick = jest.fn();
+
+                mockWidgetWindow.onclose();
+
+                expect(removeSpy).toHaveBeenCalledWith("keydown", registeredHandler, true);
+                expect(arpeggio._keyHandler).toBeNull();
+
+                const spaceEvent = new KeyboardEvent("keydown", {
+                    key: " ",
+                    bubbles: true,
+                    cancelable: true
+                });
+                document.dispatchEvent(spaceEvent);
+                expect(arpeggio.playButton.onclick).not.toHaveBeenCalled();
+
+                removeSpy.mockRestore();
+            });
         });
     });
 });

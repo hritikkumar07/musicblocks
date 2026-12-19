@@ -30,10 +30,22 @@ global.docById = jest.fn(getDomElement);
 // silently ignored. Mock behavior by overwriting properties on the real
 // objects instead (done fresh in beforeEach below).
 let bodyClickHandler = null;
+let documentMouseupHandler = null;
 let computedDisplay = "none";
 
 function makeWheelNavItem() {
-    return { setTooltip: jest.fn(), navigateFunction: undefined, selected: true };
+    const svgNS = "http://www.w3.org/2000/svg";
+    const navSlice = { node: document.createElementNS(svgNS, "path") };
+    const navTitle = { node: document.createElementNS(svgNS, "image") };
+    const navItem = [navSlice, navTitle];
+    return {
+        setTooltip: jest.fn(),
+        navigateFunction: undefined,
+        selected: true,
+        navSlice,
+        navTitle,
+        navItem
+    };
 }
 
 global.wheelnav = jest.fn().mockImplementation(function () {
@@ -102,7 +114,10 @@ beforeEach(() => {
     jest.clearAllMocks();
     computedDisplay = "none";
     bodyClickHandler = null;
+    documentMouseupHandler = null;
     window._contextWheelClickHandler = undefined;
+    window._contextWheelIgnoreNextClick = false;
+    window._contextWheelIgnoreNextMouseUp = false;
     for (const key of Object.keys(domElements)) delete domElements[key];
     originalHelpWidget = global.HelpWidget;
     delete global.HelpWidget;
@@ -113,6 +128,14 @@ beforeEach(() => {
     });
     document.body.removeEventListener = jest.fn((event, handler) => {
         if (event === "click" && bodyClickHandler === handler) bodyClickHandler = null;
+    });
+    document.addEventListener = jest.fn((event, handler) => {
+        if (event === "mouseup") documentMouseupHandler = handler;
+    });
+    document.removeEventListener = jest.fn((event, handler) => {
+        if (event === "mouseup" && documentMouseupHandler === handler) {
+            documentMouseupHandler = null;
+        }
     });
     window.getComputedStyle = jest.fn(() => ({ display: computedDisplay }));
 });
@@ -159,6 +182,41 @@ describe("piemenuBlockContext", () => {
         expect(wheel.navItems[0].selected).toBe(false);
         expect(wheel.clickModeRotate).toBe(false);
         expect(document.body.removeEventListener).not.toHaveBeenCalled();
+    });
+
+    test("only stops the long-press release when it targets the context wheel", () => {
+        window._contextWheelIgnoreNextMouseUp = true;
+        const block = makeBlock();
+
+        piemenuBlockContext(block);
+
+        const stopPropagation = jest.fn();
+        const contextWheel = getDomElement("contextWheelDiv");
+        const menuItem = {};
+        contextWheel.contains = jest.fn(target => target === menuItem);
+        const mouseupHandler = documentMouseupHandler;
+
+        mouseupHandler({ target: menuItem, stopPropagation });
+
+        expect(stopPropagation).toHaveBeenCalled();
+        expect(window._contextWheelIgnoreNextMouseUp).toBe(false);
+        expect(document.removeEventListener).toHaveBeenCalledWith("mouseup", mouseupHandler, true);
+    });
+
+    test("allows a long-press release outside the context wheel to propagate", () => {
+        window._contextWheelIgnoreNextMouseUp = true;
+        const block = makeBlock();
+
+        piemenuBlockContext(block);
+
+        const stopPropagation = jest.fn();
+        getDomElement("contextWheelDiv").contains = jest.fn(() => false);
+        const mouseupHandler = documentMouseupHandler;
+
+        mouseupHandler({ target: document.body, stopPropagation });
+
+        expect(stopPropagation).not.toHaveBeenCalled();
+        expect(window._contextWheelIgnoreNextMouseUp).toBe(false);
     });
 
     test("computes exact left/top pixel offsets from block position, canvas offset, and stage scale", () => {
@@ -257,6 +315,19 @@ describe("piemenuBlockContext", () => {
         expect(block.blocks.prepareStackForCopy).toHaveBeenCalledTimes(2);
         expect(dxHistory).toEqual([0, 21]);
         expect(dyHistory).toEqual([0, 21]);
+    });
+
+    test("duplicate hides the context wheel after copying", () => {
+        const block = makeBlock();
+
+        piemenuBlockContext(block);
+        getDomElement("contextWheelDiv").style.display = "block";
+        const wheel = global.wheelnav.mock.instances[0];
+
+        wheel.navItems[0].navigateFunction();
+
+        expect(block.blocks.pasteStack).toHaveBeenCalled();
+        expect(getDomElement("contextWheelDiv").style.display).toBe("none");
     });
 
     test("duplicate re-enables the 'Paste previous stack' helper item and rebinds its handler", () => {
@@ -366,6 +437,35 @@ describe("piemenuBlockContext", () => {
         expect(getDomElement("contextWheelDiv").style.display).toBe("unrelated");
     });
 
+    test("ignores the outside click generated when a long press is released", () => {
+        const block = makeBlock();
+
+        piemenuBlockContext(block);
+        getDomElement("contextWheelDiv").style.display = "block";
+        window._contextWheelIgnoreNextClick = true;
+        computedDisplay = "block";
+
+        bodyClickHandler({ target: document.createElement("canvas") });
+
+        expect(getDomElement("contextWheelDiv").style.display).toBe("block");
+        expect(window._contextWheelIgnoreNextClick).toBe(false);
+        expect(global.document.body.removeEventListener).not.toHaveBeenCalled();
+    });
+
+    test("closes on the first outside click after a right-button long press", () => {
+        const block = makeBlock();
+
+        piemenuBlockContext(block);
+        getDomElement("contextWheelDiv").style.display = "block";
+        computedDisplay = "block";
+
+        bodyClickHandler({ target: document.createElement("canvas") });
+
+        expect(getDomElement("contextWheelDiv").style.display).toBe("none");
+        expect(window._contextWheelIgnoreNextClick).toBe(false);
+        expect(global.document.body.removeEventListener).toHaveBeenCalled();
+    });
+
     test("replaces the previous outside-click handler instead of accumulating listeners", () => {
         const block = makeBlock();
 
@@ -394,4 +494,127 @@ describe("piemenuBlockContext", () => {
         expect(block.blocks.stageClick).toBe(false);
         jest.useRealTimers();
     });
+});
+
+describe("piemenuBlockContext Mute and Solo", () => {
+    const startBlock = (mouse, soloed = false) => {
+        const block = makeBlock({ name: "start", value: 0 });
+        block.activity.turtles = {
+            getTurtle: jest.fn(() => mouse),
+            setMuted: jest.fn(),
+            toggleSolo: jest.fn(),
+            isSoloed: jest.fn(() => soloed)
+        };
+        return block;
+    };
+
+    afterEach(() => {
+        delete global._THIS_IS_MUSIC_BLOCKS_;
+    });
+
+    test("adds Mute and Solo for a Start block in Music Blocks", () => {
+        global._THIS_IS_MUSIC_BLOCKS_ = true;
+        const mouse = { muted: false };
+        const block = startBlock(mouse);
+
+        piemenuBlockContext(block);
+
+        const wheel = global.wheelnav.mock.instances[0];
+        expect(wheel.initWheel).toHaveBeenCalledWith(
+            expect.arrayContaining([
+                "imgsrc:header-icons/volume-off.svg",
+                "imgsrc:header-icons/headphones.svg"
+            ])
+        );
+        expect(wheel.navItems[4].setTooltip).toHaveBeenCalledWith("Mute");
+        expect(wheel.navItems[4].navSlice.node.getAttribute("aria-label")).toBe("Mute");
+        expect(wheel.navItems[4].navTitle.node.getAttribute("aria-label")).toBe("Mute");
+        expect(wheel.navItems[5].setTooltip).toHaveBeenCalledWith("Solo");
+        expect(wheel.navItems[5].navSlice.node.getAttribute("aria-label")).toBe("Solo");
+        expect(wheel.navItems[5].navTitle.node.getAttribute("aria-label")).toBe("Solo");
+
+        wheel.navItems[4].navigateFunction();
+        expect(block.activity.turtles.setMuted).toHaveBeenCalledWith(mouse, true);
+        expect(getDomElement("contextWheelDiv").style.display).toBe("none");
+
+        wheel.navItems[5].navigateFunction();
+        expect(block.activity.turtles.toggleSolo).toHaveBeenCalledWith(mouse);
+    });
+
+    test("offers Unsolo for the soloed mouse", () => {
+        global._THIS_IS_MUSIC_BLOCKS_ = true;
+        const block = startBlock({ muted: false }, true);
+
+        piemenuBlockContext(block);
+
+        expect(global.wheelnav.mock.instances[0].navItems[5].setTooltip).toHaveBeenCalledWith(
+            "Unsolo"
+        );
+        expect(
+            global.wheelnav.mock.instances[0].navItems[5].navSlice.node.getAttribute("aria-label")
+        ).toBe("Unsolo");
+    });
+
+    test("offers Unmute for a muted mouse", () => {
+        global._THIS_IS_MUSIC_BLOCKS_ = true;
+        const mouse = { muted: true };
+        const block = startBlock(mouse);
+
+        piemenuBlockContext(block);
+
+        const wheel = global.wheelnav.mock.instances[0];
+        expect(wheel.initWheel).toHaveBeenCalledWith(
+            expect.arrayContaining(["imgsrc:header-icons/volume-up.svg"])
+        );
+        expect(wheel.navItems[4].setTooltip).toHaveBeenCalledWith("Unmute");
+        expect(wheel.navItems[4].navSlice.node.getAttribute("aria-label")).toBe("Unmute");
+        wheel.navItems[4].navigateFunction();
+        expect(block.activity.turtles.setMuted).toHaveBeenCalledWith(mouse, false);
+    });
+
+    test("adds them for a drum Start block too", () => {
+        global._THIS_IS_MUSIC_BLOCKS_ = true;
+        const block = startBlock({ muted: false });
+        block.name = "drum";
+
+        piemenuBlockContext(block);
+
+        expect(global.wheelnav.mock.instances[0].initWheel).toHaveBeenCalledWith(
+            expect.arrayContaining(["imgsrc:header-icons/headphones.svg"])
+        );
+    });
+
+    test("does not add them for other blocks or in Turtle Blocks", () => {
+        global._THIS_IS_MUSIC_BLOCKS_ = true;
+        piemenuBlockContext(makeBlock());
+        global._THIS_IS_MUSIC_BLOCKS_ = false;
+        piemenuBlockContext(startBlock({ muted: false }));
+
+        for (const wheel of global.wheelnav.mock.instances) {
+            expect(wheel.initWheel).toHaveBeenCalledWith(
+                expect.not.arrayContaining(["imgsrc:header-icons/headphones.svg"])
+            );
+        }
+    });
+
+    test.each([null, undefined])(
+        "omits Mute and Solo when a Start block has value %p",
+        missingValue => {
+            global._THIS_IS_MUSIC_BLOCKS_ = true;
+            const block = startBlock({ muted: false });
+            block.value = missingValue;
+
+            piemenuBlockContext(block);
+
+            const wheel = global.wheelnav.mock.instances[0];
+            for (const icon of [
+                "imgsrc:header-icons/headphones.svg",
+                "imgsrc:header-icons/volume-off.svg",
+                "imgsrc:header-icons/volume-up.svg"
+            ]) {
+                expect(wheel.initWheel).toHaveBeenCalledWith(expect.not.arrayContaining([icon]));
+            }
+            expect(block.activity.turtles.getTurtle).not.toHaveBeenCalled();
+        }
+    );
 });

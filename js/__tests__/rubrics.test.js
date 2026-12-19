@@ -31,10 +31,11 @@ const {
     runAnalytics,
     getStatsFromNotation
 } = require("../rubrics");
-const { isCustomTemperament } = require("../utils/musicutils");
+const { isCustomTemperament, getTemperament } = require("../utils/musicutils");
 
 global.last = jest.fn();
 global.isCustomTemperament = isCustomTemperament;
+global.getTemperament = getTemperament;
 global.TextEncoder = require("util").TextEncoder;
 global.TextDecoder = require("util").TextDecoder;
 
@@ -132,6 +133,63 @@ describe("rubrics.js test suite", () => {
             warnSpy.mockRestore();
             PALS_INDEX_MAP.set("turtlep", origIndex);
         });
+
+        it("skips a slot-1 flow block (tie/start/...) whose child connection is empty", () => {
+            const notespIdx = PALS_INDEX_MAP.get("notesp");
+
+            const withChild = analyzeProject({
+                blocks: { blockList: [{ name: "tie", connections: [null, {}] }] }
+            });
+            const withoutChild = analyzeProject({
+                blocks: { blockList: [{ name: "tie", connections: [null, null] }] }
+            });
+
+            // A "tie" with a real child flow scores rhythm points; an empty one
+            // is dropped before scoring.
+            expect(withChild[notespIdx]).toBeGreaterThan(0);
+            expect(withoutChild.every(score => score === 0)).toBe(true);
+        });
+
+        it("skips a tuplet2 block whose slot-3 connection is empty", () => {
+            const scored = analyzeProject({
+                blocks: { blockList: [{ name: "tuplet2", connections: [null, {}, {}, {}] }] }
+            });
+            const dropped = analyzeProject({
+                blocks: { blockList: [{ name: "tuplet2", connections: [null, {}, {}, null] }] }
+            });
+
+            expect(scored.some(score => score > 0)).toBe(true);
+            expect(dropped.every(score => score === 0)).toBe(true);
+        });
+
+        it("skips an invert block whose slot-4 connection is empty", () => {
+            const kept = analyzeProject({
+                blocks: {
+                    blockList: [{ name: "invert", connections: [null, {}, {}, {}, {}] }]
+                }
+            });
+            const dropped = analyzeProject({
+                blocks: {
+                    blockList: [{ name: "invert", connections: [null, {}, {}, {}, null] }]
+                }
+            });
+
+            expect(Array.isArray(kept)).toBe(true);
+            expect(dropped.every(score => score === 0)).toBe(true);
+        });
+
+        it("logs a debug line for a retained block that is absent from the catalog", () => {
+            const debugSpy = jest.spyOn(console, "debug").mockImplementation(() => {});
+
+            analyzeProject({
+                blocks: {
+                    blockList: [{ name: "notacatalogblock", connections: [{}, {}] }]
+                }
+            });
+
+            expect(debugSpy).toHaveBeenCalledWith("notacatalogblock not in catalog");
+            debugSpy.mockRestore();
+        });
     });
 
     describe("scoreToChartData", () => {
@@ -145,6 +203,12 @@ describe("rubrics.js test suite", () => {
             expect(chartData.datasets).toHaveLength(1);
             expect(chartData.datasets[0]).toHaveProperty("data");
             expect(chartData.datasets[0].data.length).toBe(scores.length);
+        });
+
+        it("handles an all-zero score vector without dividing by zero", () => {
+            const chartData = scoreToChartData([0, 0, 0]);
+
+            expect(chartData.datasets[0].data).toEqual([0, 0, 0]);
         });
     });
 
@@ -208,7 +272,7 @@ describe("rubrics.js test suite", () => {
                         {
                             name: "rest2",
                             trash: false,
-                            protoblock: { palette: { name: "ornaments" } }
+                            protoblock: { palette: { name: "ornament" } }
                         }
                     ]
                 }
@@ -220,6 +284,440 @@ describe("rubrics.js test suite", () => {
             expect(stats.numberOfNotes).toBeGreaterThan(0);
             expect(stats).toHaveProperty("rests", 1);
             expect(stats).toHaveProperty("ornaments", 1);
+        });
+
+        it("counts tuplet groupings, tracks the pitch range and reads articulation markers", () => {
+            const freq = { C4: 300, D4: 100, F4: 400, G4: 500 };
+            // Staging items are [notes, note value, dots, tuplet, roundDown, ...].
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [
+                                [["C4"], 2, 0, null, undefined],
+                                [["D4", "F4"], 1, 0, [3, 4], 8],
+                                [["G4"], 1, 0, [5, 4], 16],
+                                [["R"], 4, 0, null, undefined],
+                                "begin articulation",
+                                "end articulation"
+                            ]
+                        }
+                    },
+                    synth: {
+                        inTemperament: "equal",
+                        _getFrequency: jest.fn(note => freq[note] ?? NaN)
+                    }
+                },
+                blocks: {
+                    blockList: [
+                        {
+                            name: "rest2",
+                            trash: false,
+                            protoblock: { palette: { name: "rhythm" } }
+                        },
+                        { name: "flat", trash: true },
+                        {
+                            name: "flat",
+                            trash: false,
+                            protoblock: { palette: { name: "ornament" } }
+                        }
+                    ]
+                }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            // The half note C4 is not a tuplet.
+            expect(stats.duples).toBe(0);
+            expect(stats.triplets).toBe(1);
+            expect(stats.quintuplets).toBe(1);
+            // C4, D4, F4, G4 and the rest "R" each count as a note.
+            expect(stats.numberOfNotes).toBe(5);
+            // D4 is the cheapest frequency, G4 the dearest. Each tuple is
+            // [noteName, runningNoteId, frequency]; the ids follow encounter
+            // order C4=0, D4=1, F4=2, G4=3.
+            expect(stats.lowestNote).toEqual(["D4", 1, 100]);
+            expect(stats.highestNote).toEqual(["G4", 3, 500]);
+            expect(stats.pitchNames.has("R")).toBe(true);
+            expect(stats.pitchNames.has("C")).toBe(true);
+            // Both markers are recorded by their staging index. Assert the
+            // combined count rather than that they both land in .begin, so the
+            // test still holds if the "end articulation" branch is later
+            // corrected to push into .end.
+            expect(stats.articulation.begin).toContain("4");
+            expect(stats.articulation.begin.length + stats.articulation.end.length).toBe(2);
+            expect(stats.rests).toBe(1);
+            expect(stats.ornaments).toBe(1);
+        });
+
+        it("counts tuplets from the notation that real note values produce", () => {
+            const { durationToNoteValue } = require("../utils/musicutils-rhythm");
+            // A half note, three triplet eighths (1/12) and two quintuplet
+            // sixteenths (1/20), staged the way doUpdateNotation stages them.
+            const notes = [
+                ["C4", 2],
+                ["D4", 4],
+                ["E4", 12],
+                ["F4", 12],
+                ["G4", 12],
+                ["A4", 20],
+                ["B4", 20]
+            ];
+            const staging = notes.map(([note, duration]) => {
+                const obj = durationToNoteValue(duration);
+                return [[note], obj[0], obj[1], obj[2], obj[3], false, false, null];
+            });
+            const activity = {
+                logo: {
+                    notation: { notationStaging: { 0: staging } },
+                    synth: { inTemperament: "equal", _getFrequency: jest.fn(() => 440) }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.duples).toBe(0);
+            expect(stats.triplets).toBe(3);
+            expect(stats.quintuplets).toBe(2);
+        });
+
+        it("pushes multiple 'end articulation' markers into .end, not .begin (regression)", () => {
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [
+                                [["C4"], 4],
+                                "begin articulation",
+                                [["D4"], 4],
+                                "end articulation",
+                                [["E4"], 4],
+                                "end articulation"
+                            ]
+                        }
+                    },
+                    synth: {
+                        inTemperament: false,
+                        _getFrequency: jest.fn(() => 440)
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.articulation.begin).toHaveLength(1);
+            expect(stats.articulation.end).toHaveLength(2);
+            // The "end articulation" markers must NOT appear in .begin.
+            expect(stats.articulation.begin).not.toContain("3");
+            expect(stats.articulation.begin).not.toContain("5");
+            expect(stats.articulation.end).toContain("3");
+            expect(stats.articulation.end).toContain("5");
+        });
+
+        it("resolves note names through the custom temperament table when one is active", () => {
+            isCustomTemperament.mockReturnValueOnce(true);
+            getTemperament.mockReturnValueOnce([["idx", "Cff", "ratio", "C"]]);
+
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [[["C4"], 4]]
+                        }
+                    },
+                    synth: {
+                        inTemperament: "custom",
+                        getCustomFrequency: jest.fn(() => 261.6),
+                        _getFrequency: jest.fn(() => {
+                            throw new Error("_getFrequency must not be used in custom temperament");
+                        })
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(activity.logo.synth.getCustomFrequency).toHaveBeenCalled();
+            // "C" matched row[3], so the stored name becomes row[1] + octave.
+            expect(stats.pitchNames.has("Cff")).toBe(true);
+            expect(stats.pitches).toContain(261.6);
+        });
+
+        it("resolves custom note names when getTemperament returns a dictionary object", () => {
+            isCustomTemperament.mockReturnValueOnce(true);
+            getTemperament.mockReturnValueOnce({
+                pitchNumber: 12,
+                0: ["idx", "Cff", "ratio", "C"]
+            });
+
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [[["C4"], 4]]
+                        }
+                    },
+                    synth: {
+                        inTemperament: "custom_dict",
+                        getCustomFrequency: jest.fn(() => 261.6),
+                        _getFrequency: jest.fn()
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(activity.logo.synth.getCustomFrequency).toHaveBeenCalled();
+            expect(stats.pitchNames.has("Cff")).toBe(true);
+            expect(stats.pitches).toContain(261.6);
+        });
+
+        it("handles undefined return from getTemperament gracefully", () => {
+            isCustomTemperament.mockReturnValueOnce(true);
+            getTemperament.mockReturnValueOnce(undefined);
+
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [[["C4"], 4]]
+                        }
+                    },
+                    synth: {
+                        inTemperament: "unknown_custom",
+                        getCustomFrequency: jest.fn(() => 261.6),
+                        _getFrequency: jest.fn()
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.pitchNames.has("C")).toBe(true);
+            expect(stats.pitches).toContain(261.6);
+        });
+
+        it("resolves custom note names with 3-element entries and calculates lowest/highest notes", () => {
+            isCustomTemperament.mockReturnValue(true);
+            getTemperament.mockReturnValue({
+                pitchNumber: 12,
+                0: [1, "vvC", 4],
+                1: [1.88, "^B", 4]
+            });
+
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [
+                                [["vvC4"], 4],
+                                [["^B4"], 4]
+                            ]
+                        }
+                    },
+                    synth: {
+                        inTemperament: "custom",
+                        getCustomFrequency: jest.fn(note => (note === "vvC4" ? 261.63 : 493.88)),
+                        _getFrequency: jest.fn()
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            try {
+                const stats = getStatsFromNotation(activity);
+
+                expect(stats.pitchNames.has("vvC")).toBe(true);
+                expect(stats.pitchNames.has("^B")).toBe(true);
+                expect(stats.pitches).toContain(261.63);
+                expect(stats.pitches).toContain(493.88);
+                expect(stats.lowestNote).toEqual(["vvC4", 0, 261.63]);
+                expect(stats.highestNote).toEqual(["^B4", 1, 493.88]);
+            } finally {
+                isCustomTemperament.mockReturnValue(false);
+                getTemperament.mockReturnValue([]);
+            }
+        });
+
+        it("ignores rests and non-finite or non-positive frequencies in lowestNote and highestNote", () => {
+            const freqMap = {
+                R: 0,
+                R4: 440,
+                C4: Infinity,
+                D4: -10,
+                E4: 329.63,
+                G4: 392.0
+            };
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [
+                                [["R"], 4],
+                                [["R4"], 4],
+                                [["C4"], 4],
+                                [["D4"], 4],
+                                [["E4"], 4],
+                                [["G4"], 4]
+                            ]
+                        }
+                    },
+                    synth: {
+                        inTemperament: false,
+                        _getFrequency: jest.fn(note => freqMap[note] ?? NaN)
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.lowestNote).toEqual(["E4", 4, 329.63]);
+            expect(stats.highestNote).toEqual(["G4", 5, 392.0]);
+            expect(stats.numberOfNotes).toBe(6);
+        });
+
+        it("leaves lowestNote and highestNote undefined when notation contains only rests or invalid frequencies", () => {
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [[["R"], 4], null, [{ bad: true }, 4], [[NaN, -5, {}, "C4"], 4]]
+                        }
+                    },
+                    synth: {
+                        inTemperament: false,
+                        _getFrequency: jest.fn(() => NaN)
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.lowestNote).toBeUndefined();
+            expect(stats.highestNote).toBeUndefined();
+            expect(stats.numberOfNotes).toBe(2);
+        });
+
+        it("processes finite positive numeric frequency notes and advances numberOfNotes and noteId", () => {
+            const activity = {
+                logo: {
+                    notation: {
+                        notationStaging: {
+                            0: [[[42, "C4"], 4]]
+                        }
+                    },
+                    synth: {
+                        inTemperament: false,
+                        _getFrequency: jest.fn(note => (note === "C4" ? 261.63 : NaN))
+                    }
+                },
+                blocks: { blockList: [] }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.numberOfNotes).toBe(2);
+            expect(stats.pitches).toEqual([42, 261.63]);
+            expect(stats.pitchNames.has("42")).toBe(true);
+            expect(stats.lowestNote).toEqual([42, 0, 42]);
+            expect(stats.highestNote).toEqual(["C4", 1, 261.63]);
+        });
+
+        it("handles blocks without protoblock or palette metadata and missing notationStaging cleanly", () => {
+            const activity = {
+                logo: {
+                    notation: {},
+                    synth: { inTemperament: false, _getFrequency: jest.fn(() => 440) }
+                },
+                blocks: {
+                    blockList: [
+                        null,
+                        { name: "rest2", trash: false },
+                        { name: "slur", trash: false, protoblock: {} },
+                        { name: "trill", trash: false, protoblock: { palette: null } },
+                        {
+                            name: "mordent",
+                            trash: false,
+                            protoblock: { palette: { name: "ornament" } }
+                        }
+                    ]
+                }
+            };
+
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.rests).toBe(1);
+            expect(stats.ornaments).toBe(1);
+            expect(stats.numberOfNotes).toBe(0);
+        });
+
+        it.each([
+            ["null activity", null],
+            ["undefined activity", undefined],
+            ["empty activity without logo or blocks", {}],
+            ["missing notation and blocks", { logo: {} }],
+            ["null notation and missing blockList", { logo: { notation: null }, blocks: {} }],
+            [
+                "non-array blockList",
+                { logo: { notation: { notationStaging: null } }, blocks: { blockList: "invalid" } }
+            ]
+        ])("returns zero counters and undefined extrema for %s", (_label, activity) => {
+            const stats = getStatsFromNotation(activity);
+
+            expect(stats.duples).toBe(0);
+            expect(stats.triplets).toBe(0);
+            expect(stats.quintuplets).toBe(0);
+            expect(stats.numberOfNotes).toBe(0);
+            expect(stats.rests).toBe(0);
+            expect(stats.ornaments).toBe(0);
+            expect(stats.pitches).toEqual([]);
+            expect(stats.pitchNames.size).toBe(0);
+            expect(stats.lowestNote).toBeUndefined();
+            expect(stats.highestNote).toBeUndefined();
+        });
+
+        it("counts non-trashed blocks from the ornament palette and ignores trashed or other palettes", () => {
+            const stats = getStatsFromNotation({
+                logo: {
+                    notation: { notationStaging: {} },
+                    synth: { inTemperament: "equal", _getFrequency: jest.fn() }
+                },
+                blocks: {
+                    blockList: [
+                        null,
+                        {
+                            name: "newslur",
+                            trash: false,
+                            protoblock: { palette: { name: "ornament" } }
+                        },
+                        {
+                            name: "newstaccato",
+                            trash: false,
+                            protoblock: { palette: { name: "ornament" } }
+                        },
+                        {
+                            name: "glide",
+                            trash: true,
+                            protoblock: { palette: { name: "ornament" } }
+                        },
+                        {
+                            name: "newnote",
+                            trash: false,
+                            protoblock: { palette: { name: "rhythm" } }
+                        }
+                    ]
+                }
+            });
+
+            expect(stats.ornaments).toBe(2);
+            expect(stats.rests).toBe(0);
         });
     });
 });

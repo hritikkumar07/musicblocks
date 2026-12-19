@@ -72,8 +72,52 @@ describe("LanguageBox Class", () => {
             reloadSpy.mockRestore();
         });
 
-        it("should wait for saveLocally before reloading", async () => {
+        it("should wait for saveSessionAsync before reloading if it exists", async () => {
+            const reloadSpy = jest.spyOn(languageBox, "_reloadWindow").mockImplementation(() => {});
+            let resolveSave;
+            mockActivity.saveSessionAsync = jest.fn().mockReturnValue(
+                new Promise(resolve => {
+                    resolveSave = resolve;
+                })
+            );
+
+            languageBox.reload();
+
+            expect(mockActivity.saveSessionAsync).toHaveBeenCalled();
+            expect(mockActivity.saveLocally).not.toHaveBeenCalled();
+            expect(reloadSpy).not.toHaveBeenCalled();
+
+            resolveSave();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(reloadSpy).toHaveBeenCalledTimes(1);
+            reloadSpy.mockRestore();
+            delete mockActivity.saveSessionAsync;
+        });
+
+        it("should not reload and should log error when saveSessionAsync fails", async () => {
             const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+            const reloadSpy = jest.spyOn(languageBox, "_reloadWindow").mockImplementation(() => {});
+            const saveError = new Error("IndexedDB save failed");
+            mockActivity.saveSessionAsync = jest.fn().mockRejectedValue(saveError);
+
+            languageBox.reload();
+
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(mockActivity.saveSessionAsync).toHaveBeenCalled();
+            expect(reloadSpy).not.toHaveBeenCalled();
+            expect(consoleSpy).toHaveBeenCalledWith(saveError);
+
+            consoleSpy.mockRestore();
+            reloadSpy.mockRestore();
+            delete mockActivity.saveSessionAsync;
+        });
+
+        it("should wait for saveLocally before reloading if saveSessionAsync is missing", async () => {
+            const reloadSpy = jest.spyOn(languageBox, "_reloadWindow").mockImplementation(() => {});
             let resolveSave;
             mockActivity.saveLocally.mockReturnValue(
                 new Promise(resolve => {
@@ -84,14 +128,33 @@ describe("LanguageBox Class", () => {
             languageBox.reload();
 
             expect(mockActivity.saveLocally).toHaveBeenCalled();
-            expect(consoleSpy).not.toHaveBeenCalled();
+            expect(reloadSpy).not.toHaveBeenCalled();
 
             resolveSave();
             await Promise.resolve();
             await Promise.resolve();
 
-            expect(consoleSpy).toHaveBeenCalled();
+            expect(reloadSpy).toHaveBeenCalledTimes(1);
+            reloadSpy.mockRestore();
+        });
+
+        it("should not reload and should log error when saveLocally fails", async () => {
+            const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+            const reloadSpy = jest.spyOn(languageBox, "_reloadWindow").mockImplementation(() => {});
+            const saveError = new Error("LocalStorage save failed");
+            mockActivity.saveLocally.mockRejectedValue(saveError);
+
+            languageBox.reload();
+
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(mockActivity.saveLocally).toHaveBeenCalled();
+            expect(reloadSpy).not.toHaveBeenCalled();
+            expect(consoleSpy).toHaveBeenCalledWith(saveError);
+
             consoleSpy.mockRestore();
+            reloadSpy.mockRestore();
         });
     });
 
@@ -259,6 +322,16 @@ describe("LanguageBox Class", () => {
             expect(hideSpy).toHaveBeenCalled();
         });
 
+        it("should reset kana cache when ja_onclick is called and _resetKanaCache exists on window", () => {
+            window._resetKanaCache = jest.fn();
+            const hideSpy = jest.spyOn(languageBox, "hide").mockImplementation();
+
+            languageBox.ja_onclick();
+
+            expect(window._resetKanaCache).toHaveBeenCalledTimes(1);
+            delete window._resetKanaCache;
+        });
+
         it("should set language to ja, set kana preference, and call hide when kana_onclick is called", () => {
             const hideSpy = jest.spyOn(languageBox, "hide").mockImplementation();
 
@@ -267,6 +340,27 @@ describe("LanguageBox Class", () => {
             expect(languageBox._language).toBe("ja-kana");
             expect(mockActivity.storage.kanaPreference).toBe("kana");
             expect(hideSpy).toHaveBeenCalled();
+        });
+
+        it("should display the Hiragana refresh message when kana_onclick is called", () => {
+            localStorage.getItem.mockReturnValue("ja");
+
+            languageBox.kana_onclick();
+
+            expect(mockActivity.storage.kanaPreference).toBe("kana");
+            expect(mockActivity.textMsg).toHaveBeenCalledWith(
+                expect.stringContaining("げんごを かえるには、ブラウザを こうしんしてください。")
+            );
+        });
+
+        it("should reset kana cache when kana_onclick is called and _resetKanaCache exists on window", () => {
+            window._resetKanaCache = jest.fn();
+            const hideSpy = jest.spyOn(languageBox, "hide").mockImplementation();
+
+            languageBox.kana_onclick();
+
+            expect(window._resetKanaCache).toHaveBeenCalledTimes(1);
+            delete window._resetKanaCache;
         });
 
         it("should set language to es and call hide when es_onclick is called", () => {
@@ -456,6 +550,92 @@ describe("LanguageBox Class", () => {
             expect(languageBox._language).toBe("es");
 
             expect(hideSpy).toHaveBeenCalledTimes(3);
+        });
+
+        it("should not throw when localStorage.getItem throws SecurityError", () => {
+            const getItemSpy = jest.spyOn(localStorage, "getItem").mockImplementation(() => {
+                throw new DOMException("Access is denied", "SecurityError");
+            });
+
+            languageBox._language = "es";
+            expect(() => languageBox.hide()).not.toThrow();
+            expect(mockActivity.storage.languagePreference).toBe("es");
+            expect(mockActivity.textMsg).toHaveBeenCalledWith(
+                "<a href='#' class='language-link'>Actualice su navegador para cambiar su preferencia de idioma.</a>"
+            );
+
+            getItemSpy.mockRestore();
+        });
+
+        it("should not throw when window.localStorage getter throws SecurityError", () => {
+            const originalDescriptor = Object.getOwnPropertyDescriptor(global, "localStorage");
+            Object.defineProperty(global, "localStorage", {
+                configurable: true,
+                get() {
+                    throw new DOMException("Access is denied", "SecurityError");
+                }
+            });
+
+            try {
+                languageBox._language = "es";
+                expect(() => languageBox.hide()).not.toThrow();
+                expect(mockActivity.storage.languagePreference).toBe("es");
+                expect(mockActivity.textMsg).toHaveBeenCalledWith(
+                    "<a href='#' class='language-link'>Actualice su navegador para cambiar su preferencia de idioma.</a>"
+                );
+            } finally {
+                if (originalDescriptor) {
+                    Object.defineProperty(global, "localStorage", originalDescriptor);
+                }
+            }
+        });
+
+        it("should show storage error when both read and write throw SecurityError", () => {
+            const getItemSpy = jest.spyOn(localStorage, "getItem").mockImplementation(() => {
+                throw new DOMException("Access is denied", "SecurityError");
+            });
+            const originalStorage = mockActivity.storage;
+            mockActivity.storage = Object.defineProperty({}, "languagePreference", {
+                configurable: true,
+                set() {
+                    throw new DOMException("Access is denied", "SecurityError");
+                }
+            });
+
+            try {
+                languageBox._language = "es";
+                expect(() => languageBox.hide()).not.toThrow();
+                expect(mockActivity.textMsg).toHaveBeenCalledWith(
+                    "Could not save language preference."
+                );
+                expect(mockActivity.textMsg).toHaveBeenCalledTimes(1);
+            } finally {
+                mockActivity.storage = originalStorage;
+                getItemSpy.mockRestore();
+            }
+        });
+
+        it("should show storage error when write throws after successful read", () => {
+            const getItemSpy = jest.spyOn(localStorage, "getItem").mockReturnValue("en");
+            const originalStorage = mockActivity.storage;
+            mockActivity.storage = Object.defineProperty({}, "languagePreference", {
+                configurable: true,
+                set() {
+                    throw new DOMException("Access is denied", "SecurityError");
+                }
+            });
+
+            try {
+                languageBox._language = "es";
+                expect(() => languageBox.hide()).not.toThrow();
+                expect(mockActivity.textMsg).toHaveBeenCalledWith(
+                    "Could not save language preference."
+                );
+                expect(mockActivity.textMsg).toHaveBeenCalledTimes(1);
+            } finally {
+                mockActivity.storage = originalStorage;
+                getItemSpy.mockRestore();
+            }
         });
     });
 });

@@ -39,6 +39,13 @@ requirejs.config({
     // connections. The loading splash remains visible until initialization completes.
     waitSeconds: 0,
     shim: {
+        // raphael is AMD -- it checks define.amd -- so it is deliberately not
+        // shimmed; RequireJS loads it as a module. wheelnav is a plain global
+        // that reaches for Raphael, so it is shimmed onto it.
+        "wheelnav": {
+            deps: ["raphael"],
+            exports: "wheelnav"
+        },
         "easeljs.min": {
             exports: "createjs"
         },
@@ -55,6 +62,9 @@ requirejs.config({
         "Chart": {
             exports: "Chart"
         },
+        "i18nextHttpBackend": {
+            exports: "i18nextHttpBackend"
+        },
         "p5.min": {
             exports: "p5"
         },
@@ -69,6 +79,16 @@ requirejs.config({
         },
         "p5-sound-adapter": {
             deps: ["p5.sound.min"]
+        },
+        "utils/platformstyle": {
+            deps: ["utils/utils-logic"],
+            exports: "platformThemes"
+        },
+        "utils/plugin-utils": {
+            exports: "PluginUtils"
+        },
+        "utils/macro-utils": {
+            exports: "MacroUtils"
         },
         "utils/utils-logic": {
             exports: "UtilsLogic"
@@ -88,9 +108,14 @@ requirejs.config({
                 "utils/utils-logic",
                 "utils/dom-helpers",
                 "utils/browser-utils",
-                "utils/http-utils"
+                "utils/http-utils",
+                "utils/plugin-utils",
+                "utils/macro-utils"
             ],
             exports: "_"
+        },
+        "utils/camera-utils": {
+            exports: "CameraUtils"
         },
         "utils/retryWithBackoff": {
             deps: ["utils/utils"],
@@ -146,6 +171,108 @@ requirejs.config({
         "activity/notation": {
             exports: "Notation"
         },
+        "utils/musicutils-constants": {
+            exports: "MusicUtilsConstants"
+        },
+        "utils/musicutils-i18n": {
+            deps: ["utils/utils", "utils/musicutils-constants"],
+            exports: "MusicUtilsI18n"
+        },
+        "utils/musicutils-temperament": {
+            deps: ["utils/utils", "utils/musicutils-constants", "utils/musicutils-i18n"],
+            exports: "MusicUtilsTemperament"
+        },
+        "utils/musicutils-pitch": {
+            deps: [
+                "utils/utils",
+                "utils/musicutils-constants",
+                "utils/musicutils-i18n",
+                "utils/musicutils-temperament"
+            ],
+            exports: "MusicUtilsPitch"
+        },
+        "utils/musicutils-lookups": {
+            deps: ["utils/utils", "utils/musicutils-constants", "utils/musicutils-i18n"],
+            exports: "MusicUtilsLookups"
+        },
+        "utils/musicutils-rhythm": {
+            deps: ["utils/utils", "utils/musicutils-constants"],
+            exports: "MusicUtilsRhythm"
+        },
+        "utils/musicutils-solfege": {
+            deps: ["utils/utils", "utils/musicutils-constants", "utils/musicutils-i18n"],
+            exports: "MusicUtilsSolfege"
+        },
+        "utils/piemenu": {
+            exports: "PieMenuUtils"
+        },
+        "utils/musicutils-modewheel": {
+            deps: ["utils/utils", "utils/musicutils-constants", "utils/musicutils-temperament"],
+            exports: "MusicUtilsModeWheel"
+        },
+        "utils/musicutils-modecore": {
+            deps: [
+                "utils/utils",
+                "utils/musicutils-constants",
+                "utils/musicutils-temperament",
+                "utils/musicutils-pitch"
+            ],
+            exports: "MusicUtilsModeCore"
+        },
+        "utils/musicutils-pitchscale": {
+            deps: [
+                "utils/utils",
+                "utils/musicutils-constants",
+                "utils/musicutils-i18n",
+                "utils/musicutils-temperament",
+                "utils/musicutils-pitch",
+                "utils/musicutils-solfege",
+                "utils/musicutils-modecore"
+            ],
+            exports: "MusicUtilsPitchScale"
+        },
+        "utils/musicutils-buildscale": {
+            deps: [
+                "utils/utils",
+                "utils/musicutils-constants",
+                "utils/musicutils-i18n",
+                "utils/musicutils-temperament",
+                "utils/musicutils-pitch",
+                "utils/musicutils-pitchscale",
+                "utils/musicutils-solfege",
+                "utils/musicutils-modecore"
+            ],
+            exports: "MusicUtilsBuildScale"
+        },
+        "utils/musicutils-pitchinfo": {
+            deps: [
+                "utils/utils",
+                "utils/musicutils-constants",
+                "utils/musicutils-i18n",
+                "utils/musicutils-temperament",
+                "utils/musicutils-pitch",
+                "utils/musicutils-pitchscale",
+                "utils/musicutils-buildscale"
+            ],
+            exports: "MusicUtilsPitchInfo"
+        },
+        "utils/musicutils": {
+            deps: [
+                "utils/utils",
+                "utils/musicutils-constants",
+                "utils/musicutils-i18n",
+                "utils/musicutils-temperament",
+                "utils/musicutils-pitch",
+                "utils/musicutils-lookups",
+                "utils/musicutils-rhythm",
+                "utils/musicutils-solfege",
+                "utils/musicutils-modewheel",
+                "utils/musicutils-modecore",
+                "utils/musicutils-pitchscale",
+                "utils/musicutils-buildscale",
+                "utils/musicutils-pitchinfo"
+            ]
+        },
         "utils/synthutils": {
             deps: ["utils/utils", "activity/activity-context"],
             exports: "Synth"
@@ -155,6 +282,9 @@ requirejs.config({
         },
         "activity/embedded-graphics-scheduler": {
             exports: "EmbeddedGraphicsScheduler"
+        },
+        "activity/kokoro-speech": {
+            exports: "KokoroSpeech"
         },
         "activity/LogoDependencies": {
             exports: "LogoDependencies"
@@ -167,6 +297,7 @@ requirejs.config({
                 "activity/logoconstants",
                 "utils/ManagedTimer",
                 "activity/embedded-graphics-scheduler",
+                "activity/kokoro-speech",
                 "activity/LogoDependencies"
             ],
             exports: "Logo"
@@ -181,6 +312,7 @@ requirejs.config({
                 "activity/turtles",
                 "activity/recorder",
                 "activity/abc-parser",
+                "activity/mxml-parser",
                 "activity/idle-watcher",
                 "activity/grid-controller",
                 "activity/grid-renderer",
@@ -193,6 +325,7 @@ requirejs.config({
                 "activity/alert-renderer",
                 "palette/palette-loader",
                 "activity/search-controller",
+                "activity/clear-confirmation",
                 "activity/workspace-layout-controller",
                 "activity/block-scale-controller",
                 "search-ui",
@@ -226,6 +359,49 @@ requirejs.config({
         },
         "activity/js-export/generate": {
             deps: ["activity/js-export/ASTutils"]
+        },
+        "activity/js-export/ast2blocks.config": {
+            exports: "ast2blocklist_config"
+        },
+        "activity/toolbar-ui": {
+            deps: ["utils/utils", "utils/dom-helpers", "activity/focus-cycle-manager"],
+            exports: "ToolbarUI"
+        },
+        "widgets/widgetWindows": {
+            deps: ["utils/utils", "utils/dom-helpers"],
+            exports: "widgetWindows"
+        },
+        "widgets/help": {
+            deps: ["utils/utils", "utils/dom-helpers", "widgets/widgetWindows"],
+            exports: "HelpWidget"
+        },
+        // The chat widgets read createWidgetLifecycle off window, so the helper
+        // must be evaluated before they are. These are plain scripts, which
+        // RequireJS would otherwise fetch and evaluate in any order.
+        "utils/ai-widget-lifecycle": {
+            exports: "createWidgetLifecycle"
+        },
+        "utils/ai-markdown": {
+            exports: "renderChatMarkdown"
+        },
+        "utils/tuningformats": {
+            exports: "TuningFormats"
+        },
+        "widgets/reflection": {
+            deps: ["utils/ai-widget-lifecycle", "utils/ai-markdown"]
+        },
+        "widgets/aidebugger": {
+            deps: ["utils/ai-widget-lifecycle", "utils/ai-markdown"]
+        },
+        "widgets/CallGraphAnalyzer": {
+            exports: "CallGraphAnalyzer"
+        },
+        "widgets/CallGraphLayout": {
+            exports: "CallGraphLayout"
+        },
+        "widgets/CallGraphWidget": {
+            deps: ["widgets/widgetWindows", "widgets/CallGraphAnalyzer", "widgets/CallGraphLayout"],
+            exports: "CallGraphWidget"
         }
     },
     paths: {
@@ -235,6 +411,7 @@ requirejs.config({
         "activity/recorder": "js/activity/recorder",
         "activity/exporters": "js/activity/exporters",
         "activity/abc-parser": "js/activity/abc-parser",
+        "activity/mxml-parser": "js/activity/mxml-parser",
         "activity/idle-watcher": "js/activity/idle-watcher",
         "activity/grid-controller": "js/activity/grid-controller",
         "activity/grid-renderer": "js/activity/grid-renderer",
@@ -244,6 +421,7 @@ requirejs.config({
         "activity/alert-renderer": "js/activity/alert-renderer",
         "palette/palette-loader": "js/palette/palette-loader",
         "activity/search-controller": "js/activity/search-controller",
+        "activity/clear-confirmation": "js/activity/clear-confirmation",
         "activity/workspace-layout-controller": "js/activity/workspace-layout-controller",
         "activity/selection-controller": "js/activity/selection-controller",
         "activity/block-scale-controller": "js/activity/block-scale-controller",
@@ -255,6 +433,8 @@ requirejs.config({
         "project-manager": "js/project-manager",
         "activity/keyboard-controller": "js/activity/keyboard-controller",
         "activity/pubsub": "js/pubsub",
+        "raphael": "lib/raphael.min",
+        "wheelnav": "lib/wheelnav",
         "easeljs.min": "lib/easeljs.min",
         "tweenjs.min": "lib/tweenjs.min",
         "prefixfree.min": "lib/prefixfree.min",
@@ -275,14 +455,14 @@ requirejs.config({
         "materialize": "lib/materialize.min",
         "libgif": "https://cdn.jsdelivr.net/gh/buzzfeed/libgif-js/libgif",
         "Tone": "lib/Tone",
-        "highlight": "//cdnjs.cloudflare.com/ajax/libs/highlight.js/11.7.0/highlight.min",
+        "highlight": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.7.0/highlight.min",
         "i18next": [
             "lib/i18next.min",
             "https://cdn.jsdelivr.net/npm/i18next@23.11.5/dist/umd/i18next.min"
         ],
         "i18nextHttpBackend": [
             "lib/i18nextHttpBackend.min",
-            "https://cdn.jsdelivr.net/npm/i18next-http-backend@2.5.1/i18nextHttpBackend.min"
+            "https://cdn.jsdelivr.net/npm/i18next-http-backend@4.0.2/i18nextHttpBackend.min"
         ]
     },
     packages: []
@@ -356,6 +536,34 @@ requirejs(["i18next", "i18nextHttpBackend"], function (i18next, i18nextHttpBacke
         };
     })();
 
+    /**
+     * Fetch the pie-menu drawing libraries in the background.
+     *
+     * These used to be defer scripts in index.html, so both had to be fetched,
+     * parsed and executed before DOMContentLoaded -- and therefore before
+     * Music Blocks could paint -- despite neither executing a line until
+     * someone opens a pie menu.
+     *
+     * Loaded through RequireJS rather than as injected script tags. raphael is
+     * UMD: appended as a plain <script> while require.js is present it takes
+     * the anonymous define() branch, and RequireJS has no requested module to
+     * attribute that define to, so the page dies with "Mismatched anonymous
+     * define() module". Asking RequireJS for it attributes the define
+     * correctly. wheelnav is a plain global and is shimmed onto raphael.
+     *
+     * Nothing waits on this. Block.piemenuOKtoLaunch() already reports "not
+     * right now" while a pie menu is settling, and now reports the same in the
+     * short window before wheelnav arrives, so an early interaction is
+     * declined rather than throwing.
+     */
+    const loadPieMenuLibs = () => {
+        requirejs(
+            ["wheelnav"],
+            () => {},
+            err => console.error("Pie menu libraries failed to load:", err)
+        );
+    };
+
     perfTracker.mark("loader.main.start");
 
     // Use globally-loaded jQuery and Materialize (avoids AMD conflicts)
@@ -386,6 +594,12 @@ requirejs(["i18next", "i18nextHttpBackend"], function (i18next, i18nextHttpBacke
     function updateContent() {
         if (!i18next.isInitialized) return;
         const lang = i18next.language;
+        // Screen readers pick their voice from the page language. Use the language
+        // that is actually shown (a browser language with no locale file falls back
+        // to English). Locale files use underscores (zh_CN); lang needs hyphens.
+        if (i18next.resolvedLanguage) {
+            document.documentElement.lang = i18next.resolvedLanguage.replace(/_/g, "-");
+        }
         const elements = document.querySelectorAll("[data-i18n]");
         elements.forEach(element => {
             const key = element.getAttribute("data-i18n");
@@ -435,37 +649,46 @@ requirejs(["i18next", "i18nextHttpBackend"], function (i18next, i18nextHttpBacke
         }
 
         const browserLanguage = (window.navigator && window.navigator.language) || "en";
-        const normalized = browserLanguage.includes("-")
-            ? browserLanguage.slice(0, browserLanguage.indexOf("-"))
-            : browserLanguage;
-        return normalized || "en";
+        return toLocaleCode(browserLanguage) || "en";
     }
 
     function initializeI18next(lang) {
         return new Promise(resolve => {
-            i18next.use(i18nextHttpBackend).init(
-                {
-                    lng: lang,
-                    fallbackLng: "en",
-                    keySeparator: false,
-                    nsSeparator: false,
-                    interpolation: {
-                        escapeValue: false
-                    },
-                    backend: {
-                        loadPath: ASSET_VERSION
-                            ? `locales/{{lng}}.json?${ASSET_VERSION}`
-                            : "locales/{{lng}}.json"
-                    }
-                },
-                function (err) {
-                    if (err) {
-                        console.error("i18next init failed:", err);
-                    }
-                    window.i18next = i18next;
-                    resolve(i18next);
+            const isFileProtocol =
+                typeof window !== "undefined" &&
+                window.location &&
+                window.location.protocol === "file:";
+
+            const initOptions = {
+                lng: lang,
+                fallbackLng: "en",
+                keySeparator: false,
+                nsSeparator: false,
+                interpolation: {
+                    escapeValue: false
                 }
-            );
+            };
+
+            const onInit = function (err) {
+                if (err) {
+                    console.error("i18next init failed:", err);
+                }
+                window.i18next = i18next;
+                resolve(i18next);
+            };
+
+            if (isFileProtocol) {
+                initOptions.resources = {};
+                i18next.init(initOptions, onInit);
+                return;
+            }
+
+            initOptions.backend = {
+                loadPath: ASSET_VERSION
+                    ? `locales/{{lng}}.json?${ASSET_VERSION}`
+                    : "locales/{{lng}}.json"
+            };
+            i18next.use(i18nextHttpBackend).init(initOptions, onInit);
         });
     }
 
@@ -492,18 +715,19 @@ requirejs(["i18next", "i18nextHttpBackend"], function (i18next, i18nextHttpBacke
 
             i18next.on("languageChanged", updateContent);
 
-            // Two-phase bootstrap: load core modules first, then application modules
-            const waitForGlobals = async (retryCount = 0) => {
-                if (typeof window.createjs === "undefined" && retryCount < 50) {
-                    await new Promise(resolve => setTimeout(resolve, 100));
-                    return waitForGlobals(retryCount + 1);
-                }
-            };
+            // Two-phase bootstrap: load core modules first, then application modules.
+            //
+            // Nothing is awaited here for createjs. index.html has no easeljs or
+            // tweenjs script tag, so window.createjs is not set before this point;
+            // it appears only once RequireJS resolves easeljs.min, which happens
+            // below as part of CORE_BOOTSTRAP_MODULES. Polling for it first meant
+            // every page load sat through the full retry budget before starting
+            // the work that actually defines it.
 
-            await waitForGlobals();
-
-            // Only pre-define modules that are loaded via script tags in index.html
-            // These modules are already available as globals before RequireJS loads them
+            // Pre-define anything that a script tag did happen to put on window,
+            // so RequireJS reuses the global instead of fetching it again. Each
+            // entry is skipped when its global is absent, and the module is then
+            // loaded normally from its configured path.
             const PRELOADED_SCRIPTS = [
                 { name: "easeljs.min", export: () => window.createjs },
                 { name: "tweenjs.min", export: () => window.createjs },
@@ -529,8 +753,13 @@ requirejs(["i18next", "i18nextHttpBackend"], function (i18next, i18nextHttpBacke
             const CORE_BOOTSTRAP_MODULES = [
                 "easeljs.min",
                 "tweenjs.min",
+                "utils/utils-logic",
                 "utils/platformstyle",
+                "utils/dom-helpers",
                 "utils/utils",
+                "utils/camera-utils",
+                "utils/plugin-utils",
+                "utils/macro-utils",
                 "activity/pubsub",
                 "activity/turtledefs",
                 "activity/block",
@@ -565,6 +794,13 @@ requirejs(["i18next", "i18nextHttpBackend"], function (i18next, i18nextHttpBacke
                         ["activity/activity"],
                         function () {
                             perfTracker.mark("loader.activity_module.ready");
+
+                            // Pie-menu drawing libraries. They cannot be needed
+                            // until a block is interacted with, so they are
+                            // fetched here rather than as defer scripts in
+                            // index.html, where they delayed first paint.
+                            // wheelnav draws through raphael, so order matters.
+                            loadPieMenuLibs();
                             perfTracker.measure(
                                 "loader.core_modules_to_activity_module_ready",
                                 "loader.core_modules.ready",

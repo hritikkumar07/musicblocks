@@ -21,9 +21,11 @@
  */
 
 const { setupProgramBlocks } = jest.requireActual("../ProgramBlocks");
+const { isUnsafeObjectKey } = jest.requireActual("../../utils/utils-logic");
 
 global._ = s => s;
 global.NOINPUTERRORMSG = "NO_INPUT";
+global.isUnsafeObjectKey = isUnsafeObjectKey;
 global.XMLHttpRequest = jest.fn();
 global.getTargetTurtle = jest.fn();
 global.isSafeUrl = function (urlString) {
@@ -36,10 +38,19 @@ global.isSafeUrl = function (urlString) {
 };
 global.Turtle = {
     DictActions: {
+        SetDictValue: jest.fn(),
         setDictValue: jest.fn(),
         SerializeDict: jest.fn(() => "{}")
     }
 };
+
+// Load dictionary asks the real DictActions which keys belong to the turtle.
+{
+    const mockDictActions = global.Turtle.DictActions;
+    require("../../turtleactions/DictActions")({});
+    const { TurtleKey, IsTurtleKey } = global.Turtle.DictActions;
+    global.Turtle.DictActions = Object.assign(mockDictActions, { TurtleKey, IsTurtleKey });
+}
 
 class BaseBlock {
     constructor(name) {
@@ -256,6 +267,20 @@ describe("ProgramBlocks", () => {
             // Should not throw, error is handled gracefully
             expect(global.fetch).toHaveBeenCalled();
         });
+
+        test.each(["__proto__", "constructor", "prototype", ["__proto__"]])(
+            "rejects unsafe heap name %s when loading from app",
+            heapName => {
+                const block = getBlock("loadHeapFromApp");
+                const initialProto = Object.getPrototypeOf(logo.turtleHeaps);
+
+                block.flow([heapName, "http://test.com"], logo, 0, 1);
+
+                expect(activity.errorMsg).toHaveBeenCalledWith("The heap name is reserved.", 1);
+                expect(Object.hasOwn(logo.turtleHeaps, String(heapName))).toBe(false);
+                expect(Object.getPrototypeOf(logo.turtleHeaps)).toBe(initialProto);
+            }
+        );
     });
 
     describe("SaveHeapToAppBlock", () => {
@@ -292,6 +317,28 @@ describe("ProgramBlocks", () => {
 
             expect(activity.errorMsg).toHaveBeenCalledWith(
                 "Cannot find a valid heap for nonexistent",
+                1
+            );
+        });
+
+        test.each(["__proto__", "constructor", "prototype", ["__proto__"]])(
+            "rejects unsafe heap name %s when saving to app",
+            heapName => {
+                const block = getBlock("saveHeapToApp");
+
+                block.flow([heapName, "http://test.com"], logo, 0, 1);
+
+                expect(activity.errorMsg).toHaveBeenCalledWith("The heap name is reserved.", 1);
+            }
+        );
+
+        test("does not treat inherited Object prototype properties as valid heaps", () => {
+            const block = getBlock("saveHeapToApp");
+
+            block.flow(["toString", "http://test.com"], logo, 0, 1);
+
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "Cannot find a valid heap for toString",
                 1
             );
         });
@@ -468,6 +515,141 @@ describe("ProgramBlocks", () => {
             block.flow(["MyDict", [null, null]], logo, turtle, blk);
 
             expect(logo.turtleDicts[turtle]).toHaveProperty("MyDict");
+            expect(logo.turtleDicts[turtle]["MyDict"]).toEqual({ key1: "value1" });
+        });
+
+        test.each(["__proto__", "constructor", "prototype"])(
+            "rejects unsafe dictionary name %s when loading from file",
+            dictionaryName => {
+                const blk = 10;
+                const turtle = 0;
+                logo.turtleDicts[turtle] = {};
+                const registryPrototype = Object.getPrototypeOf(logo.turtleDicts[turtle]);
+                global.getTargetTurtle.mockReturnValue(null);
+
+                activity.blocks.blockList[blk] = {
+                    connections: [null, null, 20]
+                };
+                activity.blocks.blockList[20] = {
+                    name: "loadFile",
+                    value: ["filename", '{"key1": "value1"}']
+                };
+
+                getBlock("loadDict").flow([dictionaryName, [null, null]], logo, turtle, blk);
+
+                expect(activity.errorMsg).toHaveBeenCalledWith(
+                    "The dictionary name is reserved.",
+                    blk
+                );
+                expect(Object.hasOwn(logo.turtleDicts[turtle], dictionaryName)).toBe(false);
+                expect(Object.getPrototypeOf(logo.turtleDicts[turtle])).toBe(registryPrototype);
+            }
+        );
+
+        test("loads dictionary onto target turtle", () => {
+            const blk = 10;
+            const turtle = 0;
+            const targetTurtleIndex = 5;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(targetTurtleIndex);
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                name: "loadFile",
+                value: ["filename", '{"color": "red", "custom": "value"}']
+            };
+
+            const block = getBlock("loadDict");
+            block.flow(["turtle5", [null, null]], logo, turtle, blk);
+
+            expect(global.Turtle.DictActions.SetDictValue).toHaveBeenCalledWith(
+                targetTurtleIndex,
+                turtle,
+                "color",
+                "red"
+            );
+            expect(global.Turtle.DictActions.SetDictValue).toHaveBeenCalledWith(
+                targetTurtleIndex,
+                turtle,
+                "custom",
+                "value"
+            );
+            expect(logo.turtleDicts[turtle][targetTurtleIndex]).toEqual({ custom: "value" });
+        });
+
+        test("ignores unsafe keys when copying dictionary file to target turtle", () => {
+            const blk = 10;
+            const turtle = 0;
+            const targetTurtleIndex = 5;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(targetTurtleIndex);
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                name: "loadFile",
+                value: ["filename", '{"custom": "value", "__proto__": {"polluted": true}}']
+            };
+
+            const block = getBlock("loadDict");
+            block.flow(["target", [null, null]], logo, turtle, blk);
+
+            expect(logo.turtleDicts[turtle][targetTurtleIndex]).toEqual({ custom: "value" });
+            expect(Object.getPrototypeOf(logo.turtleDicts[turtle][targetTurtleIndex])).toBe(
+                Object.prototype
+            );
+            expect({}.polluted).toBeUndefined();
+        });
+
+        test("treats English and translated status keys the same in another language", () => {
+            const blk = 10;
+            const turtle = 0;
+            const targetTurtleIndex = 5;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(targetTurtleIndex);
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                name: "loadFile",
+                value: ["filename", '{"pen size": 3, "tamaño de la pluma": 4, "custom": 1}']
+            };
+
+            const english = global._;
+            global._ = s => (s === "pen size" ? "tamaño de la pluma" : s);
+            try {
+                getBlock("loadDict").flow(["turtle5", [null, null]], logo, turtle, blk);
+            } finally {
+                global._ = english;
+            }
+
+            expect(logo.turtleDicts[turtle][targetTurtleIndex]).toEqual({ custom: 1 });
+        });
+
+        test("rejects non-object JSON array when loading from file", () => {
+            const blk = 10;
+            const turtle = 0;
+            logo.turtleDicts[turtle] = {};
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                name: "loadFile",
+                value: ["filename", '["not", "a", "dictionary"]']
+            };
+
+            const block = getBlock("loadDict");
+            block.flow(["MyDict", [null, null]], logo, turtle, blk);
+
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "The file you selected does not contain a valid dictionary.",
+                blk
+            );
         });
 
         test("handles null arguments", () => {
@@ -536,6 +718,111 @@ describe("ProgramBlocks", () => {
             block.flow(["MyDict", {}], logo, turtle, blk);
 
             expect(logo.turtleDicts[turtle]).toHaveProperty("MyDict");
+            expect(logo.turtleDicts[turtle]["MyDict"]).toEqual({ key1: "value1" });
+        });
+
+        test.each(["__proto__", "constructor", "prototype"])(
+            "rejects unsafe dictionary name %s when setting from JSON",
+            dictionaryName => {
+                const blk = 10;
+                const turtle = 0;
+                logo.turtleDicts[turtle] = {};
+                const registryPrototype = Object.getPrototypeOf(logo.turtleDicts[turtle]);
+                global.getTargetTurtle.mockReturnValue(null);
+
+                activity.blocks.blockList[blk] = {
+                    connections: [null, null, 20]
+                };
+                activity.blocks.blockList[20] = {
+                    value: '{"key1": "value1"}'
+                };
+
+                getBlock("setDictionary").flow([dictionaryName, {}], logo, turtle, blk);
+
+                expect(activity.errorMsg).toHaveBeenCalledWith(
+                    "The dictionary name is reserved.",
+                    blk
+                );
+                expect(Object.hasOwn(logo.turtleDicts[turtle], dictionaryName)).toBe(false);
+                expect(Object.getPrototypeOf(logo.turtleDicts[turtle])).toBe(registryPrototype);
+            }
+        );
+
+        test("sets dictionary onto target turtle", () => {
+            const blk = 10;
+            const turtle = 0;
+            const targetTurtleIndex = 3;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(targetTurtleIndex);
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                value: '{"shade": 50, "custom": "value"}'
+            };
+
+            const block = getBlock("setDictionary");
+            block.flow(["turtle3", {}], logo, turtle, blk);
+
+            expect(global.Turtle.DictActions.SetDictValue).toHaveBeenCalledWith(
+                targetTurtleIndex,
+                turtle,
+                "shade",
+                50
+            );
+            expect(global.Turtle.DictActions.SetDictValue).toHaveBeenCalledWith(
+                targetTurtleIndex,
+                turtle,
+                "custom",
+                "value"
+            );
+            expect(logo.turtleDicts[turtle][targetTurtleIndex]).toEqual({ custom: "value" });
+        });
+
+        test("ignores unsafe keys when setting dictionary from string on target turtle", () => {
+            const blk = 10;
+            const turtle = 0;
+            const targetTurtleIndex = 5;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(targetTurtleIndex);
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                value: '{"custom": "value", "__proto__": {"polluted": true}}'
+            };
+
+            const block = getBlock("setDictionary");
+            block.flow(["target", {}], logo, turtle, blk);
+
+            expect(logo.turtleDicts[turtle][targetTurtleIndex]).toEqual({ custom: "value" });
+            expect(Object.getPrototypeOf(logo.turtleDicts[turtle][targetTurtleIndex])).toBe(
+                Object.prototype
+            );
+            expect({}.polluted).toBeUndefined();
+        });
+
+        test("rejects non-object JSON array", () => {
+            const blk = 10;
+            const turtle = 0;
+            logo.turtleDicts[turtle] = {};
+
+            activity.blocks.blockList[blk] = {
+                connections: [null, null, 20]
+            };
+            activity.blocks.blockList[20] = {
+                value: '["not", "a", "dictionary"]'
+            };
+
+            const block = getBlock("setDictionary");
+            block.flow(["MyDict", {}], logo, turtle, blk);
+
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "The block you selected does not contain a valid dictionary.",
+                blk
+            );
         });
 
         test("handles null arguments", () => {
@@ -585,6 +872,36 @@ describe("ProgramBlocks", () => {
             );
         });
 
+        test("falls back to empty dictionary if named dictionary is not set", () => {
+            const turtle = 0;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(null);
+
+            const block = getBlock("saveDict");
+            block.flow(["NonExistentDict", "dict.json"], logo, turtle, 10);
+
+            expect(activity.save.download).toHaveBeenCalledWith(
+                "json",
+                "data:text/json;charset-utf-8,{}",
+                "dict.json"
+            );
+        });
+
+        test("falls back to empty dictionary if dictionary name is an inherited property", () => {
+            const turtle = 0;
+            logo.turtleDicts[turtle] = {};
+            global.getTargetTurtle.mockReturnValue(null);
+
+            const block = getBlock("saveDict");
+            block.flow(["constructor", "dict.json"], logo, turtle, 10);
+
+            expect(activity.save.download).toHaveBeenCalledWith(
+                "json",
+                "data:text/json;charset-utf-8,{}",
+                "dict.json"
+            );
+        });
+
         test("handles null arguments", () => {
             const block = getBlock("saveDict");
             block.flow([null, null], logo, 0, 10);
@@ -626,11 +943,198 @@ describe("ProgramBlocks", () => {
             expect(activity.blocks.palettes.show).toHaveBeenCalled();
         });
 
-        test("handles missing arguments", () => {
+        test("opens specified palette case-insensitively and with trimmed whitespace", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const block = getBlock("openpalette");
+            block.flow(["  RHYTHM  "], logo, 0, 10);
+
+            expect(activity.blocks.palettes.hide).toHaveBeenCalled();
+            expect(activity.blocks.palettes.dict.rhythm.show).toHaveBeenCalled();
+            expect(activity.blocks.palettes.show).toHaveBeenCalled();
+        });
+
+        test("opens palette when localized name is capitalized (e.g. German 'Rhythmus')", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const originalTranslate = global._;
+            global._ = s => (s === "rhythm" ? "Rhythmus" : s);
+            try {
+                const block = getBlock("openpalette");
+                block.flow(["Rhythmus"], logo, 0, 10);
+
+                expect(activity.blocks.palettes.hide).toHaveBeenCalled();
+                expect(activity.blocks.palettes.dict.rhythm.show).toHaveBeenCalled();
+                expect(activity.blocks.palettes.show).toHaveBeenCalled();
+            } finally {
+                global._ = originalTranslate;
+            }
+        });
+
+        test("opens palette when user passes lowercase input for capitalized localized name", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const originalTranslate = global._;
+            global._ = s => (s === "rhythm" ? "Rhythmus" : s);
+            try {
+                const block = getBlock("openpalette");
+                block.flow(["rhythmus"], logo, 0, 10);
+
+                expect(activity.blocks.palettes.hide).toHaveBeenCalled();
+                expect(activity.blocks.palettes.dict.rhythm.show).toHaveBeenCalled();
+                expect(activity.blocks.palettes.show).toHaveBeenCalled();
+            } finally {
+                global._ = originalTranslate;
+            }
+        });
+
+        test("opens palette when non-English locale is active but canonical English name is passed", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const originalTranslate = global._;
+            global._ = s => (s === "rhythm" ? "Rhythmus" : s);
+            try {
+                const block = getBlock("openpalette");
+                block.flow(["rhythm"], logo, 0, 10);
+
+                expect(activity.blocks.palettes.hide).toHaveBeenCalled();
+                expect(activity.blocks.palettes.dict.rhythm.show).toHaveBeenCalled();
+                expect(activity.blocks.palettes.show).toHaveBeenCalled();
+            } finally {
+                global._ = originalTranslate;
+            }
+        });
+
+        test("opens palette with locale-aware matching (e.g. Turkish dotted I 'RİTİM')", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const originalTranslate = global._;
+            const originalI18next = global.i18next;
+            global._ = s => (s === "rhythm" ? "ritim" : s);
+            global.i18next = { language: "tr_TR" };
+            try {
+                const block = getBlock("openpalette");
+                block.flow(["RİTİM"], logo, 0, 10);
+
+                expect(activity.blocks.palettes.hide).toHaveBeenCalled();
+                expect(activity.blocks.palettes.dict.rhythm.show).toHaveBeenCalled();
+                expect(activity.blocks.palettes.show).toHaveBeenCalled();
+            } finally {
+                global._ = originalTranslate;
+                global.i18next = originalI18next;
+            }
+        });
+
+        test("handles missing arguments (empty array)", () => {
             const block = getBlock("openpalette");
             block.flow([], logo, 0, 10);
 
             expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+        });
+
+        test("handles missing arguments (null or undefined input) without throwing", () => {
+            const block = getBlock("openpalette");
+            expect(() => block.flow([null], logo, 0, 10)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+
+            activity.errorMsg.mockClear();
+            expect(() => block.flow([undefined], logo, 0, 11)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 11);
+
+            activity.errorMsg.mockClear();
+            expect(() => block.flow(null, logo, 0, 12)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 12);
+        });
+
+        test("handles non-string number input without throwing", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const block = getBlock("openpalette");
+            expect(() => block.flow([5], logo, 0, 10)).not.toThrow();
+            expect(activity.errorMsg).not.toHaveBeenCalled();
+            expect(activity.blocks.palettes.dict.rhythm.show).not.toHaveBeenCalled();
+        });
+
+        test("handles other non-string inputs (boolean, object) without throwing", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const block = getBlock("openpalette");
+            expect(() => block.flow([true], logo, 0, 10)).not.toThrow();
+            expect(() => block.flow([{}], logo, 0, 10)).not.toThrow();
+            expect(activity.blocks.palettes.dict.rhythm.show).not.toHaveBeenCalled();
+        });
+
+        test("handles non-string object that throws on string conversion without throwing", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const block = getBlock("openpalette");
+            const invalidObj = Object.create(null);
+            invalidObj.toString = null;
+
+            expect(() => block.flow([invalidObj], logo, 0, 10)).not.toThrow();
+            expect(activity.blocks.palettes.dict.rhythm.show).not.toHaveBeenCalled();
+        });
+
+        test("safely ignores empty string and non-matching palette names", () => {
+            activity.blocks.palettes.dict = {
+                rhythm: {
+                    name: "rhythm",
+                    show: jest.fn()
+                }
+            };
+
+            const block = getBlock("openpalette");
+            block.flow([""], logo, 0, 10);
+            block.flow(["nonexistent_palette"], logo, 0, 10);
+
+            expect(activity.blocks.palettes.dict.rhythm.show).not.toHaveBeenCalled();
+        });
+
+        test("handles missing activity.blocks.palettes gracefully", () => {
+            delete activity.blocks.palettes;
+            const block = getBlock("openpalette");
+
+            expect(() => block.flow(["rhythm"], logo, 0, 10)).not.toThrow();
         });
     });
 
@@ -664,6 +1168,14 @@ describe("ProgramBlocks", () => {
             expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
         });
 
+        test("reports an error instead of throwing when the slot is empty", () => {
+            const block = getBlock("deleteblock");
+            activity.blocks.blockList = [{ connections: [null], trash: false }];
+            expect(() => block.flow([null], logo, 0, 5)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+            expect(activity.blocks.sendStackToTrash).not.toHaveBeenCalled();
+        });
+
         test("ignores if already in trash", () => {
             const block = getBlock("deleteblock");
             activity.blocks.blockList = [{ trash: true }];
@@ -689,6 +1201,14 @@ describe("ProgramBlocks", () => {
             block.flow([], logo, 0, 5);
             expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
         });
+
+        test("reports an error instead of moving when the block slot is empty", () => {
+            const block = getBlock("moveblock");
+            activity.blocks.blockList = [{}];
+            block.flow([null, null, null], logo, 0, 5);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+            expect(activity.blocks.moveBlock).not.toHaveBeenCalled();
+        });
     });
 
     describe("RunBlock", () => {
@@ -712,8 +1232,100 @@ describe("ProgramBlocks", () => {
             ];
 
             const args = ["myBlock"];
-            block.flow(args, logo, 0, 5);
+            const flow = block.flow(args, logo, 0, 5);
             expect(args[0]).toBe(0);
+            expect(flow).toEqual([0, 1]);
+        });
+
+        test("reports an error instead of throwing when the slot is empty", () => {
+            const block = getBlock("runblock");
+            activity.blocks.blockList = [{ name: "start", value: 0 }];
+            expect(() => block.flow([null], logo, 0, 5)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+            expect(logo.runFromBlock).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ["renamed", [0, 1]],
+            ["action", undefined]
+        ])("matches the actual name of an action block: %s", (targetName, expectedFlow) => {
+            const block = getBlock("runblock");
+            activity.blocks.blockList = [
+                {
+                    name: "action",
+                    protoblock: { staticLabels: ["action"] },
+                    connections: [null, 1, 2, 3]
+                },
+                { name: "text", value: "renamed", protoblock: { staticLabels: [] } },
+                { name: "hidden", protoblock: { staticLabels: [] } },
+                { name: "hidden", protoblock: { staticLabels: [] } }
+            ];
+            logo.actions = { renamed: 2 };
+
+            const args = [targetName];
+            const flow = block.flow(args, logo, 0, 5);
+
+            if (expectedFlow === undefined) {
+                expect(args[0]).toBe(-1);
+                expect(flow).toBeUndefined();
+                expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+            } else {
+                expect(args[0]).toBe(0);
+                expect(flow).toEqual(expectedFlow);
+            }
+        });
+
+        test("resolves an action name from its connected reporter", () => {
+            const block = getBlock("runblock");
+            activity.blocks.blockList = [
+                {
+                    name: "action",
+                    connections: [null, 1, 2]
+                },
+                { name: "computedname", value: "changed after registration" },
+                { name: "hidden", protoblock: { staticLabels: [] } }
+            ];
+            logo.actions = { "computed action": 2 };
+            logo.parseArg = jest.fn(() => "side effect");
+
+            const args = ["computed action"];
+            const flow = block.flow(args, logo, 1, 5, "received");
+
+            expect(logo.parseArg).not.toHaveBeenCalled();
+            expect(args[0]).toBe(0);
+            expect(flow).toEqual([0, 1]);
+        });
+
+        test("prefers a matching action over an earlier static label", () => {
+            const block = getBlock("runblock");
+            activity.blocks.blockList = [
+                { name: "start", value: 0, protoblock: { staticLabels: ["start"] } },
+                { name: "action", connections: [null, 2, 3] },
+                { name: "text", value: "start" },
+                { name: "hidden", protoblock: { staticLabels: [] } }
+            ];
+            logo.actions = { start: 3 };
+
+            const args = ["start"];
+            const flow = block.flow(args, logo, 0, 5);
+
+            expect(args[0]).toBe(1);
+            expect(flow).toEqual([1, 1]);
+        });
+
+        test("skips null and trashed blocks when resolving a name", () => {
+            const block = getBlock("runblock");
+            activity.blocks.blockList = [
+                null,
+                { name: "old", trash: true, protoblock: { staticLabels: ["target"] } },
+                { name: "live", protoblock: { staticLabels: ["target"] } }
+            ];
+
+            const args = ["target"];
+            const flow = block.flow(args, logo, 0, 5);
+
+            expect(args[0]).toBe(2);
+            expect(flow).toEqual([2, 1]);
         });
     });
 
@@ -750,6 +1362,119 @@ describe("ProgramBlocks", () => {
             const block = getBlock("dockblock");
             block.flow([], logo, 0, 5);
             expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+        });
+
+        test("reports an error instead of throwing when the target slot is empty", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [{ connections: [null, null] }, { connections: [null] }];
+            expect(() => block.flow([null, 1, 1], logo, 0, 5)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+            expect(activity.blocks.adjustDocks).not.toHaveBeenCalled();
+        });
+
+        test("reports an error instead of throwing when the block to connect is empty", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [{ connections: [null, null] }, { connections: [null] }];
+            expect(() => block.flow([0, 1, null], logo, 0, 5)).not.toThrow();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 5);
+            expect(activity.blocks.adjustDocks).not.toHaveBeenCalled();
+        });
+
+        test("disconnects existing non-hidden block and docks the new block", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [
+                { name: "forward", connections: [null, 1, null] },
+                { name: "number", connections: [0] },
+                { name: "number", connections: [null] }
+            ];
+
+            block.flow([0, 1, 2], logo, 0, 5);
+
+            expect(activity.blocks.blockList[1].connections[0]).toBeNull();
+            expect(activity.blocks.blockList[0].connections[1]).toBe(2);
+            expect(activity.blocks.blockList[2].connections[0]).toBe(0);
+            expect(activity.blocks.adjustDocks).toHaveBeenCalledWith(0, true);
+        });
+
+        test("detaches an already-connected replacement block from its previous parent", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [
+                { name: "forward", connections: [null, 1, null] },
+                { name: "number", connections: [0] },
+                { name: "number", connections: [3] },
+                { name: "backward", connections: [null, 2, null] }
+            ];
+
+            block.flow([0, 1, 2], logo, 0, 5);
+
+            expect(activity.blocks.blockList[1].connections[0]).toBeNull();
+            expect(activity.blocks.blockList[3].connections[1]).toBeNull();
+            expect(activity.blocks.blockList[0].connections[1]).toBe(2);
+            expect(activity.blocks.blockList[2].connections[0]).toBe(0);
+            expect(activity.blocks.adjustDocks).toHaveBeenCalledWith(3, true);
+            expect(activity.blocks.adjustDocks).toHaveBeenCalledWith(0, true);
+        });
+
+        test("rejects docking an ancestor block that would introduce a cycle", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [
+                { name: "forward", connections: [2, 1] },
+                { name: "number", connections: [0] },
+                { name: "forward", connections: [null, 0] }
+            ];
+
+            block.flow([0, 1, 2], logo, 0, 5);
+
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "Cannot connect a block to its own ancestor.",
+                5
+            );
+            expect(activity.blocks.blockList[0].connections).toEqual([2, 1]);
+            expect(activity.blocks.blockList[1].connections).toEqual([0]);
+            expect(activity.blocks.blockList[2].connections).toEqual([null, 0]);
+            expect(activity.blocks.adjustDocks).not.toHaveBeenCalled();
+        });
+
+        test("disconnects existing next block when docking onto a clamp's hidden outie block", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [
+                { name: "note", connections: [null, null, 1] }, // block 0: note A
+                { name: "hidden", connections: [0, 2] }, // block 1: hidden outie of note A
+                { name: "note", connections: [1, null, null] }, // block 2: note B
+                { name: "print", connections: [null, null] } // block 3: loose print block
+            ];
+
+            block.flow([0, -1, 3], logo, 0, 5);
+
+            expect(activity.blocks.blockList[2].connections[0]).toBeNull();
+            expect(activity.blocks.blockList[1].connections[1]).toBe(3);
+            expect(activity.blocks.blockList[3].connections[0]).toBe(1);
+            expect(activity.blocks.adjustDocks).toHaveBeenCalledWith(1, true);
+        });
+
+        test("resizes previous enclosing clamp and adjusts previous parent docks when detaching a block", () => {
+            const block = getBlock("dockblock");
+            activity.blocks.blockList = [
+                { name: "right", connections: [null, null] },
+                { name: "forward", connections: [2, null] },
+                { name: "repeat", connections: [null, 1, null] }
+            ];
+            activity.blocks.clampBlocksToCheck = [];
+            activity.blocks.adjustExpandableClampBlock = jest.fn();
+            activity.blocks.findTopBlock = jest.fn(blk => blk);
+            activity.blocks.insideExpandableBlock = jest.fn(blk =>
+                blk === 1 && activity.blocks.blockList[1].connections[0] === 2 ? 2 : null
+            );
+
+            block.flow([0, 1, 1], logo, 0, 5);
+
+            expect(activity.blocks.blockList[2].connections[1]).toBeNull();
+            expect(activity.blocks.blockList[0].connections[1]).toBe(1);
+            expect(activity.blocks.blockList[1].connections[0]).toBe(0);
+            expect(activity.blocks.clampBlocksToCheck).toEqual([[2, 0]]);
+            expect(activity.blocks.adjustExpandableClampBlock).toHaveBeenCalledTimes(1);
+            expect(activity.blocks.adjustDocks).toHaveBeenCalledWith(2, true);
+            expect(activity.blocks.adjustDocks).toHaveBeenCalledWith(0, true);
         });
     });
 

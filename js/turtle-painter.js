@@ -16,8 +16,8 @@
  */
 
 /*
-   global _, getMunsellColor, getcolor, hex2rgb, STROKECOLORS, FILLCOLORS,
-   TURTLESVG, WRAP, clampNumber
+   global _, getMunsellColor, getcolor, hex2rgb, isValidHex, STROKECOLORS,
+   FILLCOLORS, TURTLESVG, WRAP, clampNumber
  */
 
 /*
@@ -27,7 +27,7 @@
    - js/utils/munsell.js
         getMunsellColor, getcolor
    - js/utils/utils.js
-        hex2rgb
+        hex2rgb, isValidHex
    - js/artwork.js
         STROKECOLORS, FILLCOLORS, TURTLESVG
    - js/toolbar.js
@@ -48,19 +48,35 @@ const DEFAULTFONT = "sans-serif"; // also used in PenBlocks.js
 const SCROLL_CANVAS_SCALE = 3;
 
 /**
+ * Upper bound (in degrees) on the angle argument accepted by doArc().
+ * doArc() draws in chunks of 90 degrees or less, so its draw loop runs
+ * roughly `angle / 90` times; this cap bounds that loop to a few hundred
+ * iterations (125 full rotations) regardless of how the angle was supplied
+ * (block argument, embedded-in-note playback, or JS-authored code), rather
+ * than reusing Wrap Mode's canvas-distance limits, which describe something
+ * unrelated to rotation.
+ */
+const MAX_ARC_ANGLE = 45000;
+
+/**
+ * Upper bound on the steps doForward() accepts in Wrap Mode. Wrapping draws the
+ * line in 5-step segments in a synchronous loop, and each segment adds to the SVG
+ * output, so very large values freeze the page and eventually overflow the SVG
+ * string. A million steps takes well under a second and crosses a typical canvas
+ * hundreds of times. The limit is fixed rather than derived from the canvas size so
+ * that a project behaves the same on every screen. Without wrapping, the line is
+ * drawn in one call and no limit is needed.
+ */
+const MAX_WRAP_STEPS = 1000000;
+
+/**
  * Class pertaining to visual actions for each turtle.
  *
  * @class
- * @classdesc This is the prototype of the Painter for each Turtle component. It is responsible
- * for the visual actions and artworks of the Turtle. It is mostly view specific and communicates
- * with methods of Turtle and Turtles objects. An action may require updating the state of the
- * Turtle or the Turtles object.
- *
- * @todo move visual artwork related states from logo.js to here eventually.
- * As of now, some state variables are present in logo.js. To ensure modularity and independence of
- * components, Logo should contain members only related to execution of blocks while the logic of
- * execution of blocks should be present in respective files in blocks/ directory, which should
- * eventually use members of this file and turtle-singer.js to proceed.
+ * @classdesc This is the prototype of the Painter for each Turtle component. It owns the
+ * per-turtle drawing state and actions. It is mostly view specific and communicates with methods
+ * of Turtle and Turtles objects. An action may require updating the state of the Turtle or the
+ * Turtles object.
  *
  * Private methods' names begin with underscore '_".
  * Unused methods' names begin with double underscore '__'.
@@ -79,9 +95,11 @@ class Painter {
         this.turtles = turtle.turtles;
         this.activity = turtle.activity;
 
-        // Things used for what the turtle draws
         this._svgOutput = "";
-        this._svgPath = false; // are we currently drawing a path?
+        this._svgPath = false;
+
+        // Reset control points and close open SVG path if any
+        this.reset();
 
         this._color = DEFAULTCOLOR;
         this._value = DEFAULTVALUE;
@@ -89,13 +107,9 @@ class Painter {
         this._stroke = DEFAULTSTROKE;
         this._font = DEFAULTFONT;
 
-        // Control points for bezier curves
-        this.cp1x = 0;
-        this.cp1y = 100;
-        this.cp2x = 100;
-        this.cp2y = 100;
-
-        this._canvasColor = "rgba(255,0,49,1)"; // '#ff0031';
+        // Kept as a Munsell hex string: _processColor() converts it on every
+        // stroke, and converting an already-converted rgba string yields black.
+        this._canvasColor = "#ff0031";
         this._canvasAlpha = 1.0;
         this._fillState = false;
         this._hollowState = false;
@@ -108,6 +122,25 @@ class Painter {
         this._cachedCanvasHeight = 0;
         this._pendingCanvasUpdate = false;
         this._rafId = null;
+    }
+
+    /**
+     * Resets transient bezier control-point and wrap state for consecutive runs.
+     * Closes any open SVG path while preserving accumulated SVG output
+     * and persistent pen styling attributes (color, value, chroma, stroke, font).
+     *
+     * @returns {void}
+     */
+    reset() {
+        if (typeof this.closeSVG === "function") {
+            this.closeSVG();
+        }
+        this.cp1x = 0;
+        this.cp1y = 100;
+        this.cp2x = 100;
+        this.cp2y = 100;
+        this.wrap = null;
+        this._wrapStack = [];
     }
 
     // ========= Setters, Getters =============================================
@@ -238,6 +271,8 @@ class Painter {
      * @private
      */
     _scheduleCanvasUpdate() {
+        this.activity.artworkRevision = (this.activity.artworkRevision || 0) + 1;
+
         if (this._pendingCanvasUpdate) {
             return; // Already scheduled
         }
@@ -775,7 +810,13 @@ class Painter {
      * @private
      */
     _processColor() {
-        const color = hex2rgb(this._canvasColor, this._canvasAlpha);
+        // _canvasColor is normally a Munsell hex string. Tolerate an
+        // already-converted "rgba(...)" string as well: hex2rgb() fails closed
+        // to black on anything that is not hex, so without this guard a single
+        // stray rgba write turns every later stroke black with no error.
+        const color = isValidHex(this._canvasColor)
+            ? hex2rgb(this._canvasColor, this._canvasAlpha)
+            : this._canvasColor.replace(/,[\d.]+\)$/, `,${this._canvasAlpha})`);
         this.turtle.ctx.strokeStyle = color;
         this.turtle.ctx.fillStyle = color;
     }
@@ -788,8 +829,13 @@ class Painter {
             // For the SVG output, we need to replace rgba() with
             // rgb();fill-opacity:1 and rgb();stroke-opacity:1
 
-            let svgColor = this._canvasColor.replace(/rgba/g, "rgb");
-            svgColor = svgColor.substr(0, this._canvasColor.length - 4) + ");";
+            // The opacity travels separately in fill-opacity/stroke-opacity
+            // below, so the color itself is emitted as rgb(...) with the alpha
+            // channel dropped. Accepts either representation of _canvasColor.
+            const rgba = isValidHex(this._canvasColor)
+                ? hex2rgb(this._canvasColor)
+                : this._canvasColor;
+            const svgColor = rgba.replace("rgba(", "rgb(").replace(/,[\d.]+\)$/, ");");
 
             this._svgOutput += '" style="stroke-linecap:round;fill:';
             this._svgOutput += this._fillState
@@ -808,8 +854,11 @@ class Painter {
      * Takes in turtle functions to reset the turtle position, pen, skin, media.
      *
      * @param steps - the number of steps the turtle goes forward by
+     * @param linePart - "first", "middle" or "last" when drawing part of a longer move
+     * @param totalSteps - the whole move that steps is part of, checked against
+     *     MAX_WRAP_STEPS (defaults to steps)
      */
-    doForward(steps, linePart) {
+    doForward(steps, linePart, totalSteps = steps) {
         steps = Number(steps);
         if (!Number.isFinite(steps)) {
             this.turtles.activity.errorMsg(NANERRORMSG);
@@ -859,6 +908,16 @@ class Painter {
             this._move(ox, oy, nx, ny, true, linePart);
             this._scheduleCanvasUpdate();
         } else {
+            if (Math.abs(totalSteps) > MAX_WRAP_STEPS) {
+                this.turtles.activity.errorMsg(
+                    _("Steps must be within -%s to %s when Wrap Mode is on.").replace(
+                        /%s/g,
+                        MAX_WRAP_STEPS
+                    )
+                );
+                return;
+            }
+
             const stepUnit = 5;
             let xIncrease, yIncrease;
             if (steps > 0) {
@@ -888,6 +947,11 @@ class Painter {
                     this.turtle.ctx.moveTo(this.turtle.container.x, this.turtle.container.y);
                 }
 
+                // Start a new path for each segment; otherwise every stroke() redraws
+                // all the earlier segments and the loop slows down quadratically.
+                this.turtle.ctx.beginPath();
+                this.turtle.ctx.moveTo(this.turtle.container.x, this.turtle.container.y);
+
                 // Get old turtle point
                 oy = turtles.screenY2turtleY(this.turtle.container.y);
                 ox = turtles.screenX2turtleX(this.turtle.container.x);
@@ -907,10 +971,21 @@ class Painter {
             this._scheduleCanvasUpdate();
         }
         // Update media positions
-        const view = this.turtle._view;
-        if (view && typeof view._updateMediaPositions === "function") {
-            view._updateMediaPositions();
+        if (typeof this.turtle._updateMediaPositions === "function") {
+            this.turtle._updateMediaPositions();
         }
+    }
+
+    /**
+     * Maps any finite angle into [0, 360). A loop adding 360 per turn hangs on a
+     * large negative angle, and never ends once 360 is below the number's precision.
+     *
+     * @private
+     * @param {Number} degrees - finite angle in degrees
+     * @returns {Number} the same heading in [0, 360)
+     */
+    static _normalizeHeading(degrees) {
+        return ((degrees % 360) + 360) % 360;
     }
 
     /**
@@ -925,18 +1000,10 @@ class Painter {
             return;
         }
 
-        this.turtle.orientation += degrees;
-        while (this.turtle.orientation < 0) {
-            this.turtle.orientation += 360;
-        }
-
-        this.turtle.orientation %= 360;
+        this.turtle.orientation = Painter._normalizeHeading(this.turtle.orientation + degrees);
         this.turtle.container.rotation = this.turtle.orientation;
 
-        // We cannot update the cache during the 'tween'
-        if (!this.turtle.blinking()) {
-            this.turtle.updateCache();
-        }
+        this._scheduleCanvasUpdate();
     }
 
     /**
@@ -976,9 +1043,8 @@ class Painter {
 
         this._move(ox, oy, nx, ny, true);
         this._scheduleCanvasUpdate();
-        const view = this.turtle._view;
-        if (view && typeof view._updateMediaPositions === "function") {
-            view._updateMediaPositions();
+        if (typeof this.turtle._updateMediaPositions === "function") {
+            this.turtle._updateMediaPositions();
         }
     }
 
@@ -994,18 +1060,10 @@ class Painter {
             return;
         }
 
-        this.turtle.orientation = degrees;
-        while (this.turtle.orientation < 0) {
-            this.turtle.orientation += 360;
-        }
-
-        this.turtle.orientation %= 360;
+        this.turtle.orientation = Painter._normalizeHeading(degrees);
         this.turtle.container.rotation = this.turtle.orientation;
 
-        // We cannot update the cache during the 'tween'
-        if (!this.turtle.blinking()) {
-            this.turtle.updateCache();
-        }
+        this._scheduleCanvasUpdate();
     }
 
     /**
@@ -1021,6 +1079,11 @@ class Painter {
         radius = Number(radius);
         if (!Number.isFinite(angle) || !Number.isFinite(radius)) {
             this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
+
+        if (Math.abs(angle) > MAX_ARC_ANGLE) {
+            this.turtles.activity.errorMsg(_("Arc angle must be within -45000 to 45000 degrees."));
             return;
         }
 
@@ -1048,23 +1111,48 @@ class Painter {
     }
 
     /**
+     * Extracts and validates finite control-point coordinates.
+     *
+     * @param {Array|number} vector - [x coordinate, y coordinate] or x coordinate
+     * @param {number} [optY] - y coordinate if vector is a number
+     * @returns {number[]|null} [x, y] pair or null if invalid
+     */
+    _parseControlPoint(vector, optY) {
+        const x = Array.isArray(vector) ? vector[0] : vector;
+        const y = Array.isArray(vector) ? vector[1] : optY;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return null;
+        }
+        return [x, y];
+    }
+
+    /**
      * Sets control point 1 for bezier curve.
      *
-     * @param {List} [x coordinate, y coordinate]
+     * @param {Array|number} vector - [x coordinate, y coordinate] or x coordinate
+     * @param {number} [optY] - y coordinate if vector is a number
      */
-    setControlPoint1(vector) {
-        this.cp1x = vector[0];
-        this.cp1y = vector[1];
+    setControlPoint1(vector, optY) {
+        const point = this._parseControlPoint(vector, optY);
+        if (!point) {
+            return;
+        }
+        [this.cp1x, this.cp1y] = point;
     }
 
     /**
      * Sets control point 2 for bezier curve.
      *
-     * @param {List} [x coordinate, y coordinate]
+     * @param {Array|number} vector - [x coordinate, y coordinate] or x coordinate
+     * @param {number} [optY] - y coordinate if vector is a number
      */
-    setControlPoint2(vector) {
-        this.cp2x = vector[0];
-        this.cp2y = vector[1];
+    setControlPoint2(vector, optY) {
+        const point = this._parseControlPoint(vector, optY);
+        if (!point) {
+            return;
+        }
+        [this.cp2x, this.cp2y] = point;
     }
 
     /**
@@ -1078,6 +1166,18 @@ class Painter {
         const cp1y = this.cp1y;
         const cp2x = this.cp2x;
         const cp2y = this.cp2y;
+
+        if (
+            !Number.isFinite(x2) ||
+            !Number.isFinite(y2) ||
+            !Number.isFinite(cp1x) ||
+            !Number.isFinite(cp1y) ||
+            !Number.isFinite(cp2x) ||
+            !Number.isFinite(cp2y)
+        ) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
 
         let fx, fy;
         let ax, ay, bx, by, cx, cy, dx, dy;
@@ -1268,6 +1368,13 @@ class Painter {
                     '<path d="M ' + ix * turtlesScale + "," + iy * turtlesScale + " ";
             }
 
+            // Start a new path like forward and arc do, or the stroke below
+            // also paints the previous block's line again in this colour.
+            if (!this._fillState) {
+                this.turtle.ctx.beginPath();
+                this.turtle.ctx.moveTo(ix, iy);
+            }
+
             const nstepsCurve = this._estimateBezierSteps(ix, iy, cx1, cy1, cx2, cy2, fx, fy);
 
             this._svgBezier(nstepsCurve, ix, iy, cx1, cy1, cx2, cy2, fx, fy, true);
@@ -1277,6 +1384,9 @@ class Painter {
 
             // draw it
             this.turtle.ctx.stroke();
+            if (!this._fillState) {
+                this.turtle.ctx.closePath();
+            }
         } else {
             this.turtle.x = x2;
             this.turtle.y = y2;
@@ -1337,8 +1447,7 @@ class Painter {
             this.turtle.x = 0;
             this.turtle.y = 0;
             this.turtle.orientation = 0.0;
-            turtles.gx = this.turtle.ctx.canvas.width;
-            turtles.gy = this.turtle.ctx.canvas.height;
+            this._centerScroll();
         }
 
         const i = turtles.getIndexOfTurtle(this.turtle) % 10;
@@ -1396,7 +1505,10 @@ class Painter {
         this._fillState = false;
         this._hollowState = false;
 
-        this._canvasColor = hex2rgb(getMunsellColor(this.color, this.value, this.chroma));
+        // Store the hex string, exactly as doSetColor/doSetChroma/doSetValue/
+        // doSetHue do. Pre-converting to rgba here made _processColor() convert
+        // it a second time, which yields black for every stroke after a clear.
+        this._canvasColor = getMunsellColor(this.color, this.value, this.chroma);
 
         this._svgOutput = "";
         this._svgPath = false;
@@ -1417,12 +1529,31 @@ class Painter {
     }
 
     /**
+     * Puts the visible area in the middle of the scroll buffer, so that it can
+     * scroll the same distance in every direction.
+     */
+    _centerScroll() {
+        const turtles = this.turtles;
+        if (!turtles.canvas1) {
+            // doScrollXY centers it when it creates the buffer
+            return;
+        }
+        turtles.gx = Math.floor((turtles.canvas1.width - this.turtle.ctx.canvas.width) / 2);
+        turtles.gy = Math.floor((turtles.canvas1.height - this.turtle.ctx.canvas.height) / 2);
+    }
+
+    /**
      * As the canvas scrolls the turtle is drawn under.
      *
      * @param dx - change in x coordinate
      * @param dy - change in y coordinate
      */
     doScrollXY(dx, dy) {
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
+
         // Scroll canvas uses SCROLL_CANVAS_SCALE multiplier for buffer sizing
 
         const imgData = this.turtle.ctx.getImageData(
@@ -1434,14 +1565,13 @@ class Painter {
 
         const turtles = this.turtles;
         if (!turtles.canvas1) {
-            turtles.gx = this.turtle.ctx.canvas.width;
-            turtles.gy = this.turtle.ctx.canvas.height;
             turtles.canvas1 = document.createElement("canvas");
             // Use 2x viewport instead of 3x to save ~40 MB of memory.
             // At 1920x1080: 2x = 3840x2160x4 = 33 MB vs 3x = 5760x3240x4 = 75 MB.
             turtles.canvas1.width = (SCROLL_CANVAS_SCALE - 1) * this.turtle.ctx.canvas.width;
             turtles.canvas1.height = (SCROLL_CANVAS_SCALE - 1) * this.turtle.ctx.canvas.height;
-            turtles.c1ctx = turtles.canvas1.getContext("2d");
+            this._centerScroll();
+            turtles.c1ctx = turtles.canvas1.getContext("2d", { willReadFrequently: true });
             turtles.c1ctx.rect(
                 0,
                 0,
@@ -1456,11 +1586,27 @@ class Painter {
 
         turtles.gy -= dy;
         turtles.gx -= dx;
-        // Clamp scroll position to stay within buffer canvas bounds
-        const maxScrollX = (SCROLL_CANVAS_SCALE - 1) * this.turtle.ctx.canvas.width;
-        const maxScrollY = (SCROLL_CANVAS_SCALE - 1) * this.turtle.ctx.canvas.height;
-        turtles.gx = clampNumber(turtles.gx, 0, maxScrollX);
-        turtles.gy = clampNumber(turtles.gy, 0, maxScrollY);
+        // When the visible area would leave the buffer canvas on an axis, move the
+        // buffer's contents by whole pixels so that axis is back in the middle,
+        // keeping its fraction, and keep scrolling
+        const maxScrollX = turtles.canvas1.width - this.turtle.ctx.canvas.width;
+        const maxScrollY = turtles.canvas1.height - this.turtle.ctx.canvas.height;
+        const recenterShift = (offset, max) =>
+            offset < 0 || offset > max ? Math.floor(max / 2) - Math.floor(offset) : 0;
+        const shiftX = recenterShift(turtles.gx, maxScrollX);
+        const shiftY = recenterShift(turtles.gy, maxScrollY);
+        if (shiftX !== 0 || shiftY !== 0) {
+            const bufferData = turtles.c1ctx.getImageData(
+                0,
+                0,
+                turtles.canvas1.width,
+                turtles.canvas1.height
+            );
+            turtles.c1ctx.clearRect(0, 0, turtles.canvas1.width, turtles.canvas1.height);
+            turtles.c1ctx.putImageData(bufferData, shiftX, shiftY);
+            turtles.gx += shiftX;
+            turtles.gy += shiftY;
+        }
 
         const newImgData = turtles.c1ctx.getImageData(
             turtles.gx,
@@ -1504,6 +1650,10 @@ class Painter {
      * @param color - hex code specifying color
      */
     doSetColor(color) {
+        if (!Number.isFinite(Number(color))) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
         this.closeSVG();
         this.color = Number(color);
         const results = getcolor(this.color);
@@ -1521,6 +1671,10 @@ class Painter {
      * @param chroma - chroma hex code
      */
     doSetChroma(chroma) {
+        if (!Number.isFinite(Number(chroma))) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
         this.closeSVG();
         this.chroma = Number(chroma);
         this._canvasColor = getMunsellColor(this.color, this.value, this.chroma);
@@ -1533,6 +1687,10 @@ class Painter {
      * @param shade - shade hex code
      */
     doSetValue(shade) {
+        if (!Number.isFinite(Number(shade))) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
         this.closeSVG();
         this.value = Number(shade);
         this._canvasColor = getMunsellColor(this.color, this.value, this.chroma);
@@ -1545,6 +1703,10 @@ class Painter {
      * @param hue - hue hex code
      */
     doSetHue(hue) {
+        if (!Number.isFinite(Number(hue))) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
         this.closeSVG();
         this.color = Number(hue);
         this._canvasColor = getMunsellColor(this.color, this.value, this.chroma);
@@ -1557,7 +1719,29 @@ class Painter {
      * @param alpha - alpha value
      */
     doSetPenAlpha(alpha) {
-        this.canvasAlpha = alpha;
+        alpha = Number(alpha);
+        if (!Number.isFinite(alpha)) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
+        this.closeSVG();
+        this.canvasAlpha = clampNumber(alpha, 0, 1);
+        this._processColor();
+    }
+
+    /**
+     * Sets the pen's translucency as the Set Translucency block takes it:
+     * 0 is opaque and 100 is invisible.
+     *
+     * @param translucency - translucency from 0 to 100
+     */
+    doSetTranslucency(translucency) {
+        translucency = Number(translucency);
+        if (!Number.isFinite(translucency)) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
+        this.doSetPenAlpha(1.0 - (translucency % 101) / 100);
     }
 
     /**
@@ -1566,6 +1750,18 @@ class Painter {
      * @param size - pen size which is assigned to pen stroke
      */
     doSetPensize(size) {
+        size = Number(size);
+        if (!Number.isFinite(size)) {
+            this.turtles.activity.errorMsg(NANERRORMSG);
+            return;
+        }
+        // A canvas ignores a lineWidth of 0 or less and keeps the old width, so
+        // storing it would leave the Pen size block and SVG export out of step.
+        if (size <= 0) {
+            this.turtles.activity.errorMsg(_("Pen size must be greater than 0."));
+            return;
+        }
+
         this.closeSVG();
         this.stroke = size;
         if (this.turtle.ctx.lineWidth !== this.stroke) {

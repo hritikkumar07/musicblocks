@@ -30,15 +30,21 @@ global.frequencyToPitch = jest.fn(freq => {
     if (freq === 440) return ["A", "4"];
     return ["G♯", "4"];
 });
+const mockFrequencyToPitch = global.frequencyToPitch;
 
 global.toFraction = jest.fn(num => [1, 1]);
+global._ = jest.fn(str => str);
+global.plainUnwritableTuplets = require("../utils/musicutils-rhythm").plainUnwritableTuplets;
+
+const { frequencyToPitch: realFrequencyToPitch } = require("../utils/musicutils-pitch");
 
 const {
     getABCHeader,
     processABCNotes,
     saveAbcOutput,
     ACCIDENTAL_MAP,
-    OCTAVE_NOTATION_MAP
+    OCTAVE_NOTATION_MAP,
+    AbcExporter
 } = require("../abc");
 
 describe("getABCHeader", () => {
@@ -68,7 +74,7 @@ describe("processABCNotes - Basic Note Processing", () => {
 
     it("should process notes and update notationNotes correctly", () => {
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("^G4 ^G4 F4 F4 ^G2 ^G8 ");
+        expect(logo.notationNotes["0"]).toBe("^G4 F4 ^G8 | ");
     });
 
     it("should handle octaves 5 and above correctly (lowercase and proper octave markers)", () => {
@@ -77,7 +83,13 @@ describe("processABCNotes - Basic Note Processing", () => {
             [["C8"], 4, 0, null, null, -1, false]
         ];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("g4 g4 c'''4 c'''4 ");
+        expect(logo.notationNotes["0"]).toBe("g4 c'''4 ");
+    });
+
+    it("should write a note with no pitches as a rest", () => {
+        logo.notation.notationStaging["0"] = [[[], 4, 0, null, null, -1, false]];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("z4 ");
     });
 
     it("should insert a newline after every 8 notes", () => {
@@ -91,6 +103,24 @@ describe("processABCNotes - Basic Note Processing", () => {
         processABCNotes(logo, "0");
         // Check if newline exists in the output
         expect(logo.notationNotes["0"]).toMatch(/\n/);
+    });
+
+    it("should format octave 0 and negative octaves (-1 and -2) with correct ABC octave commas and no hyphens", () => {
+        logo.notation.notationStaging["0"] = [
+            [["C0"], 4, 0, null, null, -1, false],
+            [["C-1"], 4, 0, null, null, -1, false],
+            [["D-2"], 4, 0, null, null, -1, false]
+        ];
+        processABCNotes(logo, "0", "C major");
+        expect(logo.notationNotes["0"]).toBe("C,,,,4 C,,,,,4 D,,,,,,4 ");
+    });
+
+    it("should format signed octaves in unkeyed __toABCnote fallback", () => {
+        const mockLogo = { notation: { notationStaging: { 0: [] } } };
+        const exporter = new AbcExporter(mockLogo, "0", "C major", "0");
+        expect(exporter.__toABCnote("C♯♯♯0")).toBe("^^^C,,,,");
+        expect(exporter.__toABCnote("C♯♯♯-1")).toBe("^^^C,,,,,");
+        expect(exporter.__toABCnote("C♯♯♯-2")).toBe("^^^C,,,,,,");
     });
 });
 describe("processABCNotes - Advanced Note Handling", () => {
@@ -112,8 +142,7 @@ describe("processABCNotes - Advanced Note Handling", () => {
     it("should handle staccato and dots", () => {
         logo.notation.notationStaging["0"] = [[["C4"], 4, 2, null, null, -1, true]];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toContain("C4..");
-        expect(logo.notationNotes["0"]).toContain(".");
+        expect(logo.notationNotes["0"]).toBe(".C7 ");
     });
 
     it("should convert durations using the map and fallback to string", () => {
@@ -128,7 +157,7 @@ describe("processABCNotes - Advanced Note Handling", () => {
         expect(output).toContain("C1/4");
         expect(output).toContain("D1/2");
         expect(output).toContain("E16");
-        expect(output).toContain("F5");
+        expect(output).toContain("F16/5");
     });
 
     it("should write accidental markers before the ABC pitch", () => {
@@ -142,7 +171,8 @@ describe("processABCNotes - Advanced Note Handling", () => {
 
         processABCNotes(logo, "0");
 
-        expect(logo.notationNotes["0"]).toBe("^^C4 ^^C4 ^D4 ^D4 =E4 =E4 _F4 _F4 __G4 __G4 ");
+        // The header opens in M:C, so a barline falls after the fourth quarter note.
+        expect(logo.notationNotes["0"]).toBe("^^C4 ^D4 =E4 _F4 | __G4 ");
     });
 
     it("should support ASCII accidentals without changing lowercase B notes", () => {
@@ -154,7 +184,9 @@ describe("processABCNotes - Advanced Note Handling", () => {
 
         processABCNotes(logo, "0");
 
-        expect(logo.notationNotes["0"]).toBe("^G4 ^G4 _B4 _B4 B4 B4 ");
+        // The natural cancels the B flat, which is still in force: this exporter writes no
+        // bar line to end its reach, so a bare B would sound flat too.
+        expect(logo.notationNotes["0"]).toBe("^G4 _B4 =B4 ");
     });
 
     it("should preserve rests without accidental matching", () => {
@@ -162,7 +194,7 @@ describe("processABCNotes - Advanced Note Handling", () => {
 
         processABCNotes(logo, "0");
 
-        expect(logo.notationNotes["0"]).toBe("R4 R4 ");
+        expect(logo.notationNotes["0"]).toBe("z4 ");
     });
 });
 describe("processABCNotes - Control Strings", () => {
@@ -207,7 +239,7 @@ describe("processABCNotes - Control Strings", () => {
         expect(out).toContain("V:2");
         expect(out).toContain("V:3");
         expect(out).toContain("V:4");
-        expect(out).toContain("unknown command");
+        expect(out).not.toContain("unknown command");
     });
 
     it("should handle meter command", () => {
@@ -219,7 +251,54 @@ describe("processABCNotes - Control Strings", () => {
     it("should handle pickup command", () => {
         logo.notation.notationStaging["0"] = ["pickup", "8"];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toContain("K: pickup=8");
+        expect(logo.notationNotes["0"]).not.toContain("K:");
+    });
+
+    it("should handle slurs beginning before the first note", () => {
+        logo.notation.notationStaging["0"] = [
+            "begin slur",
+            [["C4"], 4, 0, null, null, -1, false],
+            [["D4"], 4, 0, null, null, -1, false],
+            "end slur"
+        ];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("(C4 D4) ");
+    });
+
+    it("should attach tie directly to preceding note without whitespace", () => {
+        logo.notation.notationStaging["0"] = [
+            [["C4"], 4, 0, null, null, -1, false],
+            "tie",
+            [["C4"], 4, 0, null, null, -1, false]
+        ];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("C4- C4 ");
+    });
+
+    it("should place opening slur on the correct note when preceded by another note", () => {
+        logo.notation.notationStaging["0"] = [
+            [["B3"], 4, 0, null, null, -1, false],
+            "begin slur",
+            [["C4"], 4, 0, null, null, -1, false],
+            [["D4"], 4, 0, null, null, -1, false],
+            "end slur"
+        ];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("B,4 (C4 D4) ");
+    });
+
+    it("should handle nested slurs with consecutive begin slur markers", () => {
+        logo.notation.notationStaging["0"] = [
+            "begin slur",
+            "begin slur",
+            [["C4"], 4, 0, null, null, -1, false],
+            [["D4"], 4, 0, null, null, -1, false],
+            "end slur",
+            [["E4"], 4, 0, null, null, -1, false],
+            "end slur"
+        ];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("((C4 D4) E4) ");
     });
 });
 
@@ -240,9 +319,7 @@ describe("processABCNotes - Chords", () => {
 
         processABCNotes(logo, "0");
         const out = logo.notationNotes["0"];
-        expect(out).toContain("C4 [C");
-        expect(out).toContain("E4");
-        expect(out).toContain("G4 G]4");
+        expect(out).toBe("[C E G]4 [A]4 ");
     });
 
     it("should handle articulation inside chords", () => {
@@ -255,7 +332,7 @@ describe("processABCNotes - Chords", () => {
         ];
 
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toContain("C4 [C");
+        expect(logo.notationNotes["0"]).toBe("!accent![C E]4 ");
     });
 });
 
@@ -267,33 +344,54 @@ describe("processABCNotes - Tuplet Handling", () => {
 
     it("should process standard tuplets correctly", () => {
         logo.notation.notationStaging["0"] = [
-            [["G♯4"], 4, 0, 3, 2, -1, false],
-            [["F4"], 4, 0, 3, 2, -1, false],
-            [["G♯4"], 4, 0, 3, 2, -1, false]
+            [["G♯4"], 1, 0, [3, 1], 2, -1, false],
+            [["F4"], 1, 0, [3, 1], 2, -1, false],
+            [["G♯4"], 1, 0, [3, 1], 2, -1, false]
         ];
 
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("(1:1^G 2^G 2^G 2 ");
+        expect(logo.notationNotes["0"]).toBe("(3:2^G8F8^G8 | ");
+    });
+
+    it("should preserve each note in a tuplet", () => {
+        logo.notation.notationStaging["0"] = [
+            [["G4"], 1, 0, [3, 1], 2, -1, false],
+            [["F4"], 1, 0, [3, 1], 2, -1, false],
+            [["A4"], 1, 0, [3, 1], 2, -1, false]
+        ];
+
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("(3:2G8F8A8 | ");
     });
 
     it("should handle array of notes (chords) inside tuplets", () => {
-        logo.notation.notationStaging["0"] = [[["C4", "E4"], 4, 0, 1, 1, -1, false]];
+        logo.notation.notationStaging["0"] = [[["C4", "E4"], 1, 0, [3, 1], 2, -1, false]];
 
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toContain("[C E ]");
+        expect(logo.notationNotes["0"]).toBe("(3:2:1[CE]8 ");
     });
 
     it("should handle staccato inside tuplets", () => {
-        logo.notation.notationStaging["0"] = [[["C4", "E4"], 4, 0, 1, 1, -1, true]];
+        logo.notation.notationStaging["0"] = [[["C4", "E4"], 1, 0, [3, 1], 2, -1, true]];
 
         processABCNotes(logo, "0");
         expect(logo.notationNotes["0"]).toContain(".");
     });
 
+    it("should handle a partial tuplet followed by a string entry", () => {
+        logo.notation.notationStaging["0"] = [
+            [["A4"], 1, 0, [3, 1], 2, -1, false],
+            [["B4"], 1, 0, [3, 1], 2, -1, false],
+            ")"
+        ];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("(3:2:2A8B8 ");
+    });
+
     it("should handle incomplete/mixed tuplets logic", () => {
         logo.notation.notationStaging["0"] = [
-            [["A4"], 4, 0, 3, 2, -1, false],
-            [["B4"], 4, 0, 3, 2, -1, false]
+            [["A4"], 1, 0, [3, 1], 2, -1, false],
+            [["B4"], 1, 0, [3, 1], 2, -1, false]
         ];
         processABCNotes(logo, "0");
         expect(logo.notationNotes["0"]).toContain("(");
@@ -301,9 +399,9 @@ describe("processABCNotes - Tuplet Handling", () => {
 
     it("should handle tuplet with matching chord IDs (skip logic)", () => {
         logo.notation.notationStaging["0"] = [
-            [["A4"], 4, 0, 2, 2, 100, false],
-            [["B4"], 4, 0, 2, 2, 100, false],
-            [["C4"], 4, 0, 2, 2, -1, false]
+            [["A4"], 1, 0, [3, 1], 2, 100, false],
+            [["B4"], 1, 0, [3, 1], 2, 100, false],
+            [["C4"], 1, 0, [3, 1], 2, -1, false]
         ];
         processABCNotes(logo, "0");
         expect(logo.notationNotes["0"]).not.toBe("");
@@ -320,21 +418,30 @@ describe("processABCNotes - Edge Cases for 100% Coverage", () => {
     it("should handle array of notes in NOTATIONNOTE field", () => {
         logo.notation.notationStaging["0"] = [[["C4", "E4"], 4, 0, null, null, -1, false]];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toContain("C4");
+        expect(logo.notationNotes["0"]).toContain("[CE]4");
+    });
+
+    it("should write a string note that follows an array note", () => {
+        logo.notation.notationStaging["0"] = [
+            [["C4", "E4"], 4, 0, null, null, -1, false],
+            ["G4", 4, 0, null, null, -1, false]
+        ];
+        processABCNotes(logo, "0");
+        expect(logo.notationNotes["0"]).toBe("[CE]4 G4 ");
     });
     it("should handle incomplete tuplets with different tuplet values", () => {
         logo.notation.notationStaging["0"] = [
-            [["A4"], 4, 0, 3, 2, -1, false],
-            [["B4"], 4, 0, 5, 2, -1, false]
+            [["A4"], 1, 0, [3, 1], 2, -1, false],
+            [["B4"], 1, 0, [5, 1], 2, -1, false]
         ];
         processABCNotes(logo, "0");
         expect(logo.notationNotes["0"]).toContain("(");
     });
     it("should handle closing parenthesis in notation staging", () => {
         logo.notation.notationStaging["0"] = [
-            [["C4"], 4, 0, 3, 2, -1, false],
-            [["D4"], 4, 0, 3, 2, -1, false],
-            [["E4"], 4, 0, 3, 2, -1, false],
+            [["C4"], 1, 0, [3, 1], 2, -1, false],
+            [["D4"], 1, 0, [3, 1], 2, -1, false],
+            [["E4"], 1, 0, [3, 1], 2, -1, false],
             ")"
         ];
         processABCNotes(logo, "0");
@@ -355,13 +462,14 @@ describe("processABCNotes - Edge Cases for 100% Coverage", () => {
             [["G4"], 4, 0, null, null, -1, false]
         ];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toContain(" ");
+        expect(logo.notationNotes["0"]).toContain("[C E]7 G4 ");
     });
 });
 describe("saveAbcOutput", () => {
     let activity;
 
     beforeEach(() => {
+        global.frequencyToPitch = mockFrequencyToPitch;
         activity = {
             logo: {
                 notationOutput: "",
@@ -382,15 +490,144 @@ describe("saveAbcOutput", () => {
         };
     });
 
+    afterEach(() => {
+        global.frequencyToPitch = mockFrequencyToPitch;
+    });
+
     it("should generate the correct ABC notation output with key signature replacements", () => {
-        activity.turtles.ithTurtle = () => ({
-            singer: { keySignature: "B ♭ major" }
-        });
+        // A key set before the first note is the key the voice starts in.
+        activity.logo.notation.notationStaging[0].unshift("key", "B♭", "major");
 
         const result = saveAbcOutput(activity);
 
-        expect(result).toContain("K:Bb MAJOR");
+        expect(result).toContain("K:Bb\n");
+        expect(result).not.toContain("[K:");
         expect(result).toContain("b");
+    });
+
+    it("warns when a Hertz pitch has cents that ABC cannot preserve", () => {
+        global.frequencyToPitch = realFrequencyToPitch;
+        activity.logo.notation.notationStaging[0] = [[[445], 4, 0, null, null, -1, false]];
+
+        const result = saveAbcOutput(activity);
+
+        expect(result).toContain(
+            "% WARNING: Music Blocks 445 Hz was rounded to A4 (+19.6 cents); the cents offset was not exported."
+        );
+        expect(activity.logo.abcExportWarnings).toEqual(["445 Hz was rounded to A4 (+19.6 cents)"]);
+    });
+
+    it("warns only when a Hertz pitch is at least half a cent from its ABC note", () => {
+        global.frequencyToPitch = jest.fn(frequency => {
+            const centsByFrequency = {
+                440: 0,
+                441: 0.49,
+                442: -0.49,
+                443: 0.5,
+                444: -0.5
+            };
+            return ["A", 4, centsByFrequency[frequency]];
+        });
+        activity.logo.notation.notationStaging[0] = [440, 441, 442, 443, 444].map(frequency => [
+            [frequency],
+            4,
+            0,
+            null,
+            null,
+            -1,
+            false
+        ]);
+
+        const result = saveAbcOutput(activity);
+
+        expect(result).toContain("443 Hz was rounded to A4 (+0.5 cents)");
+        expect(result).toContain("444 Hz was rounded to A4 (-0.5 cents)");
+        expect(result).not.toContain("440 Hz was rounded");
+        expect(result).not.toContain("441 Hz was rounded");
+        expect(result).not.toContain("442 Hz was rounded");
+    });
+
+    it("does not warn when the score is empty", () => {
+        activity.logo.notation.notationStaging[0] = [];
+
+        saveAbcOutput(activity);
+
+        expect(activity.logo.abcExportWarnings).toEqual([]);
+    });
+
+    const note = pitch => [[pitch], 4, 0, null, null, -1, false];
+
+    it("starts in C major and writes a later key change where it happens", () => {
+        // The turtle's keySignature is the key the run ended in.
+        activity.turtles.ithTurtle = () => ({ singer: { keySignature: "D major" } });
+        activity.logo.notation.notationStaging[0] = [
+            note("C4"),
+            note("F4"),
+            "key",
+            "D",
+            "major",
+            note("F♯4"),
+            note("C5")
+        ];
+
+        const result = saveAbcOutput(activity);
+
+        expect(result).toContain("V:t1\nK:C\nC4 F4 [K:D]F4 =c4 ");
+    });
+
+    it("writes a key change on a barline after the barline", () => {
+        activity.logo.notation.notationStaging[0] = [
+            note("C4"),
+            note("D4"),
+            note("E4"),
+            note("F4"),
+            "key",
+            "D",
+            "major",
+            note("F♯4"),
+            note("A4")
+        ];
+
+        expect(saveAbcOutput(activity)).toContain("K:C\nC4 D4 E4 F4 | [K:D]F4 A4 ");
+    });
+
+    it("writes a return to the starting key", () => {
+        activity.logo.notation.notationStaging[0] = [
+            note("F4"),
+            "key",
+            "D",
+            "major",
+            note("F♯4"),
+            "key",
+            "C",
+            "major",
+            note("F4")
+        ];
+
+        expect(saveAbcOutput(activity)).toContain("K:C\nF4 [K:D]F4 [K:C]F4 ");
+    });
+
+    it("writes each voice's own starting key", () => {
+        activity.logo.notationNotes[1] = "";
+        activity.logo.notation.notationStaging = {
+            0: ["key", "G", "major", note("F♯4"), note("G4")],
+            1: [note("B♭4"), "key", "F", "major", note("B♭4")]
+        };
+
+        const result = saveAbcOutput(activity);
+
+        expect(result).toContain("V:t1\nK:G\nF4 G4 ");
+        expect(result).toContain("V:t2\nK:C\n_B4 [K:F]B4 ");
+    });
+
+    it("returns the voice's starting key from processABCNotes", () => {
+        const logo = {
+            notationNotes: { 0: "" },
+            notation: { notationStaging: { 0: ["key", "E♭", "major", note("E♭4")] } }
+        };
+
+        expect(processABCNotes(logo, "0")).toBe("Eb");
+        expect(logo.notationNotes["0"]).toBe("E4 ");
     });
 });
 
@@ -401,16 +638,16 @@ describe("processABCNotes - Tuplet Handling", () => {
             notation: {
                 notationStaging: {
                     0: [
-                        [["G♯4"], 4, 0, 3, 2, -1, false],
-                        [["F4"], 4, 0, 3, 2, -1, false],
-                        [["G♯4"], 4, 0, 3, 2, -1, false]
+                        [["G♯4"], 1, 0, [3, 1], 2, -1, false],
+                        [["F4"], 1, 0, [3, 1], 2, -1, false],
+                        [["G♯4"], 1, 0, [3, 1], 2, -1, false]
                     ]
                 }
             }
         };
 
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("(1:1^G 2^G 2^G 2 ");
+        expect(logo.notationNotes["0"]).toBe("(3:2^G8F8^G8 | ");
     });
 });
 
@@ -426,7 +663,7 @@ describe("processABCNotes - Octave Conversion", () => {
             [["B4"], 4, 0, null, null, -1, false]
         ];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("C4 C4 B4 B4 ");
+        expect(logo.notationNotes["0"]).toBe("C4 B4 ");
     });
 
     it("should write octave 5 notes in lowercase without octave marks", () => {
@@ -435,7 +672,7 @@ describe("processABCNotes - Octave Conversion", () => {
             [["B5"], 4, 0, null, null, -1, false]
         ];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("c4 c4 b4 b4 ");
+        expect(logo.notationNotes["0"]).toBe("c4 b4 ");
     });
 
     it("should mark octaves above 5 with apostrophes and lowercase letters", () => {
@@ -444,7 +681,7 @@ describe("processABCNotes - Octave Conversion", () => {
             [["C7"], 4, 0, null, null, -1, false]
         ];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("c'4 c'4 c''4 c''4 ");
+        expect(logo.notationNotes["0"]).toBe("c'4 c''4 ");
     });
 
     it("should mark octaves below 4 with commas and uppercase letters", () => {
@@ -453,7 +690,7 @@ describe("processABCNotes - Octave Conversion", () => {
             [["C2"], 4, 0, null, null, -1, false]
         ];
         processABCNotes(logo, "0");
-        expect(logo.notationNotes["0"]).toBe("C,4 C,4 C,,4 C,,4 ");
+        expect(logo.notationNotes["0"]).toBe("C,4 C,,4 ");
     });
 });
 
@@ -462,7 +699,9 @@ describe("OCTAVE_NOTATION_MAP", () => {
         expect(OCTAVE_NOTATION_MAP[10]).toBe("'''''");
         expect(OCTAVE_NOTATION_MAP[2]).toBe(",,");
         expect(OCTAVE_NOTATION_MAP[1]).toBe(",,,");
-        expect(OCTAVE_NOTATION_MAP[0]).toBeUndefined();
+        expect(OCTAVE_NOTATION_MAP[0]).toBe(",,,,");
+        expect(OCTAVE_NOTATION_MAP[-1]).toBe(",,,,,");
+        expect(OCTAVE_NOTATION_MAP[-2]).toBe(",,,,,,");
     });
 });
 
@@ -479,5 +718,1170 @@ describe("ACCIDENTAL_MAP", () => {
 
     test("should return undefined for unmapped accidentals", () => {
         expect(ACCIDENTAL_MAP["x"]).toBeUndefined();
+    });
+});
+
+describe("processABCNotes - notation markers", () => {
+    const abcjs = require("abcjs");
+
+    // Staged entries mirror js/notation.js: notes are
+    // [pitches, noteValue, dotCount, tupletValue, roundDown, insideChord, staccato],
+    // markers are bare strings followed by their arguments.
+    const note = (pitch, noteValue = 4) => [[pitch], noteValue, 0, null, null, -1, false];
+    const tupletNote = pitch => [[pitch], 1, 0, [3, 1], 2, -1, false];
+
+    const exportBody = staged => {
+        const logo = { notationNotes: { 0: "" }, notation: { notationStaging: { 0: staged } } };
+        processABCNotes(logo, "0");
+        return logo.notationNotes["0"];
+    };
+
+    // Parses the exported body with abcjs, which Music Blocks already depends on, and
+    // fails on any parser warning. Returns the parsed notes in order.
+    const parseNotes = body => {
+        const [tune] = abcjs.parseOnly(`${getABCHeader()}K:C\n${body}\n`);
+        const warnings = (tune.warnings || []).map(w => w.replace(/<[^>]*>/g, ""));
+        expect(warnings).toEqual([]);
+        return tune.lines
+            .flatMap(line => (line.staff || []).flatMap(staff => staff.voices.flat()))
+            .filter(element => element.el_type === "note");
+    };
+
+    const annotationsOf = n => (n.chord || []).map(c => `${c.position}:${c.name}`);
+    const decorationsOf = n => n.decoration || [];
+
+    // Every marker notation.js can stage, with the arguments it stages alongside.
+    const EVERY_MARKER = [
+        ["markup", 261.63],
+        ["markdown", "pp"],
+        ["voice one"],
+        ["voice two"],
+        ["voice three"],
+        ["voice four"],
+        ["one voice"],
+        ["key", "C", "major"],
+        ["meter", 3, 4],
+        ["swing"],
+        ["tempo", 90, "4"],
+        ["pickup", "8"],
+        ["begin articulation"],
+        ["end articulation"],
+        ["begin crescendo"],
+        ["begin decrescendo"],
+        ["end crescendo"],
+        ["end decrescendo"],
+        ["begin slur"],
+        ["begin harmonics"],
+        ["end harmonics"]
+    ].flat();
+
+    it("writes every staged marker as valid ABC without losing or adding notes", () => {
+        const body = exportBody([
+            ...EVERY_MARKER,
+            note("C4"),
+            "tie",
+            "end slur",
+            ...EVERY_MARKER,
+            note("D4"),
+            "tie",
+            "end slur",
+            ...EVERY_MARKER
+        ]);
+
+        expect(parseNotes(body)).toHaveLength(2);
+        // Swing is written as an annotation; outside annotations no marker name may appear.
+        const outsideAnnotations = body.replace(/"[^"]*"/g, "");
+        for (const word of ["markup", "markdown", "key", "major", "swing", "harmonics", "pickup"]) {
+            expect(outsideAnnotations).not.toContain(word);
+        }
+    });
+
+    it("skips marker strings and stray values it has no ABC for", () => {
+        let body;
+        expect(() => {
+            body = exportBody([note("C4"), "unknown command", 42, note("D4")]);
+        }).not.toThrow();
+
+        expect(body).not.toContain("unknown command");
+        expect(body).not.toContain("42");
+        expect(parseNotes(body)).toHaveLength(2);
+    });
+
+    it("writes a rest for a staged note with no pitches inside a tuplet", () => {
+        const tupletNote = pitches => [pitches, 1, 0, [3, 2], 4, -1, false];
+        const body = exportBody([
+            note("C4"),
+            tupletNote(["G4"]),
+            tupletNote([]),
+            tupletNote(["B4"]),
+            note("C5")
+        ]);
+        const notes = parseNotes(body);
+
+        // Without the rest the note is left out and its duration runs on from the G,
+        // which abcjs reads as a single note eleven times as long.
+        expect(notes).toHaveLength(5);
+        expect(notes[2].rest).toBeDefined();
+        expect(notes.map(n => n.duration)).toEqual([0.25, 0.25, 0.25, 0.25, 0.25]);
+    });
+
+    describe("tempo", () => {
+        it.each([
+            ["4", "1/4"],
+            ["8", "1/8"],
+            ["2", "1/2"],
+            ["4.", "3/8"],
+            ["8..", "7/32"],
+            ["4 16", "1/4 1/16"]
+        ])("writes 90 beats per %s note as an inline [Q:%s=90] field", (beat, fraction) => {
+            const body = exportBody([note("C4"), "tempo", 90, beat, note("D4")]);
+
+            expect(body).toContain(`[Q:${fraction}=90]`);
+            expect(parseNotes(body)).toHaveLength(2);
+        });
+
+        it("skips a tempo whose beat isn't a duration", () => {
+            const body = exportBody(["tempo", 90, "not a beat", note("C4")]);
+
+            expect(body).not.toContain("Q:");
+            expect(parseNotes(body)).toHaveLength(1);
+        });
+    });
+
+    it("writes voice changes inline and a meter change on its own line", () => {
+        const body = exportBody([
+            note("C4"),
+            "meter",
+            3,
+            4,
+            note("D4"),
+            "voice two",
+            note("E4"),
+            "one voice",
+            note("F4")
+        ]);
+
+        expect(body).toContain("\nM:3/4\n");
+        expect(body).toContain("[V:2]");
+        expect(body).toContain("[V:1]");
+        expect(parseNotes(body)).toHaveLength(4);
+    });
+
+    it("never writes an empty line, which would end the tune", () => {
+        const body = exportBody([
+            "meter",
+            3,
+            4,
+            ...Array.from({ length: 8 }, () => note("C4")),
+            "meter",
+            6,
+            8,
+            "meter",
+            2,
+            4,
+            ...Array.from({ length: 9 }, () => note("D4")),
+            "meter",
+            4,
+            4
+        ]);
+
+        expect(body).not.toMatch(/\n\s*\n/);
+        expect(parseNotes(body)).toHaveLength(17);
+    });
+
+    it("does not start an empty line for a break at the start or after a meter change", () => {
+        const body = exportBody([
+            "begin slur",
+            "break",
+            note("C4"),
+            "meter",
+            3,
+            4,
+            "break",
+            "break",
+            note("D4")
+        ]);
+
+        expect(body.startsWith("\n")).toBe(false);
+        expect(body).not.toMatch(/\n\s*\n/);
+        expect(parseNotes(body)).toHaveLength(2);
+    });
+
+    it("parses a meter change right after returning to a voice on a later line", () => {
+        // abcjs 6.3.0 throws on this sequence when the meter is written inline as [M:3/4].
+        const staged = [
+            "voice one",
+            note("C4"),
+            "voice two",
+            ...Array.from({ length: 9 }, () => note("D4")),
+            "one voice",
+            "meter",
+            3,
+            4,
+            note("F4")
+        ];
+
+        let notes;
+        expect(() => {
+            notes = parseNotes(exportBody(staged));
+        }).not.toThrow();
+        expect(notes).toHaveLength(11);
+    });
+
+    it("writes fields before a crescendo mark still waiting for its note", () => {
+        const body = exportBody([
+            note("C4"),
+            "begin crescendo",
+            "voice two",
+            "tempo",
+            90,
+            "4",
+            "meter",
+            3,
+            4,
+            note("D4")
+        ]);
+
+        expect(body.indexOf("!<(!")).toBeGreaterThan(body.indexOf("M:3/4"));
+        expect(body).toContain("!<(!D");
+        const notes = parseNotes(body);
+        expect(notes).toHaveLength(2);
+        expect(notes[1].decoration).toContain("crescendo(");
+    });
+
+    it("writes no field for a pickup, since the exporter writes no bar lines", () => {
+        const body = exportBody(["pickup", "8", note("C4"), note("D4")]);
+
+        expect(body).not.toMatch(/K:|pickup/);
+        expect(parseNotes(body)).toHaveLength(2);
+    });
+
+    it("writes a key change, and the accidentals the new key calls for", () => {
+        const body = exportBody([note("C4"), "key", "G", "major", note("F4")]);
+
+        expect(body).toContain("[K:G]");
+        // Staged pitches are absolute, so the F stays an F natural under the new key.
+        expect(parseNotes(body).map(n => n.pitches[0].accidental)).toEqual([undefined, "natural"]);
+    });
+
+    describe("annotations", () => {
+        it("puts markup above the note it follows", () => {
+            const notes = parseNotes(exportBody([note("C4"), "markup", 261.63, note("D4")]));
+
+            expect(notes.map(annotationsOf)).toEqual([["above:261.63"], []]);
+        });
+
+        it("puts markdown below the note it follows", () => {
+            const notes = parseNotes(exportBody([note("C4"), "markdown", "dolce", note("D4")]));
+
+            expect(notes.map(annotationsOf)).toEqual([["below:dolce"], []]);
+        });
+
+        it("keeps two texts on one note in the order they were printed", () => {
+            const body = exportBody([
+                note("C4"),
+                "markdown",
+                "one",
+                "markdown",
+                "two",
+                note("D4"),
+                "markdown",
+                "three"
+            ]);
+            expect(body.indexOf('"_one"')).toBeGreaterThanOrEqual(0);
+            expect(body.indexOf('"_one"')).toBeLessThan(body.indexOf('"_two"'));
+            expect(parseNotes(body).map(n => (n.chord || []).map(c => c.name))).toEqual([
+                ["one\ntwo"],
+                ["three"]
+            ]);
+        });
+
+        it("attaches markup to the chord it follows", () => {
+            const notes = parseNotes(
+                exportBody([
+                    [["C4"], 4, 0, null, null, 7, false],
+                    [["E4"], 4, 0, null, null, 7, false],
+                    "markup",
+                    440,
+                    note("D4")
+                ])
+            );
+
+            expect(notes.map(annotationsOf)).toEqual([["above:440"], []]);
+        });
+
+        it("attaches markup to the last note of the tuplet it follows", () => {
+            const notes = parseNotes(
+                exportBody([
+                    tupletNote("C4"),
+                    tupletNote("D4"),
+                    tupletNote("E4"),
+                    "markup",
+                    330,
+                    note("F4")
+                ])
+            );
+
+            expect(notes.map(annotationsOf)).toEqual([[], [], ["above:330"], []]);
+        });
+
+        it("keeps each text of a tuplet on its own note", () => {
+            const notes = parseNotes(
+                exportBody([
+                    tupletNote("C4"),
+                    "markdown",
+                    "a",
+                    tupletNote("D4"),
+                    tupletNote("E4"),
+                    "markdown",
+                    "b",
+                    "markdown",
+                    "c",
+                    note("F4")
+                ])
+            );
+
+            expect(notes.map(annotationsOf)).toEqual([["below:a"], [], ["below:b\nc"], []]);
+        });
+
+        it("attaches markup staged before any note to the first note", () => {
+            const notes = parseNotes(exportBody(["markup", 440, note("C4")]));
+
+            expect(notes.map(annotationsOf)).toEqual([["above:440"]]);
+        });
+
+        it("writes swing above the note after it", () => {
+            const notes = parseNotes(exportBody([note("C4"), "swing", note("D4")]));
+
+            expect(notes.map(annotationsOf)).toEqual([[], ["above:swing"]]);
+        });
+
+        it("keeps annotation text intact and parseable", () => {
+            // abcjs has no escape for "%" (it always starts a comment) and treats "\"
+            // before the closing quote as escaping it, so those two are written as
+            // their fullwidth forms.
+            const notes = parseNotes(
+                exportBody([note("C4"), "markdown", 'say "hi" 50% a\\b\nc\\', note("D4")])
+            );
+
+            expect(notes.map(annotationsOf)).toEqual([['below:say "hi" 50％ a＼b c＼'], []]);
+        });
+    });
+
+    it("leaves half of a surrogate pair out of annotation text, so the file can be saved", () => {
+        const body = exportBody([note("C4"), "markdown", "a\uD83Cb \u{1F3B5}", note("D4")]);
+
+        expect(body).toContain('"_ab \u{1F3B5}"');
+        expect(() => encodeURIComponent(body)).not.toThrow();
+    });
+
+    describe("decorations", () => {
+        it("accents every note inside a relative-volume block, including nested ones", () => {
+            const notes = parseNotes(
+                exportBody([
+                    "begin articulation",
+                    note("C4"),
+                    "begin articulation",
+                    note("D4"),
+                    "end articulation",
+                    note("E4"),
+                    "end articulation",
+                    note("F4")
+                ])
+            );
+
+            expect(notes.map(n => decorationsOf(n).includes("accent"))).toEqual([
+                true,
+                true,
+                true,
+                false
+            ]);
+        });
+
+        it("marks notes, chords and tuplet notes inside a harmonic block as harmonics", () => {
+            const notes = parseNotes(
+                exportBody([
+                    note("C4"),
+                    "begin harmonics",
+                    note("D4"),
+                    [["E4"], 4, 0, null, null, 9, false],
+                    [["G4"], 4, 0, null, null, 9, false],
+                    tupletNote("A4"),
+                    tupletNote("B4"),
+                    tupletNote("C5"),
+                    "end harmonics",
+                    note("D5")
+                ])
+            );
+
+            expect(notes.map(n => decorationsOf(n).includes("open"))).toEqual([
+                false,
+                true,
+                true,
+                true,
+                true,
+                true,
+                false
+            ]);
+        });
+
+        it("leaves rests without marks", () => {
+            const staccato = (pitches, tuplet = null) => [pitches, 4, 0, tuplet, 8, -1, true];
+            const body = exportBody([
+                "begin articulation",
+                "begin harmonics",
+                staccato(["C4"]),
+                staccato(["R"]),
+                staccato([]),
+                staccato(["D4"], [3, 2]),
+                staccato(["R"], [3, 2]),
+                staccato(["E4"], [3, 2]),
+                "end harmonics",
+                "end articulation"
+            ]);
+
+            expect(
+                parseNotes(body).map(n => [n.rest !== undefined, decorationsOf(n).sort()])
+            ).toEqual(
+                [false, true, true, false, true, false].map(isRest => [
+                    isRest,
+                    isRest ? [] : ["accent", "open", "staccato"]
+                ])
+            );
+        });
+
+        it("keeps staccato alongside a decoration", () => {
+            const notes = parseNotes(
+                exportBody(["begin articulation", [["C4"], 4, 0, null, null, -1, true]])
+            );
+
+            expect(decorationsOf(notes[0]).sort()).toEqual(["accent", "staccato"]);
+        });
+    });
+});
+
+describe("processABCNotes - key signatures", () => {
+    const abcjs = require("abcjs");
+    const { Midi } = require("@tonejs/midi");
+    const { abcKeySignature } = require("../abc");
+
+    const note = pitch => [[pitch], 4, 0, null, null, -1, false];
+
+    const exportInKey = (keySignature, staged) => {
+        const logo = { notationNotes: { 0: "" }, notation: { notationStaging: { 0: staged } } };
+        processABCNotes(logo, "0", keySignature);
+        return logo.notationNotes["0"];
+    };
+
+    const exportTune = (keySignature, staged) =>
+        saveAbcOutput({
+            turtles: { ithTurtle: () => ({ singer: { keySignature } }) },
+            logo: { notationNotes: {}, notation: { notationStaging: { 0: staged } } }
+        });
+
+    // The pitches the exported tune sounds, as abcjs plays it: the key signature and the
+    // accidentals still in force applied, in the order they are played.
+    const soundedPitches = (keySignature, staged) => {
+        const [file] = abcjs.synth.getMidiFile(exportTune(keySignature, staged), {
+            midiOutputType: "binary"
+        });
+        return new Midi(file instanceof Uint8Array ? file : new Uint8Array(file)).tracks
+            .flatMap(track => track.notes)
+            .sort((a, b) => a.ticks - b.ticks)
+            .map(n => n.midi);
+    };
+
+    describe("abcKeySignature", () => {
+        it("names the modes ABC knows", () => {
+            expect(abcKeySignature("C major").field).toBe("C");
+            expect(abcKeySignature("B♭ major").field).toBe("Bb");
+            expect(abcKeySignature("F♯ minor").field).toBe("F#m");
+            expect(abcKeySignature("A natural minor").field).toBe("Am");
+            expect(abcKeySignature("D dorian").field).toBe("DDor");
+            expect(abcKeySignature("G mixolydian").field).toBe("GMix");
+            expect(abcKeySignature("E♭ lydian").field).toBe("EbLyd");
+            expect(abcKeySignature("B locrian").field).toBe("BLoc");
+            // An alias Music Blocks offers for the natural minor.
+            expect(abcKeySignature("C geez").field).toBe("Cm");
+        });
+
+        it("counts the alterations a signature makes", () => {
+            expect(abcKeySignature("C major").alterations).toEqual({
+                C: 0,
+                D: 0,
+                E: 0,
+                F: 0,
+                G: 0,
+                A: 0,
+                B: 0
+            });
+            expect(abcKeySignature("D major").alterations).toMatchObject({ F: 1, C: 1, G: 0 });
+            expect(abcKeySignature("E♭ major").alterations).toMatchObject({ B: -1, E: -1, A: -1 });
+            expect(abcKeySignature("A minor").alterations).toMatchObject({ F: 0, B: 0 });
+            expect(abcKeySignature("D dorian").alterations).toMatchObject({ F: 0, B: 0, C: 0 });
+            expect(abcKeySignature("C♯ major").alterations).toEqual({
+                C: 1,
+                D: 1,
+                E: 1,
+                F: 1,
+                G: 1,
+                A: 1,
+                B: 1
+            });
+        });
+
+        it("falls back to the signature the mode's own name points at", () => {
+            // ABC cannot name these modes; the notes carry the rest as accidentals.
+            expect(abcKeySignature("G harmonic minor").field).toBe("Gm");
+            expect(abcKeySignature("A romanian minor").field).toBe("Am");
+            expect(abcKeySignature("C major pentatonic").field).toBe("C");
+            expect(abcKeySignature("D chromatic").field).toBe("D");
+            expect(abcKeySignature("F bebop").field).toBe("F");
+        });
+
+        it("writes no signature where ABC has none to write", () => {
+            // A♯ major would need ten sharps; ABC prints at most seven.
+            expect(abcKeySignature("A♯ major").field).toBe("none");
+            expect(abcKeySignature("A♯ major").alterations).toMatchObject({ A: 0, B: 0 });
+        });
+
+        it("reads the key signature as Music Blocks writes it", () => {
+            expect(abcKeySignature("B ♭ major").field).toBe("Bb");
+            expect(abcKeySignature("Bb major").field).toBe("Bb");
+            expect(abcKeySignature("Bbm").field).toBe("Bbm");
+            expect(abcKeySignature("C").field).toBe("C");
+            expect(abcKeySignature("").field).toBe("C");
+            expect(abcKeySignature(null).field).toBe("C");
+        });
+    });
+
+    describe("accidentals against the key", () => {
+        it("writes a natural where the key would alter the note", () => {
+            // Staged pitches are absolute: "F4" is F natural even in G major.
+            expect(exportInKey("G major", [note("F4")])).toContain("=F");
+            expect(exportInKey("E♭ major", [note("B4")])).toContain("=B");
+        });
+
+        it("leaves a note the key already alters unmarked", () => {
+            expect(exportInKey("G major", [note("F♯4")]).trim()).toBe("F4");
+            expect(exportInKey("E♭ major", [note("B♭4")]).trim()).toBe("B4");
+        });
+
+        it("writes an accidental the key does not make", () => {
+            expect(exportInKey("C major", [note("F♯4")])).toContain("^F");
+            expect(exportInKey("C major", [note("B♭4")])).toContain("_B");
+            expect(exportInKey("C major", [note("F𝄪4")])).toContain("^^F");
+            expect(exportInKey("C major", [note("B𝄫4")])).toContain("__B");
+        });
+
+        it("reads a courtesy natural staged after the octave", () => {
+            // turtle-singer.js stages one as "F4♮", the accidental after the octave.
+            const body = exportInKey("G major", [note("F4♮")]);
+
+            expect(body).toContain("=F");
+            expect(body).not.toContain("♮");
+        });
+
+        it("cancels an accidental still in force", () => {
+            // No bar line ends its reach, so the F natural has to say so.
+            expect(exportInKey("C major", [note("F♯4"), note("F4")]).trim()).toBe("^F4 =F4");
+        });
+
+        it("keeps an accidental for a note in another octave to itself", () => {
+            expect(exportInKey("C major", [note("F♯4"), note("F5")]).trim()).toBe("^F4 f4");
+        });
+
+        it("writes an accidental again rather than lean on the one in force", () => {
+            // Bar lines added to the tune later would otherwise change its pitches.
+            expect(exportInKey("C major", [note("F♯4"), note("F♯4")]).trim()).toBe("^F4 ^F4");
+        });
+
+        it("writes the accidentals of a chord and of a tuplet against the key too", () => {
+            expect(exportInKey("G major", [[["F4", "A4"], 4, 0, null, null, -1, false]])).toContain(
+                "[=FA]"
+            );
+            expect(exportInKey("G major", [[["F4"], 1, 0, [3, 1], 2, -1, false]])).toContain("=F");
+        });
+
+        it("states the accidentals in force again after a voice change", () => {
+            // Voices carry their own accidentals in ABC readers that keep them apart.
+            const body = exportInKey("C major", [note("F♯4"), note("F4"), "voice two", note("F4")]);
+
+            expect(body).toContain("[V:2]=F");
+        });
+    });
+
+    describe("a key change mid-tune", () => {
+        it("writes the new signature and the accidentals it calls for", () => {
+            const body = exportInKey("C major", [note("F4"), "key", "G", "major", note("F4")]);
+
+            expect(body).toBe("F4 [K:G]=F4 ");
+        });
+
+        it("leaves a key change to the key already in force out", () => {
+            expect(
+                exportInKey("C major", [note("C4"), "key", "C", "major", note("C4")])
+            ).not.toContain("[K:");
+        });
+    });
+
+    describe("the pitches the tune sounds", () => {
+        // C4 is middle C, MIDI 60.
+        const C4 = 60;
+        const scale = ["C4", "D4", "E4", "F4", "G4", "A4", "B4"].map(note);
+        const cMajorScale = [C4, C4 + 2, C4 + 4, C4 + 5, C4 + 7, C4 + 9, C4 + 11];
+
+        it.each([
+            ["C major"],
+            ["G major"],
+            ["D major"],
+            ["F major"],
+            ["B♭ major"],
+            ["F♯ minor"],
+            ["E♭ harmonic minor"],
+            ["D dorian"],
+            ["C major pentatonic"],
+            ["A♯ major"]
+        ])("sounds C D E F G A B as written in %s", keySignature => {
+            expect(soundedPitches(keySignature, scale)).toEqual(cMajorScale);
+        });
+
+        it("sounds the accidentals a mode outside ABC calls for", () => {
+            // G harmonic minor: G A B♭ C D E♭ F♯.
+            const staged = ["G4", "A4", "B♭4", "C5", "D5", "E♭5", "F♯5"].map(note);
+
+            expect(soundedPitches("G harmonic minor", staged)).toEqual([
+                67, 69, 70, 72, 74, 75, 78
+            ]);
+        });
+
+        it("sounds a courtesy natural as a natural", () => {
+            expect(soundedPitches("D major", [note("F4♮"), note("C4♮")])).toEqual([65, 60]);
+        });
+
+        it("sounds the pitches on either side of a key change", () => {
+            const staged = [note("F4"), "key", "G", "major", note("F♯4"), note("F4")];
+
+            expect(soundedPitches("C major", staged)).toEqual([65, 66, 65]);
+        });
+    });
+});
+
+describe("saveAbcOutput - one K: field per turtle", () => {
+    const note = pitch => [[pitch], 4, 0, null, null, -1, false];
+
+    const build = staging => ({
+        logo: {
+            notationOutput: "",
+            notationNotes: Object.fromEntries(Object.keys(staging).map(t => [t, ""])),
+            notation: { notationStaging: staging }
+        },
+        turtles: { ithTurtle: () => ({ singer: { keySignature: "C major" } }) }
+    });
+
+    it("starts each turtle's K: field on its own line", () => {
+        const result = saveAbcOutput(build({ 0: [note("C4")], 1: [note("D4")] }));
+
+        expect(result.split("\n").filter(line => line.startsWith("K:"))).toHaveLength(2);
+        expect(result).not.toMatch(/\S +K:/);
+    });
+
+    it("does not leave a blank line after an empty turtle", () => {
+        const result = saveAbcOutput(build({ 0: [], 1: [note("D4")] }));
+
+        expect(result.replace(/\n+$/, "")).not.toContain("\n\n");
+    });
+});
+
+describe("saveAbcOutput - one voice per turtle", () => {
+    const note = pitch => [[pitch], 4, 0, null, null, -1, false];
+
+    const build = staging => ({
+        logo: {
+            notationOutput: "",
+            notationNotes: Object.fromEntries(Object.keys(staging).map(t => [t, ""])),
+            notation: { notationStaging: staging }
+        },
+        turtles: { ithTurtle: () => ({ singer: { keySignature: "C major" } }) }
+    });
+
+    it("gives each turtle its own V: field", () => {
+        const result = saveAbcOutput(build({ 0: [note("C4")], 1: [note("D4")] }));
+
+        expect(result.split("\n").filter(line => line.startsWith("V:"))).toEqual(["V:t1", "V:t2"]);
+    });
+
+    it("writes a staged voice change inside the turtle it belongs to", () => {
+        const result = saveAbcOutput(build({ 0: [note("C4")], 1: ["voice one", note("D4")] }));
+
+        // A note block inside a note block stages "voice one". Written as a
+        // bare [V:1] it would move these notes onto the first turtle's staff.
+        expect(result).toContain("[V:t2v1]");
+        expect(result).not.toContain("[V:1]");
+        expect(result.split("\n").filter(line => line.startsWith("V:"))).toEqual(["V:t1", "V:t2"]);
+    });
+
+    it("returns to the turtle's own voice when the nesting ends", () => {
+        const result = saveAbcOutput(
+            build({ 0: [note("C4")], 1: ["voice one", note("D4"), "one voice", note("E4")] })
+        );
+
+        expect(result).toContain("[V:t2v1]");
+        expect(result).toContain("[V:t2]");
+    });
+
+    it("skips a turtle that staged fields but no notes", () => {
+        const result = saveAbcOutput(build({ 0: ["meter", 3, 4], 1: [note("D4")] }));
+
+        expect(result.split("\n").filter(line => line.startsWith("V:"))).toEqual(["V:t1"]);
+    });
+
+    it("starts each V: field on its own line", () => {
+        const result = saveAbcOutput(build({ 0: [note("C4")], 1: [note("D4")] }));
+
+        expect(result).not.toMatch(/\S +V:/);
+    });
+});
+
+describe("saveAbcOutput - forever repeats", () => {
+    const note = pitch => [[pitch], 4, 0, null, null, -1, false];
+
+    const notesOf = staged => {
+        const logo = {
+            notationNotes: { 0: "" },
+            notation: { notationStaging: { 0: staged } }
+        };
+        processABCNotes(logo, "0");
+        return logo.notationNotes[0];
+    };
+
+    it("wraps the notes after a forever in repeat bars", () => {
+        expect(notesOf(["begin repeat", note("G4"), note("E4")])).toBe("|: G4 E4 :|");
+    });
+
+    it("doesn't take print text for a repeat", () => {
+        const text = ["markdown", "begin repeat"];
+        expect(notesOf([note("C4"), ...text, note("G4")]).trim()).toBe('"_begin repeat"C4 G4');
+        expect(notesOf(["begin repeat", note("C4"), ...text, note("G4")])).toBe(
+            '|: "_begin repeat"C4 G4 :|'
+        );
+    });
+
+    it("repeats after a custom mode called markup", () => {
+        expect(notesOf(["key", "C", "markup", "begin repeat", note("C4")])).toMatch(/\|: C4 :\|$/);
+    });
+
+    it("starts the repeat where the forever starts", () => {
+        expect(notesOf([note("C4"), "begin repeat", note("G4")])).toBe("C4 |: G4 :|");
+    });
+
+    it("repeats only the innermost of nested forevers", () => {
+        expect(notesOf(["begin repeat", note("C4"), "begin repeat", note("G4")])).toBe(
+            "C4 |: G4 :|"
+        );
+    });
+
+    it("writes no repeat bars when no notes follow the forever", () => {
+        expect(notesOf([note("C4"), "begin repeat"])).toBe("C4 ");
+    });
+
+    it("writes no repeat bars without a forever", () => {
+        expect(notesOf([note("C4"), note("G4")])).toBe("C4 G4 ");
+    });
+});
+
+describe("processABCNotes - bar lines", () => {
+    const abcjs = require("abcjs");
+
+    const note = (pitch, noteValue = 4, dotCount = 0) => [
+        [pitch],
+        noteValue,
+        dotCount,
+        null,
+        null,
+        -1,
+        false
+    ];
+
+    const exportBody = staged => {
+        const logo = { notationNotes: { 0: "" }, notation: { notationStaging: { 0: staged } } };
+        processABCNotes(logo, "0");
+        return logo.notationNotes["0"];
+    };
+
+    // What each measure of the exported body adds up to, in whole notes, as abcjs
+    // reads it. A measure has to come to exactly what the meter says it does.
+    const measureLengths = body => {
+        const [tune] = abcjs.parseOnly(`${getABCHeader()}K:C\n${body}\n`);
+        expect((tune.warnings || []).map(w => w.replace(/<[^>]*>/g, ""))).toEqual([]);
+        const elements = tune.lines.flatMap(line =>
+            (line.staff || []).flatMap(staff => staff.voices.flat())
+        );
+        const lengths = [];
+        let measure = 0;
+        for (const element of elements) {
+            if (element.el_type === "bar") {
+                lengths.push(measure);
+                measure = 0;
+            } else if (element.el_type === "note") {
+                measure += element.duration;
+            }
+        }
+        if (measure > 0) lengths.push(measure);
+        return lengths;
+    };
+
+    const parseElements = body => {
+        const [tune] = abcjs.parseOnly(`${getABCHeader()}K:C\n${body}\n`);
+        const warnings = (tune.warnings || []).map(w => w.replace(/<[^>]*>/g, ""));
+        expect(warnings).toEqual([]);
+        return tune.lines
+            .flatMap(line => (line.staff || []).flatMap(staff => staff.voices.flat()))
+            .filter(element => element.el_type === "note" || element.el_type === "bar");
+    };
+
+    const quarters = count => Array.from({ length: count }, () => note("C4"));
+
+    it("closes a measure of 4/4 after four quarter notes", () => {
+        expect(measureLengths(exportBody(["meter", 4, 4, ...quarters(8)]))).toEqual([1, 1]);
+    });
+
+    it("uses the meter the header opens in when none is staged", () => {
+        expect(measureLengths(exportBody(quarters(8)))).toEqual([1, 1]);
+    });
+
+    it.each([
+        [3, 4, 6, 0.75],
+        [6, 8, 6, 0.75],
+        [2, 4, 4, 0.5]
+    ])("closes a measure of %i/%i", (beats, beatType, count, want) => {
+        expect(measureLengths(exportBody(["meter", beats, beatType, ...quarters(count)]))).toEqual([
+            want,
+            want
+        ]);
+    });
+
+    it("counts a dotted note for what it is worth", () => {
+        const staged = ["meter", 6, 8, note("C4", 4, 1), note("D4", 4, 1), note("E4", 4, 1)];
+
+        expect(measureLengths(exportBody(staged))).toEqual([0.75, 0.375]);
+    });
+
+    it("counts a chord once, not once per pitch", () => {
+        const chord = [["C4", "E4", "G4"], 4, 0, null, null, -1, false];
+        const staged = ["meter", 4, 4, chord, ...quarters(3), chord, ...quarters(3)];
+
+        expect(measureLengths(exportBody(staged))).toEqual([1, 1]);
+    });
+
+    it("counts a rest for what it is worth", () => {
+        const staged = ["meter", 4, 4, note("R"), note("C4"), note("R"), note("D4"), note("E4")];
+
+        expect(measureLengths(exportBody(staged))).toEqual([1, 0.25]);
+    });
+
+    it("closes the measure a meter change interrupts", () => {
+        const staged = ["meter", 4, 4, ...quarters(4), "meter", 3, 4, ...quarters(6)];
+
+        expect(measureLengths(exportBody(staged))).toEqual([1, 0.75, 0.75]);
+    });
+
+    it("writes the barline before a decoration already waiting for its note", () => {
+        const staged = ["meter", 4, 4, ...quarters(4), "begin crescendo", note("D4")];
+
+        expect(exportBody(staged)).toContain("| !<(!D4");
+    });
+
+    // A note that runs over a barline would have to be split in two and tied for the
+    // barline to have anywhere to go. Until then it costs that one barline, and the
+    // barlines after it still land where they belong.
+    it("gives up one barline to a note that runs over it, and no more", () => {
+        const staged = [
+            "meter",
+            4,
+            4,
+            ...quarters(3),
+            note("F4", 2),
+            note("G4", 2),
+            note("A4"),
+            note("B4")
+        ];
+
+        expect(measureLengths(exportBody(staged))).toEqual([2, 0.25]);
+    });
+
+    it("bars an initial pickup measure and subsequent full measures", () => {
+        const staged = [
+            "pickup",
+            "8",
+            note("C4", 8),
+            note("D4"),
+            note("E4"),
+            note("F4"),
+            note("G4")
+        ];
+        const body = exportBody(staged);
+
+        expect(body).toBe("C2 | D4 E4 F4 G4 | ");
+        const elements = parseElements(body);
+        const bars = elements.filter(e => e.el_type === "bar");
+        expect(bars).toHaveLength(2);
+    });
+
+    it("attaches a tie to the preceding note before the bar line", () => {
+        const staged = [
+            note("C4"),
+            note("D4"),
+            note("E4"),
+            note("F4"),
+            "tie",
+            note("F4"),
+            note("G4"),
+            note("A4"),
+            note("B4")
+        ];
+        const body = exportBody(staged);
+
+        expect(body).toBe("C4 D4 E4 F4- | F4 G4 A4 B4 | ");
+        const elements = parseElements(body);
+        const bars = elements.filter(e => e.el_type === "bar");
+        expect(bars).toHaveLength(2);
+    });
+
+    it("attaches a slur ending to the preceding note before the bar line", () => {
+        const staged = [
+            "begin slur",
+            note("C4"),
+            note("D4"),
+            note("E4"),
+            note("F4"),
+            "end slur",
+            note("G4"),
+            note("A4"),
+            note("B4"),
+            note("C5")
+        ];
+        const body = exportBody(staged);
+
+        expect(body).toBe("(C4 D4 E4 F4) | G4 A4 B4 c4 | ");
+        const elements = parseElements(body);
+        const bars = elements.filter(e => e.el_type === "bar");
+        expect(bars).toHaveLength(2);
+    });
+
+    it("avoids redundant double bar lines when a repeat starts at a measure boundary", () => {
+        const staged = [
+            note("C4"),
+            note("D4"),
+            note("E4"),
+            note("F4"),
+            "begin repeat",
+            note("G4"),
+            note("A4"),
+            note("B4"),
+            note("C5")
+        ];
+        const body = exportBody(staged);
+
+        expect(body).toBe("C4 D4 E4 F4 |: G4 A4 B4 c4 :|");
+        const elements = parseElements(body);
+        const bars = elements.filter(e => e.el_type === "bar");
+        expect(bars.map(b => b.type)).toEqual(["bar_left_repeat", "bar_right_repeat"]);
+    });
+
+    it("aligns subsequent full measures when preceded by a quarter-note pickup", () => {
+        const staged = [
+            "pickup",
+            "4",
+            note("C4", 4),
+            ...Array.from({ length: 8 }, () => note("D4", 8))
+        ];
+        const body = exportBody(staged);
+
+        expect(body.replace(/\n/g, "")).toBe("C4 | D2 D2 D2 D2 D2 D2 D2 D2 | ");
+        const elements = parseElements(body);
+        const bars = elements.filter(e => e.el_type === "bar");
+        expect(bars).toHaveLength(2);
+    });
+
+    it("tracks measure timing independently per active voice", () => {
+        const staged = [
+            note("C4"),
+            note("D4"),
+            "voice two",
+            note("E4"),
+            note("F4"),
+            note("G4"),
+            note("A4"),
+            "one voice",
+            note("E4"),
+            note("F4")
+        ];
+        const body = exportBody(staged);
+
+        expect(body).toContain("[V:2]E4 F4 G4 A4 |");
+        expect(body).toContain("[V:1]E4 F4 |");
+        const elements = parseElements(body);
+        const bars = elements.filter(e => e.el_type === "bar");
+        expect(bars).toHaveLength(2);
+    });
+
+    it("handles notes that exceed measure duration and formats staccato on chords", () => {
+        const chordNote = (pitch, staccato) => [[pitch], 4, 0, null, null, 1, staccato];
+        const staged = [
+            "meter",
+            2,
+            4,
+            chordNote("C4", true),
+            chordNote("E4", false),
+            note("D4", 4),
+            note("G4", 1)
+        ];
+        const body = exportBody(staged);
+        expect(body).toContain(".[C E]4");
+        expect(body).toContain("G16 |");
+    });
+
+    it("handles isolated ties and slurs gracefully", () => {
+        const bodyTie = exportBody(["tie", note("C4")]);
+        expect(bodyTie).toContain("-C4 ");
+
+        const bodySlur = exportBody(["end slur", note("C4")]);
+        expect(bodySlur).toContain(")C4 ");
+    });
+
+    it("carries pickup duration into newly selected voices to align first measure barlines", () => {
+        const staged = [
+            "pickup",
+            "4",
+            note("C4", 4),
+            "voice two",
+            note("E4", 4),
+            "one voice",
+            note("D4", 4),
+            note("E4", 4),
+            note("F4", 4),
+            note("G4", 4)
+        ];
+        const body = exportBody(staged);
+        expect(body).toContain("C4 |");
+        expect(body).toContain("[V:2]E4 |");
+    });
+
+    it("places begin repeat barline ahead of pending crescendo prefix", () => {
+        const staged = ["begin crescendo", "begin repeat", note("C4"), note("D4")];
+        const body = exportBody(staged);
+        expect(body).toContain("|: !<(!C4 D4");
+    });
+
+    it("propagates meter change to all affected voice states and emits M: field on voice restore", () => {
+        const staged = [
+            note("C4"),
+            "voice two",
+            note("D4"),
+            "one voice",
+            "meter",
+            3,
+            4,
+            note("E4", 4),
+            note("F4", 4),
+            note("G4", 4),
+            "voice two",
+            note("A4", 4),
+            note("B4", 4),
+            note("c5", 4)
+        ];
+        const body = exportBody(staged);
+        expect(body).toContain("E4 F4 G4 |");
+        expect(body).toContain("[V:2]\nM:3/4\nA4 B4 c4 |");
+    });
+
+    it("avoids duplicate bar lines when a voice switches away at a measure boundary and returns", () => {
+        const staged = [
+            note("C4", 4),
+            note("D4", 4),
+            note("E4", 4),
+            note("F4", 4),
+            "voice two",
+            note("G4", 4),
+            note("A4", 4),
+            note("B4", 4),
+            note("c5", 4),
+            "one voice",
+            note("d5", 4),
+            note("e5", 4),
+            note("f5", 4),
+            note("g5", 4)
+        ];
+        const body = exportBody(staged);
+        expect(body).not.toContain("| [V:1]| ");
+        expect(body).not.toContain("[V:1]| ");
+        expect(body).toContain("C4 D4 E4 F4 | ");
+        expect(body).toContain("[V:2]G4 A4 B4 c4 | ");
+        expect(body).toMatch(/\[V:1\]\s*d4 e4 f4 g4 \| /);
+    });
+
+    it("declares the meter field for voices created after a meter change", () => {
+        const staged = [
+            note("C4", 4),
+            note("D4", 4),
+            note("E4", 4),
+            note("F4", 4),
+            "meter",
+            3,
+            4,
+            note("G4", 4),
+            note("A4", 4),
+            note("B4", 4),
+            "voice two",
+            note("C5", 4),
+            note("D5", 4),
+            note("E5", 4)
+        ];
+        const body = exportBody(staged);
+        expect(body).toContain("[V:2]\nM:3/4\nc4 d4 e4 |");
+    });
+});
+
+describe("processABCNotes - fractional tuplets", () => {
+    const abcjs = require("abcjs");
+
+    const exportParsed = staged => {
+        const logo = { notationNotes: { 0: "" }, notation: { notationStaging: { 0: staged } } };
+        processABCNotes(logo, "0");
+        const body = logo.notationNotes["0"];
+        const [tune] = abcjs.parseOnly(`${getABCHeader()}K:C\n${body}\n`);
+        expect((tune.warnings || []).map(w => w.replace(/<[^>]*>/g, ""))).toEqual([]);
+        return body;
+    };
+
+    it("writes the rows examples/test-suite.html stages as plain notes", () => {
+        const body = exportParsed([
+            [["G4"], 4, 0, null, 0, -1, false, null],
+            [["G4"], 1, 0, [4.012036108324975, 0.5], 2, -1, false, null],
+            [["A4"], 1, 0, [3.988035892323031, 0.5], 1, -1, false, null]
+        ]);
+        expect(body).not.toContain("(");
+        expect(body).toContain("G8");
+        expect(body).toContain("A8");
+    });
+
+    it("writes a rest for a pitchless fractional tuplet", () => {
+        expect(exportParsed([[[], 1, 0, [4.012036108324975, 0.5], 2, -1, false, null]])).toContain(
+            "z8"
+        );
+    });
+
+    it("writes what is left of a note at a bar line as a plain note", () => {
+        expect(exportParsed([[["A4"], 1, 0, [27, 1], 16, -1, false, null]])).not.toContain("(");
+    });
+
+    it("writes a note of two whole notes as a breve", () => {
+        expect(exportParsed([[["G4"], 1, 0, [1, 0.5], 1, -1, false, null]])).toContain("G32");
+    });
+
+    it("leaves a whole tuplet alone", () => {
+        const triplet = [["G4"], 1, 0, [3, 0.5], 1, -1, false, null];
+        expect(exportParsed([triplet, triplet, triplet])).toContain("(3:2");
     });
 });

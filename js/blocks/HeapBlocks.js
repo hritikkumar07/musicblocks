@@ -69,12 +69,21 @@ function setupHeapBlocks(activity) {
          * @returns {string} - The JSON string representation of the heap.
          */
         arg(logo, turtle, blk) {
+            if (!(turtle in logo.turtleHeaps)) {
+                logo.turtleHeaps[turtle] = [];
+            }
+
+            const connections = activity.blocks.blockList[blk]?.connections;
+            const parentId = connections?.[0];
             if (
                 logo.inStatusMatrix &&
-                activity.blocks.blockList[activity.blocks.blockList[blk].connections[0]].name ===
-                    "print"
+                parentId !== null &&
+                parentId !== undefined &&
+                parentId in activity.blocks.blockList &&
+                activity.blocks.blockList[parentId]?.name === "print"
             ) {
                 logo.statusFields.push([blk, "heap"]);
+                return JSON.stringify([]);
             } else {
                 return JSON.stringify(logo.turtleHeaps[turtle]);
             }
@@ -209,13 +218,18 @@ function setupHeapBlocks(activity) {
                 logo.turtleHeaps[turtle] = [];
             }
 
+            const connections = activity.blocks.blockList[blk]?.connections;
+            const parentId = connections?.[0];
             // If in status matrix, push information to the status fields
             if (
                 logo.inStatusMatrix &&
-                activity.blocks.blockList[activity.blocks.blockList[blk].connections[0]].name ===
-                    "print"
+                parentId !== null &&
+                parentId !== undefined &&
+                parentId in activity.blocks.blockList &&
+                activity.blocks.blockList[parentId]?.name === "print"
             ) {
                 logo.statusFields.push([blk, "heapLength"]);
+                return 0;
             } else {
                 // Return the length of the heap
                 return logo.turtleHeaps[turtle].length;
@@ -392,6 +406,10 @@ function setupHeapBlocks(activity) {
          * @param {number} turtle - The turtle number.
          */
         flow(args, logo, turtle) {
+            if (!(turtle in logo.turtleHeaps)) {
+                logo.turtleHeaps[turtle] = [];
+            }
+
             // Reverse the order of the turtle's heap
             logo.turtleHeaps[turtle] = logo.turtleHeaps[turtle].reverse();
         }
@@ -461,14 +479,25 @@ function setupHeapBlocks(activity) {
                 return 0;
             }
             let a = logo.parseArg(logo, turtle, cblk, blk, receivedArg);
-            if (typeof a === "number") {
+            if (Number.isFinite(a)) {
                 if (!(turtle in logo.turtleHeaps)) {
                     logo.turtleHeaps[turtle] = [];
                 }
 
-                if (a === -1) {
-                    // -1 to access the top of the heap
-                    a = logo.turtleHeaps[turtle].length;
+                a = Math.floor(a);
+                const heapLen = logo.turtleHeaps[turtle].length;
+
+                if (a < 0) {
+                    if (heapLen === 0) {
+                        activity.errorMsg(_("empty heap"));
+                        return 0;
+                    }
+                    if (-a <= heapLen) {
+                        a = heapLen + a + 1;
+                    } else {
+                        a = 1;
+                        activity.errorMsg(_("Index must be > 0."));
+                    }
                 } else if (a < 1) {
                     a = 1;
                     activity.errorMsg(_("Index must be > 0."));
@@ -558,7 +587,7 @@ function setupHeapBlocks(activity) {
                 return;
             }
 
-            if (typeof args[0] !== "number" || typeof args[1] !== "number") {
+            if (!Number.isFinite(args[0])) {
                 activity.errorMsg(NANERRORMSG, blk);
                 return;
             }
@@ -568,7 +597,10 @@ function setupHeapBlocks(activity) {
             }
 
             let idx = Math.floor(args[0]);
-            if (idx < 1) {
+            const heapLen = logo.turtleHeaps[turtle].length;
+            if (idx < 0 && -idx <= heapLen) {
+                idx = heapLen + idx + 1;
+            } else if (idx < 1) {
                 activity.errorMsg(_("Index must be > 0."));
                 idx = 1;
             }

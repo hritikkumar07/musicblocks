@@ -40,10 +40,32 @@
 /* exported setupToneActions */
 
 /**
+ * Largest partial index accepted by doHarmonic(). Partial h sounds at (h + 1) times
+ * the note's frequency; the lowest pitch Music Blocks represents is C0 (octave 0,
+ * about 16.35 Hz), so any h above 1222 is beyond 20 kHz for every note and only
+ * makes doHarmonic()'s fill loop longer (Infinity never ends).
+ */
+const MAX_HARMONIC = 1222;
+
+/**
  * Sets up all the methods related to different actions for each block in Tone palette.
  * @returns {void}
  */
 function setupToneActions(activity) {
+    const sanitizeNonNegativeSynthParam = (value, fallback, blk, warnNegative = true) => {
+        if (value === null || typeof value !== "number" || !Number.isFinite(value)) {
+            activity.errorMsg(NOINPUTERRORMSG, blk);
+            return fallback;
+        }
+        if (value < 0) {
+            if (warnNegative) {
+                activity.errorMsg(_("The input cannot be negative."));
+            }
+            return -value;
+        }
+        return value;
+    };
+
     Singer.ToneActions = class {
         /**
          * Selects a voice for the synthesizer.
@@ -55,6 +77,9 @@ function setupToneActions(activity) {
         static setTimbre(instrument, turtle, blk) {
             const tur = activity.turtles.ithTurtle(turtle);
 
+            // Restored when this block ends, so an inner Set Instrument does not
+            // switch off the outer one's timbre effects.
+            const wasInSetTimbre = tur.inSetTimbre;
             tur.inSetTimbre = true;
 
             let accounted = false;
@@ -71,10 +96,16 @@ function setupToneActions(activity) {
                 }
             }
 
-            if (!accounted && typeof instrument === "object") {
+            if (!accounted && typeof instrument === "object" && instrument !== null) {
                 if (instrument[0] !== "") {
                     synth = "customsample_" + instrument[0];
-                    CUSTOMSAMPLES[synth] = [instrument[1], instrument[2], instrument[3]];
+                    // data, pitch, octave and the cent adjustment from the sampler
+                    CUSTOMSAMPLES[synth] = [
+                        instrument[1],
+                        instrument[2],
+                        instrument[3],
+                        instrument[4] || 0
+                    ];
                 } else {
                     synth = DEFAULTVOICE;
                 }
@@ -88,10 +119,16 @@ function setupToneActions(activity) {
                 activity.logo.phraseMaker._instrumentName = synth;
             }
 
+            // Notes play the last instrument on the stack, so push the synth
+            // unless it is already last: piano > violin > piano plays piano.
+            const loaded = tur.singer.instrumentNames.includes(synth);
             let pushed = false;
-            if (!tur.singer.instrumentNames.includes(synth)) {
+            if (last(tur.singer.instrumentNames) !== synth) {
                 tur.singer.instrumentNames.push(synth);
                 pushed = true;
+            }
+
+            if (!loaded) {
                 activity.logo.synth.loadSynth(turtle, synth);
 
                 if (tur.singer.synthVolume[synth] === undefined) {
@@ -105,7 +142,10 @@ function setupToneActions(activity) {
                 }
             }
 
-            const listenerName = "_settimbre_" + turtle;
+            // One listener per block: nested Set Instrument blocks would otherwise
+            // share a name, and the inner block's cleanup (with its own `pushed`)
+            // would replace the outer one's.
+            const listenerName = "_settimbre_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -114,7 +154,7 @@ function setupToneActions(activity) {
             }
 
             const __listener = () => {
-                tur.inSetTimbre = false;
+                tur.inSetTimbre = wasInSetTimbre;
                 if (pushed) {
                     tur.singer.instrumentNames.pop();
                 }
@@ -164,7 +204,7 @@ function setupToneActions(activity) {
             tur.singer.vibratoIntensity.push(intensity / 100);
             tur.singer.vibratoRate.push(1 / rate);
 
-            const listenerName = "_vibrato_" + turtle;
+            const listenerName = "_vibrato_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -178,20 +218,6 @@ function setupToneActions(activity) {
             };
 
             activity.logo.setTurtleListener(turtle, listenerName, __listener);
-
-            if (activity.logo.inTimbre) {
-                instrumentsEffects[turtle][activity.logo.timbre.instrumentName]["vibratoActive"] =
-                    true;
-                activity.logo.timbre.vibratoEffect.push(blk);
-                activity.logo.timbre.vibratoParams.push(last(tur.singer.vibratoIntensity) * 100);
-                instrumentsEffects[turtle][activity.logo.timbre.instrumentName][
-                    "vibratoIntensity"
-                ] = tur.singer.vibratoIntensity;
-                activity.logo.timbre.vibratoParams.push(last(tur.singer.vibratoRate));
-                instrumentsEffects[turtle][activity.logo.timbre.instrumentName][
-                    "vibratoFrequency"
-                ] = rate;
-            }
         }
 
         /**
@@ -204,11 +230,47 @@ function setupToneActions(activity) {
          * @param {Number} blk - corresponding Block object in blocks.blockList
          */
         static doChorus(chorusRate, delayTime, chorusDepth, turtle, blk) {
+            const isInvalidInput = val =>
+                val === undefined ||
+                val === null ||
+                (typeof val === "string" && val.trim() === "") ||
+                !isFinite(val);
+
+            if (
+                isInvalidInput(chorusRate) ||
+                isInvalidInput(delayTime) ||
+                isInvalidInput(chorusDepth)
+            ) {
+                activity.errorMsg(NOINPUTERRORMSG, blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
+            chorusRate = safeNumber(chorusRate);
+            delayTime = safeNumber(delayTime);
+            chorusDepth = safeNumber(chorusDepth);
+
             chorusDepth /= 100;
+
+            if (chorusRate <= 0) {
+                activity.errorMsg(_("Chorus rate must be greater than 0."), blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
+            if (delayTime < 0) {
+                activity.errorMsg(_("Chorus delay time must be greater than or equal to 0."), blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
 
             if (chorusDepth < 0 || chorusDepth > 1) {
                 activity.errorMsg(_("Depth is out of range."), blk);
                 activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
                 return;
             }
 
@@ -218,7 +280,7 @@ function setupToneActions(activity) {
             tur.singer.delayTime.push(delayTime);
             tur.singer.chorusDepth.push(chorusDepth);
 
-            const listenerName = "_chorus_" + turtle;
+            const listenerName = "_chorus_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -236,6 +298,28 @@ function setupToneActions(activity) {
         }
 
         /**
+         * Keeps the JS API listener stack balanced with ENDFLOWCOMMAND when a
+         * clamp-style effect action rejects before registering its own listener.
+         *
+         * @private
+         * @param {Number} turtle - Turtle index in turtles.turtleList
+         * @param {Number|undefined} blk - Block index or undefined for JS API runs
+         */
+        static _pushNullListenerIfApiRun(turtle, blk) {
+            if (
+                !(blk !== undefined && blk in activity.blocks.blockList) &&
+                typeof MusicBlocks !== "undefined" &&
+                MusicBlocks.isRun
+            ) {
+                const tur = activity.turtles.ithTurtle(turtle);
+                const mouse = tur ? Mouse.getMouseFromTurtle(tur) : null;
+                if (mouse !== null) {
+                    mouse.MB.listeners.push(null);
+                }
+            }
+        }
+
+        /**
          * Adds a sweeping sound.
          *
          * @param {Number} rate
@@ -245,13 +329,51 @@ function setupToneActions(activity) {
          * @param {Number} blk - corresponding Block object in blocks.blockList
          */
         static doPhaser(rate, octaves, baseFrequency, turtle, blk) {
+            const isInvalidInput = val =>
+                val === undefined ||
+                val === null ||
+                (typeof val === "string" && val.trim() === "") ||
+                !isFinite(val);
+
+            if (isInvalidInput(rate) || isInvalidInput(octaves) || isInvalidInput(baseFrequency)) {
+                activity.errorMsg(NOINPUTERRORMSG, blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
+            rate = safeNumber(rate);
+            octaves = safeNumber(octaves);
+            baseFrequency = safeNumber(baseFrequency);
+
+            if (rate <= 0) {
+                activity.errorMsg(_("Phaser rate must be greater than 0."), blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
+            if (octaves < 0) {
+                activity.errorMsg(_("Phaser octaves must be greater than or equal to 0."), blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
+            if (baseFrequency <= 0) {
+                activity.errorMsg(_("Phaser base frequency must be greater than 0."), blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
             const tur = activity.turtles.ithTurtle(turtle);
 
             tur.singer.rate.push(rate);
             tur.singer.octaves.push(octaves);
             tur.singer.baseFrequency.push(baseFrequency);
 
-            const listenerName = "_phaser_" + turtle;
+            const listenerName = "_phaser_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -277,12 +399,36 @@ function setupToneActions(activity) {
          * @param {Number} blk - corresponding Block object in blocks.blockList
          */
         static doTremolo(frequency, depth, turtle, blk) {
+            const isInvalidInput = val =>
+                val === undefined ||
+                val === null ||
+                (typeof val === "string" && val.trim() === "") ||
+                !isFinite(val);
+
+            if (isInvalidInput(frequency) || isInvalidInput(depth)) {
+                activity.errorMsg(NOINPUTERRORMSG, blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
+
+            frequency = safeNumber(frequency);
+            depth = safeNumber(depth);
+
             depth /= 100;
+
+            if (frequency <= 0) {
+                activity.errorMsg(_("Tremolo frequency must be greater than 0."), blk);
+                activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
+                return;
+            }
 
             if (depth < 0 || depth > 1) {
                 //.TRANS: Depth is the intesity of the tremolo or chorus effect.
                 activity.errorMsg(_("Depth is out of range."), blk);
                 activity.logo.stopTurtle = true;
+                this._pushNullListenerIfApiRun(turtle, blk);
                 return;
             }
 
@@ -291,7 +437,7 @@ function setupToneActions(activity) {
             tur.singer.tremoloFrequency.push(frequency);
             tur.singer.tremoloDepth.push(depth);
 
-            const listenerName = "_tremolo_" + turtle;
+            const listenerName = "_tremolo_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -315,6 +461,20 @@ function setupToneActions(activity) {
          * @param {Number} blk - corresponding Block index in blocks.blockList
          */
         static doDistortion(distortion, turtle, blk) {
+            const isInvalidInput = val =>
+                val === undefined ||
+                val === null ||
+                (typeof val === "string" && val.trim() === "") ||
+                !isFinite(val);
+
+            if (isInvalidInput(distortion)) {
+                activity.errorMsg(NOINPUTERRORMSG, blk);
+                activity.logo.stopTurtle = true;
+                return;
+            }
+
+            distortion = safeNumber(distortion);
+
             distortion /= 100;
 
             if (distortion < 0 || distortion > 1) {
@@ -327,7 +487,7 @@ function setupToneActions(activity) {
 
             tur.singer.distortionAmount.push(distortion);
 
-            const listenerName = "_distortion_" + turtle;
+            const listenerName = "_distortion_" + turtle + "_" + blk;
             if (blk !== undefined && blk in activity.blocks.blockList) {
                 activity.logo.setDispatchBlock(blk, turtle, listenerName);
             } else if (typeof MusicBlocks !== "undefined" && MusicBlocks.isRun) {
@@ -348,9 +508,24 @@ function setupToneActions(activity) {
          * @param {Number} blk - corresponding Block index in blocks.blockList
          */
         static doHarmonic(harmonic, turtle, blk) {
-            if (typeof harmonic !== "number" || harmonic < 0) {
+            if (typeof harmonic !== "number" || Number.isNaN(harmonic) || harmonic < 0) {
                 //.TRANS: partials components in a harmonic series
                 activity.errorMsg(_("Partial must be greater than or equal to 0."));
+                activity.logo.stopTurtle = true;
+                return;
+            }
+
+            if (harmonic > MAX_HARMONIC) {
+                activity.errorMsg(
+                    _("Partial must be less than or equal to %s.").replace(/%s/g, MAX_HARMONIC),
+                    blk
+                );
+                activity.logo.stopTurtle = true;
+                return;
+            }
+
+            if (!Number.isInteger(harmonic)) {
+                activity.errorMsg(_("Partial must be a whole number."), blk);
                 activity.logo.stopTurtle = true;
                 return;
             }
@@ -401,15 +576,7 @@ function setupToneActions(activity) {
                 }
             }
 
-            if (modulationIndex === null || typeof modulationIndex !== "number") {
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-                modulationIndex = 10;
-            }
-
-            if (modulationIndex < 0) {
-                activity.errorMsg(_("The input cannot be negative."));
-                modulationIndex = -modulationIndex;
-            }
+            modulationIndex = sanitizeNonNegativeSynthParam(modulationIndex, 10, blk);
 
             if (activity.logo.inTimbre) {
                 activity.logo.timbre.fmSynthParamvals["modulationIndex"] = modulationIndex;
@@ -441,15 +608,7 @@ function setupToneActions(activity) {
                 }
             }
 
-            if (harmonicity === null || typeof harmonicity !== "number") {
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-                harmonicity = 1;
-            }
-
-            if (harmonicity < 0) {
-                activity.errorMsg(_("The input cannot be negative."));
-                harmonicity = -harmonicity;
-            }
+            harmonicity = sanitizeNonNegativeSynthParam(harmonicity, 1, blk);
 
             if (activity.logo.inTimbre) {
                 activity.logo.timbre.amSynthParamvals["harmonicity"] = harmonicity;
@@ -482,18 +641,8 @@ function setupToneActions(activity) {
                 activity.logo.timbre.duoSynthParams = [];
             }
 
-            if (synthVibratoRate === null || typeof synthVibratoRate !== "number") {
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-                synthVibratoRate = 10;
-            }
-
-            if (synthVibratoAmount === null || typeof synthVibratoAmount !== "number") {
-                activity.errorMsg(NOINPUTERRORMSG, blk);
-                synthVibratoAmount = 50;
-            }
-
-            synthVibratoRate = Math.abs(synthVibratoRate);
-            synthVibratoAmount = Math.abs(synthVibratoAmount);
+            synthVibratoRate = sanitizeNonNegativeSynthParam(synthVibratoRate, 10, blk, false);
+            synthVibratoAmount = sanitizeNonNegativeSynthParam(synthVibratoAmount, 50, blk, false);
 
             if (activity.logo.inTimbre) {
                 activity.logo.timbre.duoSynthParamVals["vibratoRate"] = synthVibratoRate;

@@ -22,7 +22,12 @@ const {
     nearestBeat,
     oneHundredToFraction,
     rationalToFraction,
+    GCD,
     rationalSum,
+    LCD,
+    toFraction,
+    isInt,
+    clampNumber,
     rgbToHex,
     hexToRGB,
     hex2rgb,
@@ -82,6 +87,11 @@ describe("Utility Logic Functions", () => {
             expect(fileExt("filename")).toBe("");
             expect(fileExt(null)).toBe("");
         });
+
+        it("returns empty string when input is undefined or non-string", () => {
+            expect(fileExt(undefined)).toBe("");
+            expect(fileExt(123)).toBe("");
+        });
     });
 
     describe("fileBasename()", () => {
@@ -100,6 +110,11 @@ describe("Utility Logic Functions", () => {
 
         it("returns empty string for null input", () => {
             expect(fileBasename(null)).toBe("");
+        });
+
+        it("returns empty string for undefined or non-string input", () => {
+            expect(fileBasename(undefined)).toBe("");
+            expect(fileBasename(123)).toBe("");
         });
     });
 
@@ -134,6 +149,25 @@ describe("Utility Logic Functions", () => {
         it("returns input as is if not a number", () => {
             expect(toFixed2("abc")).toBe("abc");
         });
+
+        it("rounds values whose string form is in exponent notation", () => {
+            // x after `right 90; forward 100` from the origin
+            expect(toFixed2(100 * Math.cos(Math.PI / 2))).toBe("0");
+            expect(toFixed2(0.3 - 0.1 - 0.2)).toBe("0");
+            expect(toFixed2(1.5e-7)).toBe("0");
+        });
+
+        it("shows a small negative value as 0, not -0", () => {
+            expect(toFixed2(-0.004)).toBe("0");
+            expect(toFixed2(-1e-15)).toBe("0");
+            expect(toFixed2(-0.005)).toBe("-0.01");
+        });
+
+        it("keeps integers, including large ones, as they are", () => {
+            expect(toFixed2(-7)).toBe("-7");
+            expect(toFixed2(1e21)).toBe("1e+21");
+            expect(toFixed2(100.001)).toBe("100");
+        });
     });
 
     describe("mixedNumber()", () => {
@@ -146,8 +180,44 @@ describe("Utility Logic Functions", () => {
             expect(mixedNumber(2)).toBe("2/1");
         });
 
+        it("handles zero and treats negative zero as zero", () => {
+            expect(mixedNumber(0)).toBe("0/1");
+            expect(mixedNumber(-0)).toBe("0/1");
+        });
+
         it("returns input if not a number", () => {
             expect(mixedNumber("abc")).toBe("abc");
+            expect(mixedNumber(null)).toBeNull();
+            expect(mixedNumber(undefined)).toBeUndefined();
+        });
+
+        it("takes the whole and fractional parts from the magnitude", () => {
+            // Flooring the signed value would give "-2 1/2", which reads as -2.5.
+            expect(mixedNumber(-1.5)).toBe("-1 1/2");
+            expect(mixedNumber(-2.75)).toBe("-2 3/4");
+        });
+
+        it("does not promote a negative proper fraction to a whole number", () => {
+            expect(mixedNumber(-0.25)).toBe("-1/4");
+            expect(mixedNumber(-0.875)).toBe("-7/8");
+        });
+
+        it("signs negative integers without changing their magnitude", () => {
+            expect(mixedNumber(-2)).toBe("-2/1");
+        });
+
+        it("rounds a negative just short of a whole number to that whole number", () => {
+            expect(mixedNumber(-1.9999999999)).toBe("-2");
+        });
+
+        it("falls back to two decimals for an awkward negative denominator", () => {
+            expect(mixedNumber(-2.123456)).toBe("-2.12");
+        });
+
+        it("returns standard string representation for non-finite numbers", () => {
+            expect(mixedNumber(NaN)).toBe("NaN");
+            expect(mixedNumber(Infinity)).toBe("Infinity");
+            expect(mixedNumber(-Infinity)).toBe("-Infinity");
         });
     });
 
@@ -158,6 +228,14 @@ describe("Utility Logic Functions", () => {
 
         it("returns zero beat when very small", () => {
             expect(nearestBeat(1, 8)).toEqual([0, 8]);
+        });
+
+        it("safely handles non-positive or non-finite inputs without hanging", () => {
+            expect(nearestBeat(50, -1)).toEqual([0, 0]);
+            expect(nearestBeat(50, 0)).toEqual([0, 0]);
+            expect(nearestBeat(Infinity, 8)).toEqual([0, 8]);
+            expect(nearestBeat(50, Infinity)).toEqual([0, 0]);
+            expect(nearestBeat(50, NaN)).toEqual([0, 0]);
         });
     });
 
@@ -190,12 +268,72 @@ describe("Utility Logic Functions", () => {
         it("converts float to fraction", () => {
             expect(rationalToFraction(0.5)).toEqual([1, 2]);
             expect(rationalToFraction(2)).toEqual([2, 1]);
+            expect(rationalToFraction(1)).toEqual([1, 1]);
+            expect(rationalToFraction(4 / 3)).toEqual([4, 3]);
         });
 
-        it("handles 0, NaN, Infinity", () => {
+        it("handles 0, NaN, Infinity, -Infinity", () => {
             expect(rationalToFraction(0)).toEqual([0, 1]);
             expect(rationalToFraction(NaN)).toEqual([0, 1]);
             expect(rationalToFraction(Infinity)).toEqual([0, 1]);
+            expect(rationalToFraction(-Infinity)).toEqual([0, 1]);
+        });
+
+        it("handles negative numbers preserving sign on numerator", () => {
+            expect(rationalToFraction(-0.5)).toEqual([-1, 2]);
+            expect(rationalToFraction(-2.5)).toEqual([-5, 2]);
+            expect(rationalToFraction(-0.75)).toEqual([-3, 4]);
+        });
+
+        it("handles values greater than one that exhaust iteration cap without reciprocal bug (pi, e)", () => {
+            const [nPi, dPi] = rationalToFraction(Math.PI);
+            expect(nPi / dPi).toBeGreaterThan(1);
+            expect(Math.abs(nPi / dPi - Math.PI)).toBeLessThan(0.001);
+            expect(GCD(nPi, dPi)).toBe(1);
+            expect(dPi).toBeGreaterThan(0);
+
+            const [nE, dE] = rationalToFraction(Math.E);
+            expect(nE / dE).toBeGreaterThan(1);
+            expect(Math.abs(nE / dE - Math.E)).toBeLessThan(0.001);
+            expect(GCD(nE, dE)).toBe(1);
+            expect(dE).toBeGreaterThan(0);
+        });
+
+        it("handles negative numbers greater than one without unreduced denominator", () => {
+            const [n, d] = rationalToFraction(-Math.PI);
+            expect(n).toBeLessThan(0);
+            expect(d).toBeGreaterThan(0);
+            expect(d).toBeLessThan(5000);
+            expect(Math.abs(n / d - -Math.PI)).toBeLessThan(0.001);
+            expect(GCD(Math.abs(n), d)).toBe(1);
+        });
+
+        it("reduces fractions via GCD", () => {
+            const [n, d] = rationalToFraction(0.0003);
+            expect(GCD(n, d)).toBe(1);
+            expect(n).toBe(1);
+            expect(d).toBe(3333);
+        });
+
+        it("preserves non-zero values with bounded approximation when denominator exceeds limit", () => {
+            const [nPos, dPos] = rationalToFraction(0.00003);
+            expect(nPos).toBe(1);
+            expect(dPos).toBe(20000);
+            expect(GCD(nPos, dPos)).toBe(1);
+
+            const [nNeg, dNeg] = rationalToFraction(-0.00003);
+            expect(nNeg).toBe(-1);
+            expect(dNeg).toBe(20000);
+            expect(GCD(Math.abs(nNeg), dNeg)).toBe(1);
+        });
+
+        it("ensures standard musical subdivisions stay exact and reduced", () => {
+            for (let j = 1; j <= 64; j++) {
+                const [n, d] = rationalToFraction(j / 64);
+                expect(Math.abs(n / d - j / 64)).toBeLessThan(0.000001);
+                expect(GCD(n, d)).toBe(1);
+                expect(d).toBeGreaterThan(0);
+            }
         });
     });
 
@@ -228,6 +366,24 @@ describe("Utility Logic Functions", () => {
             expect(result1).toEqual([0, 1]);
             const [result2] = rationalSum([1, 2], [1, 0]);
             expect(result2).toEqual([0, 1]);
+        });
+
+        it("rejects non-finite and NaN values", () => {
+            const [res1, err1] = rationalSum([1, NaN], [1, 4]);
+            expect(res1).toEqual([0, 1]);
+            expect(err1).not.toBeNull();
+
+            const [res2, err2] = rationalSum([1, 4], [1, NaN]);
+            expect(res2).toEqual([0, 1]);
+            expect(err2).not.toBeNull();
+
+            const [res3, err3] = rationalSum([NaN, 2], [1, 4]);
+            expect(res3).toEqual([0, 1]);
+            expect(err3).not.toBeNull();
+
+            const [res4, err4] = rationalSum([1, Infinity], [1, 4]);
+            expect(res4).toEqual([0, 1]);
+            expect(err4).not.toBeNull();
         });
     });
 
@@ -326,6 +482,16 @@ describe("Utility Logic Functions", () => {
             expect(formatSeconds(undefined)).toBe("00:00");
             expect(formatSeconds("invalid")).toBe("00:00");
         });
+
+        it("returns fallback 00:00 instead of coercing non-number, non-string inputs", () => {
+            expect(formatSeconds(true)).toBe("00:00");
+            expect(formatSeconds([65])).toBe("00:00");
+            expect(formatSeconds({ valueOf: () => 65 })).toBe("00:00");
+        });
+
+        it("returns fallback 00:00 for symbols without throwing", () => {
+            expect(formatSeconds(Symbol("duration"))).toBe("00:00");
+        });
     });
 
     describe("rgbToHex()", () => {
@@ -333,6 +499,14 @@ describe("Utility Logic Functions", () => {
             expect(rgbToHex(255, 0, 0)).toBe("#ff0000");
             expect(rgbToHex(0, 0, 0)).toBe("#000000");
             expect(rgbToHex(255, 255, 255)).toBe("#ffffff");
+        });
+
+        it("clamps out-of-range, negative, floating-point, and NaN channel values", () => {
+            expect(rgbToHex(-1, 0, 0)).toBe("#000000");
+            expect(rgbToHex(300, 0, 0)).toBe("#ff0000");
+            expect(rgbToHex(255, 128, 12.7)).toBe("#ff800d");
+            expect(rgbToHex(255, 0, NaN)).toBe("#ff0000");
+            expect(rgbToHex(null, undefined, "invalid")).toBe("#000000");
         });
     });
 
@@ -475,6 +649,19 @@ describe("Utility Logic Functions", () => {
             expect(cloned.a[2]).not.toBe(obj.a[2]);
             expect(cloned.c.d).not.toBe(obj.c.d);
         });
+        it("does not copy unsafe object keys", () => {
+            const obj = JSON.parse(
+                '{"__proto__":{"polluted":true},"constructor":{"polluted":true},"prototype":{"polluted":true},"safe":1}'
+            );
+
+            const cloned = deepClone(obj);
+
+            expect(cloned.safe).toBe(1);
+            expect(Object.prototype.hasOwnProperty.call(cloned, "__proto__")).toBe(false);
+            expect(Object.prototype.hasOwnProperty.call(cloned, "constructor")).toBe(false);
+            expect(Object.prototype.hasOwnProperty.call(cloned, "prototype")).toBe(false);
+            expect(Object.getPrototypeOf(cloned)).toBe(Object.prototype);
+        });
     });
 
     describe("isSafeUrl()", () => {
@@ -518,6 +705,354 @@ describe("Utility Logic Functions", () => {
             expect(isUnsafeObjectKey("myPlugin")).toBe(false);
             expect(isUnsafeObjectKey("FLOWPLUGINS")).toBe(false);
             expect(isUnsafeObjectKey("")).toBe(false);
+        });
+
+        it("flags non-string representations of reserved keys", () => {
+            expect(isUnsafeObjectKey(["__proto__"])).toBe(true);
+            expect(isUnsafeObjectKey(["constructor"])).toBe(true);
+            expect(isUnsafeObjectKey(["prototype"])).toBe(true);
+            expect(isUnsafeObjectKey(new String("__proto__"))).toBe(true);
+            expect(isUnsafeObjectKey({ toString: () => "__proto__" })).toBe(true);
+        });
+
+        it("allows null, undefined, numbers, and ordinary objects", () => {
+            expect(isUnsafeObjectKey(null)).toBe(false);
+            expect(isUnsafeObjectKey(undefined)).toBe(false);
+            expect(isUnsafeObjectKey(0)).toBe(false);
+            expect(isUnsafeObjectKey(42)).toBe(false);
+            expect(isUnsafeObjectKey({})).toBe(false);
+            expect(isUnsafeObjectKey(["safeKey"])).toBe(false);
+        });
+    });
+
+    describe("GCD()", () => {
+        it("returns the greatest common divisor of two positive integers", () => {
+            expect(GCD(12, 18)).toBe(6);
+            expect(GCD(17, 5)).toBe(1);
+            expect(GCD(100, 10)).toBe(10);
+            expect(GCD(8, 16)).toBe(8);
+            expect(GCD(3, 12)).toBe(3);
+        });
+
+        it("is symmetric in its arguments", () => {
+            expect(GCD(48, 36)).toBe(GCD(36, 48));
+        });
+
+        it("ignores the sign of either argument", () => {
+            expect(GCD(-12, 18)).toBe(6);
+            expect(GCD(12, -18)).toBe(6);
+            expect(GCD(-12, -18)).toBe(6);
+        });
+
+        it("treats zero as the identity element", () => {
+            expect(GCD(0, 7)).toBe(7);
+            expect(GCD(7, 0)).toBe(7);
+            expect(GCD(0, 0)).toBe(0);
+        });
+
+        it("returns a value that divides both inputs exactly", () => {
+            for (const [a, b] of [
+                [24, 36],
+                [81, 27],
+                [1071, 462],
+                [13, 91]
+            ]) {
+                const g = GCD(a, b);
+                expect(a % g).toBe(0);
+                expect(b % g).toBe(0);
+            }
+        });
+    });
+
+    describe("LCD()", () => {
+        it("returns the least common multiple of two integers", () => {
+            expect(LCD(4, 6)).toBe(12);
+            expect(LCD(3, 5)).toBe(15);
+            expect(LCD(6, 6)).toBe(6);
+        });
+
+        it("ignores the sign of either argument", () => {
+            expect(LCD(-4, 6)).toBe(12);
+            expect(LCD(4, -6)).toBe(12);
+        });
+
+        it("is zero when either argument is zero", () => {
+            expect(LCD(0, 7)).toBe(0);
+        });
+
+        it("returns a value that is a multiple of both inputs", () => {
+            for (const [a, b] of [
+                [4, 6],
+                [9, 12],
+                [7, 3],
+                [10, 15]
+            ]) {
+                const m = LCD(a, b);
+                expect(m % a).toBe(0);
+                expect(m % b).toBe(0);
+            }
+        });
+
+        it("satisfies GCD(a, b) * LCD(a, b) === |a * b|", () => {
+            for (const [a, b] of [
+                [4, 6],
+                [12, 18],
+                [7, 13],
+                [21, 6]
+            ]) {
+                expect(GCD(a, b) * LCD(a, b)).toBe(Math.abs(a * b));
+            }
+        });
+    });
+
+    describe("toFraction()", () => {
+        // Moved from js/utils/musicutils-rhythm.js: pure math with no MusicBlocks-specific
+        // meaning, unlike its neighbors there (convertFactor, durationToNoteValue) which map
+        // note durations to display strings.
+        it("converts a decimal below one to a numerator/denominator pair", () => {
+            expect(toFraction(0.25)).toEqual([1, 4]);
+            expect(toFraction(0.5)).toEqual([1, 2]);
+        });
+
+        it("converts a decimal above one to a numerator/denominator pair", () => {
+            expect(toFraction(1.5)).toEqual([3, 2]);
+            expect(toFraction(-1.5)).toEqual([-3, 2]);
+        });
+
+        it("handles zero and non-finite inputs", () => {
+            expect(toFraction(0)).toEqual([0, 2]);
+            expect(toFraction(NaN)).toEqual([0, 1]);
+            expect(toFraction(Infinity)).toEqual([0, 1]);
+        });
+
+        it("does not return a zero denominator for large finite inputs", () => {
+            const [n, d] = toFraction(20001);
+            expect(d).toBeGreaterThan(0);
+            expect(n).toBe(20001);
+            expect(d).toBe(1);
+
+            const [n2, d2] = toFraction(20001.5);
+            expect(d2).toBeGreaterThan(0);
+            expect(n2).toBe(40003);
+            expect(d2).toBe(2);
+        });
+
+        it("returns a bounded non-zero approximation for very small inputs", () => {
+            const [n, d] = toFraction(0.00003);
+            expect(d).toBeGreaterThan(0);
+            expect(n).toBe(1);
+            expect(d).toBe(20000);
+        });
+    });
+
+    describe("isInt()", () => {
+        // Moved from js/utils/musicutils-rhythm.js alongside toFraction; see the note there.
+        it("accepts a number or numeric string that is a whole number", () => {
+            expect(isInt(4)).toBe(true);
+            expect(isInt("4")).toBe(true);
+        });
+
+        it("rejects a non-integer number or numeric string", () => {
+            expect(isInt(4.5)).toBe(false);
+            expect(isInt("4.5")).toBe(false);
+        });
+
+        it("rejects values parseFloat cannot read as a number", () => {
+            expect(isInt(null)).toBe(false);
+            expect(isInt("")).toBe(false);
+        });
+    });
+
+    describe("rationalToFraction() — additional cases", () => {
+        it("approximates a fraction whose value is below one", () => {
+            expect(rationalToFraction(0.6)).toEqual([3, 5]);
+            expect(rationalToFraction(0.75)).toEqual([3, 4]);
+        });
+
+        it("approximates a fraction whose value is above one", () => {
+            expect(rationalToFraction(1.5)).toEqual([3, 2]);
+        });
+
+        it("returns numerator and denominator that approximate the input", () => {
+            for (const value of [0.2, 0.333333333, 0.875, 1.25, 2.5]) {
+                const result = rationalToFraction(value);
+                expect(Array.isArray(result)).toBe(true);
+                expect(result[1]).not.toBe(0);
+                expect(Math.abs(result[0] / result[1] - value)).toBeLessThan(1e-6);
+            }
+        });
+
+        it("returns a bounded reduced approximation for a sub-one value that never converges", () => {
+            // The existing suite already covers pi and e, which are > 1 and so
+            // take the reciprocal path. 1/pi is below one, so the iteration cap
+            // is reached without inversion. Whichever way the loop exits, the
+            // observable contract holds: a finite, fully reduced
+            // [numerator, denominator] pair with a positive denominator whose
+            // value stays close to the input.
+            const target = 1 / Math.PI;
+            const [num, den] = rationalToFraction(target);
+
+            expect(Number.isInteger(num)).toBe(true);
+            expect(Number.isInteger(den)).toBe(true);
+            expect(den).toBeGreaterThan(0);
+            expect(GCD(Math.abs(num), den)).toBe(1);
+
+            const error = Math.abs(num / den - target);
+            expect(error).toBeLessThan(1e-3);
+            // Non-zero because no integer ratio equals 1/pi — distinguishes the
+            // estimate-and-stop path from an exact match such as 0.75 -> [3, 4].
+            expect(error).toBeGreaterThan(0);
+        });
+    });
+
+    describe("rationalSum() — non-integer components", () => {
+        it("normalizes a non-integer numerator on either side before summing", () => {
+            expect(rationalSum([1.5, 2], [1, 2])).toEqual([[5, 4], null]);
+            expect(rationalSum([1, 2], [1.5, 2])).toEqual([[5, 4], null]);
+        });
+
+        it("normalizes a non-integer denominator on either side before summing", () => {
+            expect(rationalSum([1, 2.5], [1, 2])).toEqual([[9, 10], null]);
+            expect(rationalSum([1, 2], [1, 2.5])).toEqual([[9, 10], null]);
+        });
+
+        it("keeps the result unreduced for a shared denominator", () => {
+            expect(rationalSum([3, 4], [1, 4])).toEqual([[4, 4], null]);
+        });
+
+        it("is commutative in the value of the sum", () => {
+            const [[num1, den1]] = rationalSum([1, 3], [2, 7]);
+            const [[num2, den2]] = rationalSum([2, 7], [1, 3]);
+            expect(num1 / den1).toBeCloseTo(num2 / den2, 10);
+        });
+    });
+
+    describe("mixedNumber() — rounding edges", () => {
+        it("carries a fractional part that rounds up to a whole number", () => {
+            expect(mixedNumber(1.9999999999)).toBe("2");
+        });
+
+        it("falls back to a two-decimal string when the denominator is large", () => {
+            expect(mixedNumber(2.123456)).toBe("2.12");
+        });
+
+        it("does not display a zero fractional part for tiny non-zero inputs", () => {
+            expect(mixedNumber(1.00003)).toBe("1.00");
+            expect(mixedNumber(0.00003)).toBe("1/20000");
+        });
+
+        it("returns a bare fraction when the whole part is zero", () => {
+            expect(mixedNumber(0.25)).toBe("1/4");
+        });
+    });
+
+    describe("oneHundredToFraction() — full domain", () => {
+        it("clamps values outside the 1-99 range to the extremes", () => {
+            expect(oneHundredToFraction(0)).toEqual([1, 64]);
+            expect(oneHundredToFraction(0.5)).toEqual([1, 64]);
+            expect(oneHundredToFraction(-5)).toEqual([1, 64]);
+            expect(oneHundredToFraction(99.5)).toEqual([1, 1]);
+            expect(oneHundredToFraction(100)).toEqual([1, 1]);
+        });
+
+        it("returns a defined fraction for every integer percent from 1 to 99", () => {
+            for (let d = 1; d <= 99; d++) {
+                const result = oneHundredToFraction(d);
+                expect(Array.isArray(result)).toBe(true);
+                expect(result).toHaveLength(2);
+                expect(typeof result[0]).toBe("number");
+                expect(result[1]).toBeGreaterThan(0);
+            }
+        });
+
+        it("stays within 0.06 of the requested ratio across the whole domain", () => {
+            for (let d = 1; d <= 99; d++) {
+                const result = oneHundredToFraction(d);
+                expect(Array.isArray(result)).toBe(true);
+                expect(Math.abs(result[0] / result[1] - d / 100)).toBeLessThan(0.06);
+            }
+        });
+
+        it("is monotonically non-decreasing across the domain", () => {
+            let previous = -Infinity;
+            for (let d = 1; d <= 99; d++) {
+                const result = oneHundredToFraction(d);
+                expect(Array.isArray(result)).toBe(true);
+                const value = result[0] / result[1];
+                expect(value).toBeGreaterThanOrEqual(previous);
+                previous = value;
+            }
+        });
+
+        it("returns the expected fraction at representative points", () => {
+            // A handful of anchor values spread across the domain, including
+            // the two single-value cases (1, 2), a plateau interior (85 -> 5/6)
+            // and the last in-range value (99). Not a transcription of the
+            // whole table — just enough to catch a wholesale mismapping.
+            expect(oneHundredToFraction(1)).toEqual([1, 64]);
+            expect(oneHundredToFraction(2)).toEqual([1, 48]);
+            expect(oneHundredToFraction(3)).toEqual([1, 32]);
+            expect(oneHundredToFraction(25)).toEqual([1, 4]);
+            expect(oneHundredToFraction(50)).toEqual([1, 2]);
+            expect(oneHundredToFraction(85)).toEqual([5, 6]);
+            expect(oneHundredToFraction(99)).toEqual([63, 64]);
+        });
+
+        it("holds a value constant within a plateau and steps up at its edges", () => {
+            // The 48..52 plateau maps to 1/2; the neighbours on each side are
+            // strictly smaller / larger. This pins the step structure without
+            // enumerating every case.
+            const half = oneHundredToFraction(48);
+            expect(half).toEqual([1, 2]);
+            for (let d = 48; d <= 52; d++) {
+                expect(oneHundredToFraction(d)).toEqual(half);
+            }
+
+            const below = oneHundredToFraction(47);
+            const above = oneHundredToFraction(53);
+            expect(below[0] / below[1]).toBeLessThan(half[0] / half[1]);
+            expect(above[0] / above[1]).toBeGreaterThan(half[0] / half[1]);
+        });
+    });
+
+    describe("escapeHTML() / unescapeHTML() round trip", () => {
+        it("recovers the original string after escaping", () => {
+            for (const original of [
+                "<div>\"Hello\" & 'World'</div>",
+                "a<b>c&d'e\"f",
+                "&amp;lt; already-entity-looking text",
+                "plain text with no special characters",
+                ""
+            ]) {
+                expect(unescapeHTML(escapeHTML(original))).toBe(original);
+            }
+        });
+    });
+
+    describe("resolveObject() — error handling", () => {
+        it("returns undefined when traversing a path throws", () => {
+            let getterWasCalled = false;
+            global.MbResolveThrows = new Proxy(
+                {},
+                {
+                    get() {
+                        getterWasCalled = true;
+                        throw new Error("boom");
+                    }
+                }
+            );
+            try {
+                expect(resolveObject("MbResolveThrows.value")).toBeUndefined();
+                // Guards against a regression that returns undefined without
+                // ever walking into the throwing property.
+                expect(getterWasCalled).toBe(true);
+            } finally {
+                delete global.MbResolveThrows;
+            }
+        });
+
+        it("returns undefined for an empty path", () => {
+            expect(resolveObject("")).toBeUndefined();
         });
     });
 });

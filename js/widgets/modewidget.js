@@ -12,14 +12,16 @@
 
 /* global
 
-   docById, _, platformColor, keySignatureToMode, MUSICALMODES,
-   getNote, DEFAULTVOICE, last, NOTESTABLE, wheelnav,
-   normalizeNoteAccidentals, getCurrentEDO, getModePattern, DEFAULTMODE,
-   numberToPitch, pitchToFrequency, MODE_PIE_MENUS, TEMPERAMENT, generateNoteNames,
-   getSavedCustomModes, getModeNamesForGroup, getModeLabel,
-   getModeSliceColors, updateModeWheelItems, getModeGroupTitleFont, getModeSliceFont,
-   configureWheel, MODEPIEMENU_GROUP_RING, MODEPIEMENU_NAME_RING,
-    scalePatternToEDO, isNonEDO, getNonEDOModeSteps, getNonEDOFrequency, isEquallyTempered, piemenuModes
+    docById, _, platformColor, keySignatureToMode, MUSICALMODES,
+    getNote, DEFAULTVOICE, last, NOTESTABLE, wheelnav,
+    normalizeNoteAccidentals, getCurrentEDO, getModePattern, DEFAULTMODE,
+    numberToPitch, pitchToFrequency, MODE_PIE_MENUS, TEMPERAMENT, generateNoteNames,
+    getSavedCustomModes, configureWheel, TuningFormats,
+    getTemperamentSliceAngles, applySliceAngles, enforceMinSliceAngles, getModeSliceArc,
+    rotateSliceAngles,
+    scalePatternToEDO, isNonEDO, getNonEDOModeSteps, getNonEDOFrequency, isEquallyTempered, piemenuModes,
+    isUnsafeObjectKey, ManagedTimer, readTextFile, downloadTextFile, createSharePopup,
+    closeSharePopup, makeKeyboardAccessible, announceToScreenReader
  */
 
 /*
@@ -43,11 +45,16 @@ class ModeWidget {
     static ROTATESPEED = 125;
     static RESET_NOTES_DELAY = 500;
     static WHEELSIZE = 400;
+    // Label ring on the mode wheel, as fractions of wheelRadius. The slice
+    // labels sit at its midpoint, so move these together.
+    static MODE_WHEEL_MIN_RADIUS = 0.4;
+    static MODE_WHEEL_MAX_RADIUS = 0.75;
     static MIN_EDO = 5;
     static MAX_EDO = 55;
     static MAX_TITLE_FONT_SIZE = 48;
     static MIN_TITLE_FONT_SIZE = 10;
     static TITLE_FONT_SCALE = 580;
+    static MIN_SLICE_DEGREES = 12;
 
     /**
      * @param {object} activity
@@ -68,7 +75,10 @@ class ModeWidget {
 
         this._modeBlock = this.logo.modeBlock;
         this._locked = false;
-        this._pitch = this.turtles.ithTurtle(0).singer.keySignature[0];
+        const keySignature = this.turtles.ithTurtle(0).singer.keySignature;
+        this._pitch = Array.isArray(keySignature)
+            ? keySignature[0]
+            : String(keySignature).split(" ")[0];
         this._noteValue = 0.333;
         this._undoStack = [];
         this._playing = false;
@@ -82,12 +92,30 @@ class ModeWidget {
         this._activeTemperamentKey = this.logo.synth.inTemperament;
         this._selectedModeName = "major";
         this._modePiemenuOpen = false;
+        this._customModeNames = new Set();
+        this._rebuildModeIndex();
+
+        wheelnav.cssMeter = true;
 
         this.widgetWindow = window.widgetWindows.windowFor(this, "custom mode");
         this.widgetWindow.clear();
         this.widgetWindow.show();
+        announceToScreenReader(_("Mode opened"));
 
-        this._timeouts = [];
+        /**
+         * Timer manager for managing all widget timeouts safely.
+         * @type {ManagedTimer|null}
+         * @private
+         */
+        this._timerManager = typeof ManagedTimer !== "undefined" ? new ManagedTimer() : null;
+
+        /**
+         * Fallback timeout tracking for test/runtime environments where ManagedTimer is unavailable.
+         * @type {Set<number>}
+         * @private
+         */
+        this._activeTimeouts = new Set();
+        this._animationTimeouts = new Set();
 
         // Layout: pie wheel + mode table (label row) + bottom control bar
         this.modeTableDiv = document.createElement("div");
@@ -108,16 +136,19 @@ class ModeWidget {
         this.widgetWindow.getWidgetBody().append(this.modeTableDiv);
 
         this.widgetWindow.onclose = () => {
-            if (this._timeouts) {
-                this._timeouts.forEach(id => clearTimeout(id));
-                this._timeouts = [];
-            }
+            this._clearWidgetTimers();
             this._playing = false;
+            closeSharePopup("sclSharePopup");
             if (this.logo && this.logo.synth) {
                 this.logo.synth.stop();
             }
             this._locked = false;
             this.hideMsgs();
+            // Clean up an open mode piemenu so wheelDiv returns to its
+            // original parent before the widget body is destroyed.
+            if (this._modePiemenuOpen) {
+                this._closeModePiemenu();
+            }
             if (this.logo) {
                 // Release the singleton reference and the in-widget flag so a
                 // later run can open a fresh widget.
@@ -126,10 +157,11 @@ class ModeWidget {
                     this.logo.modeWidget = null;
                 }
             }
+            announceToScreenReader(_("Mode closed"));
             this.widgetWindow.destroy();
         };
 
-        this.widgetWindow.onmaximize = this._scale;
+        this.widgetWindow.onmaximize = this._scale.bind(this);
 
         this._playButton = this.widgetWindow.addButton(
             "play-button.svg",
@@ -169,6 +201,11 @@ class ModeWidget {
         this.widgetWindow.addButton("restore-button.svg", ModeWidget.ICONSIZE, _("Undo")).onclick =
             this._undo.bind(this);
 
+        const shareBtn = this.widgetWindow.addButton("share.svg", ModeWidget.ICONSIZE, _("Share"));
+        shareBtn.onclick = () => {
+            this._createSclSharePopup(shareBtn);
+        };
+
         this._piemenuMode();
 
         const table = docById("modeTable");
@@ -177,7 +214,7 @@ class ModeWidget {
         labelCell.textContent = "\u00a0";
         labelCell.style.fontSize = "14px";
         labelCell.style.fontWeight = "bold";
-        labelCell.style.textAlign = "center";
+        labelCell.classList.add("mb-text-center");
         labelCell.style.padding = "6px 0";
         labelCell.style.verticalAlign = "middle";
         this._modeLabelCell = labelCell;
@@ -193,7 +230,7 @@ class ModeWidget {
             // Non-EDO temperaments are used by their pitch count (12/19/21);
             // switching the tuning below will replace them with an equal
             // temperament. Inform, but do not block.
-            this._setTimeout(
+            this._setWidgetTimeout(
                 () =>
                     this.textMsg(
                         _(
@@ -208,28 +245,105 @@ class ModeWidget {
         window.requestAnimationFrame(() => this.widgetWindow.sendToCenter());
     }
 
-    // ── Timeout helper ────────────────────────────────────────────
+    // ── Timeout helpers ───────────────────────────────────────────
 
-    _setTimeout(fn, delay) {
-        const id = setTimeout(() => {
-            this._timeouts = this._timeouts.filter(t => t !== id);
+    /**
+     * Schedules a timeout owned by the widget lifecycle.
+     * @private
+     * @param {Function} callback - Callback to run after the delay.
+     * @param {number} delay - Delay in milliseconds.
+     * @returns {number} Timer ID.
+     */
+    _setWidgetTimeout(callback, delay) {
+        if (this._timerManager !== null) {
+            return this._timerManager.setTimeout(callback, delay);
+        }
+
+        let id;
+        id = setTimeout(() => {
+            this._activeTimeouts.delete(id);
+            callback();
+        }, delay);
+        this._activeTimeouts.add(id);
+        return id;
+    }
+
+    /**
+     * Clears a timeout owned by the widget lifecycle.
+     * @private
+     * @param {number} id - Timer ID returned by _setWidgetTimeout.
+     * @returns {boolean} Whether the timeout was tracked and cleared.
+     */
+    _clearWidgetTimeout(id) {
+        if (id === null || id === undefined) {
+            return false;
+        }
+
+        if (this._timerManager !== null && this._timerManager.clearTimeout(id)) {
+            return true;
+        }
+
+        if (this._activeTimeouts.has(id)) {
+            clearTimeout(id);
+            this._activeTimeouts.delete(id);
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Clears all timers owned by the widget lifecycle.
+     * @private
+     * @returns {number} Number of tracked timers cleared.
+     */
+    _clearWidgetTimers() {
+        let count = 0;
+
+        if (this._timerManager !== null) {
+            count += this._timerManager.clearAll();
+        }
+
+        for (const id of this._activeTimeouts) {
+            clearTimeout(id);
+            count++;
+        }
+        this._activeTimeouts.clear();
+        this._animationTimeouts.clear();
+
+        if (Array.isArray(this._timeouts)) {
+            for (const id of this._timeouts) {
+                clearTimeout(id);
+                count++;
+            }
+            this._timeouts = [];
+        }
+
+        return count;
+    }
+
+    _setAnimationTimeout(fn, delay) {
+        let id;
+        id = this._setWidgetTimeout(() => {
+            this._animationTimeouts.delete(id);
             fn();
         }, delay);
-        this._timeouts.push(id);
+        this._animationTimeouts.add(id);
         return id;
     }
 
     _cancelAnimations() {
         // Clear stale rotate/invert/play callbacks before rebuilding for a
         // new EDO; they reference old navItem indexes.
-        if (this._timeouts) {
-            this._timeouts.forEach(id => clearTimeout(id));
-            this._timeouts = [];
+        for (const id of this._animationTimeouts) {
+            this._clearWidgetTimeout(id);
         }
+        this._animationTimeouts.clear();
         this._locked = false;
         this._playing = false;
         this._newPattern = null;
         this._notesToPlay = null;
+        this._setPlayButtonIcon("play-button.svg", _("Play all"));
     }
 
     _setPlayButtonIcon(iconName, titleText) {
@@ -245,6 +359,7 @@ class ModeWidget {
             img,
             document.createTextNode("\u00a0\u00a0")
         );
+        this._playButton.setAttribute("aria-label", titleText);
     }
 
     // ── EDO helpers ───────────────────────────────────────────────
@@ -256,7 +371,7 @@ class ModeWidget {
             { edo: 7, key: "equal7", label: "7-EDO" },
             { edo: 12, key: "equal", label: "12-EDO (Equal)" },
             { edo: 17, key: "equal17", label: "17-EDO" },
-            { edo: 19, key: "equal19", label: "19-EDO (Meantone)" },
+            { edo: 19, key: "equal19", label: "19-EDO (Equal)" },
             { edo: 31, key: "equal31", label: "31-EDO" }
         ];
 
@@ -297,7 +412,6 @@ class ModeWidget {
         for (const o of this._edoOptions()) {
             const opt = document.createElement("option");
             opt.value = o.temperamentKey;
-            opt.setAttribute("data-edo", o.edo);
             opt.textContent = o.label;
             if (o.temperamentKey === inTemperament) {
                 opt.selected = true;
@@ -309,10 +423,16 @@ class ModeWidget {
         select.addEventListener("change", () => {
             const key = select.value;
             if (!key || key === this._activeTemperamentKey) {
+                this._syncDropdown();
+                return;
+            }
+            if (!this._isKnownTemperament(key)) {
+                this._syncDropdown();
                 return;
             }
             const newEDO = getCurrentEDO(key);
-            if (isNaN(newEDO) || newEDO < ModeWidget.MIN_EDO || newEDO > ModeWidget.MAX_EDO) {
+            if (!this._isValidEDO(newEDO)) {
+                this._syncDropdown();
                 return;
             }
 
@@ -324,30 +444,31 @@ class ModeWidget {
 
             const bothEqual =
                 isEquallyTempered(this._activeTemperamentKey) && isEquallyTempered(key);
-            const oldEDO = getCurrentEDO(this._activeTemperamentKey);
+            const oldEDO = this._activeEDO;
 
             if (bothEqual) {
                 this._cacheState(oldEDO);
             }
 
-            this.logo.synth.inTemperament = key;
             this._activeTemperamentKey = key;
+            this.logo.synth.inTemperament = key;
 
             // _translateNotesToEDO() and _restoreState() must run while
             // this._activeEDO still holds the OLD EDO: _translateNotesToEDO
             // reads it to know what to rescale from, and its no-op guard
             // (newEDO === this._activeEDO) would otherwise always be true if
             // this._activeEDO were already set to newEDO here.
+            let restoredFromCache = false;
             if (bothEqual) {
                 if (this._edoNoteCache[newEDO] !== undefined) {
                     this._restoreState(newEDO);
+                    restoredFromCache = true;
                 } else {
                     this._translateNotesToEDO(newEDO);
                 }
             }
-            this._activeEDO = newEDO;
 
-            this._rebuildWheel(newEDO);
+            this._rebuildWheel(newEDO, select);
             const tName = TEMPERAMENT[key]?.name || key;
             this.textMsg(
                 _(
@@ -375,23 +496,17 @@ class ModeWidget {
                 }
             }
 
-            // Preserve the current mode name across EDO switches.
-            // _setModeName() does a reverse-lookup from the note pattern,
-            // which changes when notes are translated to a different EDO.
-            // Instead, use the stored mode name so it persists.
-            const currentKey = keySignatureToMode(this.turtles.ithTurtle(0).singer.keySignature)[0];
-            const name = currentKey + " " + _(this._selectedModeName);
-            this._updateModeDisplay(name);
-            if (this._nameInput) {
-                this._nameInput.value = _(this._selectedModeName);
-            }
-            // Still sync the modename block in the workspace
-            this._syncModeBlockName();
+            // Re-derive the name from the notes that are actually selected; a
+            // cached restore can bring back a different mode than the one the
+            // user left, so keeping the old label would misdescribe the wheel.
+            this._setModeName();
 
-            // Only warn when going to a lesser EDO, where notes can be dropped
-            // by the rounding in _translateNotesToEDO. Lesser→greater only adds
-            // steps, so no message is needed.
-            if (bothEqual && oldEDO > newEDO) {
+            if (restoredFromCache && oldEDO !== newEDO) {
+                this.textMsg(_(`Restored your ${newEDO}-EDO selection.`), 3000);
+            } else if (bothEqual && oldEDO > newEDO) {
+                // Only warn when going to a lesser EDO, where notes can be dropped
+                // by the rounding in _translateNotesToEDO. Lesser→greater only adds
+                // steps, so no message is needed.
                 this.textMsg(
                     _(
                         `Mode remapped from ${oldEDO}-EDO to ${newEDO}-EDO. Some notes may have changed.`
@@ -401,18 +516,51 @@ class ModeWidget {
             }
         });
     }
-    _rebuildWheel(edoCount) {
+    _rebuildWheel(edoCount, select = this._edoSelect) {
         this._cancelAnimations();
-        this._activeEDO = edoCount;
         this._undoStack = []; // Clear stale undo entries from old EDO
-        // Only map EDO to a built-in temperament key when the active
-        // temperament is equally tempered; non-equal temperaments (just
-        // intonation, meantone, ...) keep their own key even though their
-        // pitch count collides with an equal EDO.
-        if (isEquallyTempered(this._activeTemperamentKey)) {
-            this.logo.synth.inTemperament = this._temperamentKeyForEDO(edoCount);
+        // A tuning may only be shown at its own pitch count. Map to equal N
+        // when the active key cannot serve this wheel; keep a matching key
+        // (including user-defined temperaments) untouched.
+        const key =
+            this._isKnownTemperament(this._activeTemperamentKey) &&
+            getCurrentEDO(this._activeTemperamentKey) === edoCount
+                ? this._activeTemperamentKey
+                : this._temperamentKeyForEDO(edoCount);
+        this._activeTemperamentKey = key;
+        this.logo.synth.inTemperament = key;
+        this._activeEDO = edoCount;
+        if (select) {
+            const label = isEquallyTempered(key)
+                ? edoCount + "-EDO"
+                : TEMPERAMENT[key]?.name || key;
+            // The dropdown may lack an option for an unusual value (e.g. 21
+            // from 1/4 comma meantone); add it so .value sticks. Compare option
+            // values instead of building a selector: `key` is a temperament key
+            // from the saved project, and temperament blocks are user-renamable,
+            // so it can contain characters that break a selector.
+            if (![...select.options].some(option => option.value === key)) {
+                const opt = document.createElement("option");
+                opt.value = key;
+                opt.textContent = label;
+                select.appendChild(opt);
+            }
+            select.value = key;
         }
+        this._rebuildModeIndex();
         this._piemenuMode();
+    }
+
+    /** True only for keys defined directly on TEMPERAMENT, not object built-ins. */
+    _isKnownTemperament(key) {
+        return typeof key === "string" && Object.prototype.hasOwnProperty.call(TEMPERAMENT, key);
+    }
+
+    /** Shows the active tuning in the dropdown without changing any state. */
+    _syncDropdown() {
+        if (this._edoSelect) {
+            this._edoSelect.value = this._activeTemperamentKey;
+        }
     }
 
     _clearPieMenu() {
@@ -503,7 +651,28 @@ class ModeWidget {
         }
     }
 
-    _saveCustomMode(name, pattern) {
+    _saveCustomMode(
+        name,
+        pattern,
+        edo = this._activeEDO,
+        temperamentKey = this._activeTemperamentKey
+    ) {
+        if (!Number.isInteger(edo)) {
+            this.errorMsg(_("Invalid EDO for mode."));
+            return false;
+        }
+        if (isUnsafeObjectKey(name)) {
+            this.errorMsg(_("Invalid mode name."));
+            return false;
+        }
+        // The tonic is always selected, so a single-interval pattern means
+        // nothing else is on the wheel -- the state left behind by Clear.
+        // Saving it would register a note-less mode and generate a
+        // meaningless single-pitch action block.
+        if (pattern.length < 2) {
+            this.errorMsg(_("A mode needs at least one note in addition to the tonic."));
+            return false;
+        }
         const modes = getSavedCustomModes();
         const existing = modes.findIndex(m => m.name === name);
         // Refuse to overwrite a built-in mode; only registered customs may be updated.
@@ -520,7 +689,13 @@ class ModeWidget {
                 return false;
             }
         }
-        const entry = { name, pattern, edo: this._activeEDO };
+        // A stored key must describe the same pitch count as the pattern;
+        // otherwise reopening the mode draws one tuning over another.
+        const storedKey =
+            this._isKnownTemperament(temperamentKey) && getCurrentEDO(temperamentKey) === edo
+                ? temperamentKey
+                : this._temperamentKeyForEDO(edo);
+        const entry = { name, pattern, edo, temperamentKey: storedKey };
         if (existing >= 0) {
             modes[existing] = entry;
         } else {
@@ -534,24 +709,27 @@ class ModeWidget {
         if (name !== name.toLowerCase()) {
             MUSICALMODES[name.toLowerCase()] = pattern;
         }
+        this._rebuildModeIndex();
         return true;
     }
 
     _deleteCustomMode(name) {
         const modes = getSavedCustomModes();
         const filtered = modes.filter(m => m.name !== name);
-        this._saveCustomModesList(filtered);
+        if (!this._saveCustomModesList(filtered)) {
+            return false;
+        }
 
         delete MUSICALMODES[name];
         if (name !== name.toLowerCase()) {
             delete MUSICALMODES[name.toLowerCase()];
         }
+        this._rebuildModeIndex();
+        return true;
     }
 
-    _getModeEDO(modeName) {
-        // Saved custom modes carry their native EDO in the registry.
-        const custom = getSavedCustomModes().find(m => m.name === modeName);
-        return custom && custom.edo ? custom.edo : null;
+    _isValidEDO(edo) {
+        return !isNaN(edo) && edo >= ModeWidget.MIN_EDO && edo <= ModeWidget.MAX_EDO;
     }
 
     // ── Bottom control bar ────────────────────────────────────────
@@ -570,14 +748,23 @@ class ModeWidget {
         bar.style.gap = "8px";
         bar.style.padding = "6px 16px";
 
-        // Icon button with MB theme styling (wfbtItem class).
+        /**
+         * Creates an accessible action button, or a decorative icon when no action is provided.
+         * @param {string} icon - Header icon filename.
+         * @param {string} label - Translated control label.
+         * @param {Function|null} onclick - Action to activate with mouse or keyboard.
+         * @param {string} [imgFilter] - Optional CSS image filter.
+         * @returns {HTMLDivElement} The styled control or decorative icon.
+         */
         const iconButton = (icon, label, onclick, imgFilter) => {
             const btn = document.createElement("div");
             btn.className = "wfbtItem";
             btn.title = label;
-            btn.setAttribute("role", "button");
-            btn.setAttribute("aria-label", label);
-            btn.setAttribute("tabindex", "0");
+            if (typeof onclick === "function") {
+                makeKeyboardAccessible(btn, label);
+            } else {
+                btn.setAttribute("aria-hidden", "true");
+            }
             btn.style.flexShrink = "0";
             btn.style.display = "flex";
             btn.style.alignItems = "center";
@@ -626,6 +813,7 @@ class ModeWidget {
         });
 
         const tuningGroup = document.createElement("div");
+        tuningGroup.className = "mode-temperament-control";
         tuningGroup.style.position = "relative";
         tuningGroup.style.display = "inline-flex";
         tuningGroup.style.alignItems = "center";
@@ -633,7 +821,7 @@ class ModeWidget {
         tuningGroup.appendChild(tuningIcon);
         tuningGroup.appendChild(edoSelect);
 
-        // Modes: open piemenu instead of a <select> dropdown
+        // Modes: open piemenu for consistent mode selection.
         const modeBtn = iconButton("pie-chart.svg", _("Switch mode"), () => {
             this._onModePieButtonClick();
         });
@@ -679,7 +867,9 @@ class ModeWidget {
                 this.errorMsg(_("Cannot delete a built-in mode."));
                 return;
             }
-            this._deleteCustomMode(name);
+            if (!this._deleteCustomMode(name)) {
+                return;
+            }
             this._selectedModeName = DEFAULTMODE;
             // Reset a modename block still referencing the deleted mode.
             if (this._modeBlock !== null) {
@@ -709,20 +899,32 @@ class ModeWidget {
     // ── Scaling ───────────────────────────────────────────────────
 
     _scale() {
+        if (!this.widgetWindow) {
+            return;
+        }
         const windowHeight =
-            this.getWidgetFrame().offsetHeight - this.getDragElement().offsetHeight;
-        const widgetBody = this.getWidgetBody();
-        const scale = this.isMaximized() ? windowHeight / widgetBody.offsetHeight : 1;
+            this.widgetWindow.getWidgetFrame().offsetHeight -
+            this.widgetWindow.getDragElement().offsetHeight;
+        const widgetBody = this.widgetWindow.getWidgetBody();
+        if (!widgetBody || !widgetBody.style) {
+            return;
+        }
+        const scale = this.widgetWindow.isMaximized() ? windowHeight / widgetBody.offsetHeight : 1;
         widgetBody.style.display = "flex";
         widgetBody.style.flexDirection = "column";
         widgetBody.style.alignItems = "center";
-        widgetBody.children[0].style.display = "flex";
-        widgetBody.children[0].style.flexDirection = "column";
-        widgetBody.children[0].style.alignItems = "center";
+        if (widgetBody.children && widgetBody.children[0] && widgetBody.children[0].style) {
+            widgetBody.children[0].style.display = "flex";
+            widgetBody.children[0].style.flexDirection = "column";
+            widgetBody.children[0].style.alignItems = "center";
+        }
 
         // When the mode piemenu is open, scale the global wheelDiv SVG;
         // otherwise scale the note-wheel SVG.
         const svgContainer = this._modePiemenuOpen ? docById("wheelDiv") : this._meterWheelDiv;
+        if (!svgContainer) {
+            return;
+        }
         const svg = svgContainer.querySelector("svg");
         if (!svg) {
             return;
@@ -730,7 +932,7 @@ class ModeWidget {
         svg.style.pointerEvents = "none";
         svg.setAttribute("height", `${ModeWidget.WHEELSIZE * scale}px`);
         svg.setAttribute("width", `${ModeWidget.WHEELSIZE * scale}px`);
-        this._setTimeout(() => {
+        this._setWidgetTimeout(() => {
             svg.style.pointerEvents = "auto";
         }, 100);
     }
@@ -759,6 +961,10 @@ class ModeWidget {
         return getModePattern(modeName, this._activeEDO);
     }
 
+    _rebuildModeIndex() {
+        this._customModeNames = new Set(getSavedCustomModes().map(m => m.name));
+    }
+
     // ── Mode display ──────────────────────────────────────────────
 
     _setMode() {
@@ -769,47 +975,44 @@ class ModeWidget {
             return;
         }
 
-        const nativeEDO = this._getModeEDO(currentModeName[1]);
-        if (nativeEDO && nativeEDO !== this._activeEDO) {
-            // Custom mode saved at a different EDO — rebuild the wheel to
-            // match its native tuning before applying the pattern.
-            // edoSelect is null here (built later); _loadMode handles that.
-            this._loadMode(currentModeName[1], currentMode, null);
-        } else {
-            this._applyModePattern(
-                nativeEDO ? currentMode : this._modeStepPattern(currentModeName[1], null)
-            );
-            this._setModeName();
-        }
+        // _loadMode covers a different native EDO and a same-EDO temperament drift.
+        this._loadMode(currentModeName[1], currentMode, null);
     }
 
     _loadMode(modeName, mode, edoSelect) {
-        const nativeEDO = this._getModeEDO(modeName);
+        const custom = getSavedCustomModes().find(m => m.name === modeName);
+        const nativeEDO = custom && custom.edo ? custom.edo : null;
+        const modeEDO = nativeEDO || this._activeEDO;
+        const savedKey = custom && custom.temperamentKey ? custom.temperamentKey : null;
+        // A mode carries its tuning. Adopt the saved key when it serves the
+        // mode's pitch count, otherwise equal N; never draw one tuning's ring
+        // over another tuning's playback.
+        const savedKeyMatches =
+            savedKey &&
+            this._isKnownTemperament(savedKey) &&
+            this._isValidEDO(modeEDO) &&
+            getCurrentEDO(savedKey) === modeEDO;
         if (nativeEDO && nativeEDO !== this._activeEDO) {
-            // The saved mode was authored in a different tuning, so sync the
-            // tuning dropdown and rebuild the wheel before selecting intervals.
-            // Cache the outgoing state exactly like the dropdown handler so
-            // round-trips restore it losslessly.
             const oldEDO = this._activeEDO;
             this._cacheState(oldEDO);
-            if (edoSelect) {
-                // The dropdown may lack an option for an unusual native EDO
-                // (e.g. 21 from 1/4 comma meantone); add it so .value sticks.
-                if (!edoSelect.querySelector(`option[value="${nativeEDO}"]`)) {
-                    const opt = document.createElement("option");
-                    opt.value = nativeEDO;
-                    opt.textContent = nativeEDO + "-EDO";
-                    edoSelect.appendChild(opt);
-                }
-                edoSelect.value = nativeEDO;
-            }
-            this._rebuildWheel(nativeEDO);
+            this._activeTemperamentKey = savedKeyMatches
+                ? savedKey
+                : this._temperamentKeyForEDO(nativeEDO);
+            this._rebuildWheel(nativeEDO, edoSelect);
             this.textMsg(
                 _(
                     `Mode ${modeName} is ${nativeEDO}-EDO; tuning switched from ${oldEDO}-EDO to ${nativeEDO}-EDO.`
                 ),
                 3000
             );
+        } else if (
+            savedKeyMatches &&
+            (savedKey !== this._activeTemperamentKey || savedKey !== this.logo.synth.inTemperament)
+        ) {
+            const savedName = TEMPERAMENT[savedKey]?.name || savedKey;
+            this._activeTemperamentKey = savedKey;
+            this._rebuildWheel(modeEDO, edoSelect);
+            this.textMsg(_(`Mode ${modeName} restored temperament ${savedName}.`), 3000);
         }
         // Built-in mode patterns are resolved via _modeStepPattern so
         // non-EDO temperaments use ratio-derived steps. Custom modes carry
@@ -817,13 +1020,14 @@ class ModeWidget {
         const isCustom = !MUSICALMODES[modeName];
         const pattern = isCustom ? mode : nativeEDO ? mode : this._modeStepPattern(modeName, null);
         this._applyModePattern(pattern);
-        // Cache the incoming state so switching away and back preserves it.
+        // Cache under the active EDO: a restore may have rebuilt to a different pitch count.
         if (nativeEDO) {
-            this._cacheState(nativeEDO);
+            this._cacheState(this._activeEDO);
         }
         this._setModeName();
     }
 
+    /** Applies a step-count pattern to _selectedNotes and the note wheel. */
     _applyModePattern(pattern) {
         const n = this._activeEDO;
         this._selectedNotes = this._blankNotes(n);
@@ -874,17 +1078,30 @@ class ModeWidget {
         }
 
         if (i === Math.floor((n - 1) / 2)) {
-            this._saveState();
             this._setModeName();
             this._locked = false;
         } else {
-            this._setTimeout(() => {
+            this._setAnimationTimeout(() => {
                 this.__invertOnePair(i + 1);
             }, ModeWidget.ROTATESPEED);
         }
     }
 
     // ── Reset ─────────────────────────────────────────────────────
+
+    /**
+     * Resets the note wheel to a blank custom mode (only the root note
+     * selected) so the user can define a new mode by clicking notes.
+     * @returns {void}
+     */
+    _resetToCustom() {
+        this._saveState();
+        this._selectedNotes = this._blankNotes(this._activeEDO);
+        this._selectedModeName = "";
+        this._resetNotes();
+        this._updateModeDisplay("");
+        this._syncModeBlockName();
+    }
 
     _resetNotes() {
         for (let i = 0; i < this._selectedNotes.length; i++) {
@@ -897,26 +1114,30 @@ class ModeWidget {
         }
     }
 
-    /**
-     * Resets the note wheel to a blank custom mode (only the root note
-     * selected) so the user can define a new mode by clicking notes.
-     * @returns {void}
-     */
-    _resetToCustom() {
-        this._saveState();
-        this._selectedNotes = this._blankNotes(this._activeEDO);
-        this._resetNotes();
-        this._updateModeDisplay("");
+    // ── Rotate ────────────────────────────────────────────────────
+    _finishRotation() {
+        if (this._selectedNotes[0]) {
+            this._setModeName();
+            this._locked = false;
+            this._rotationTries = 0;
+        } else if ((this._rotationTries || 0) < this._activeEDO - 1) {
+            this._rotationTries = (this._rotationTries || 0) + 1;
+            // Preserve the rotated interval pattern and try the next
+            // root-selected rotation; leave endpoints unchanged and bound
+            // retries to activeEDO steps to avoid infinite loops.
+            if (this._rotationDir === "left") {
+                this._performLeftRotation();
+            } else {
+                this._performRightRotation();
+            }
+        } else {
+            this._setModeName();
+            this._locked = false;
+            this._rotationTries = 0;
+        }
     }
 
-    // ── Rotate ────────────────────────────────────────────────────
-
-    _rotateRight() {
-        if (this._locked) {
-            return;
-        }
-        this._locked = true;
-        this._saveState();
+    _performRightRotation() {
         const n = this._activeEDO;
         this._newPattern = [];
         this._newPattern.push(this._selectedNotes[n - 1]);
@@ -924,6 +1145,28 @@ class ModeWidget {
             this._newPattern.push(this._selectedNotes[i]);
         }
         this.__rotateRightOneCell(1);
+    }
+
+    _performLeftRotation() {
+        const n = this._activeEDO;
+        this._newPattern = [];
+        for (let i = 1; i < n; i++) {
+            this._newPattern.push(this._selectedNotes[i]);
+        }
+        this._newPattern.push(this._selectedNotes[0]);
+        this.__rotateLeftOneCell(n - 1);
+    }
+
+    _rotateRight() {
+        if (this._locked) {
+            return;
+        }
+
+        this._locked = true;
+        this._saveState();
+        this._rotationDir = "right";
+        this._rotationTries = 0;
+        this._performRightRotation();
     }
 
     __rotateRightOneCell(i) {
@@ -935,18 +1178,11 @@ class ModeWidget {
         }
 
         if (i === 0) {
-            this._setTimeout(() => {
-                if (this._selectedNotes[0]) {
-                    this._saveState();
-                    this._setModeName();
-                    this._locked = false;
-                } else {
-                    this._locked = false;
-                    this._rotateRight();
-                }
+            this._setAnimationTimeout(() => {
+                this._finishRotation();
             }, ModeWidget.ROTATESPEED);
         } else {
-            this._setTimeout(() => {
+            this._setAnimationTimeout(() => {
                 this.__rotateRightOneCell((i + 1) % this._activeEDO);
             }, ModeWidget.ROTATESPEED);
         }
@@ -959,13 +1195,9 @@ class ModeWidget {
 
         this._locked = true;
         this._saveState();
-        const n = this._activeEDO;
-        this._newPattern = [];
-        for (let i = 1; i < n; i++) {
-            this._newPattern.push(this._selectedNotes[i]);
-        }
-        this._newPattern.push(this._selectedNotes[0]);
-        this.__rotateLeftOneCell(n - 1);
+        this._rotationDir = "left";
+        this._rotationTries = 0;
+        this._performLeftRotation();
     }
 
     __rotateLeftOneCell(i) {
@@ -977,18 +1209,11 @@ class ModeWidget {
         }
 
         if (i === 0) {
-            this._setTimeout(() => {
-                if (this._selectedNotes[0]) {
-                    this._saveState();
-                    this._setModeName();
-                    this._locked = false;
-                } else {
-                    this._locked = false;
-                    this._rotateLeft();
-                }
+            this._setAnimationTimeout(() => {
+                this._finishRotation();
             }, ModeWidget.ROTATESPEED);
         } else {
-            this._setTimeout(() => {
+            this._setAnimationTimeout(() => {
                 this.__rotateLeftOneCell(i - 1);
             }, ModeWidget.ROTATESPEED);
         }
@@ -1030,7 +1255,7 @@ class ModeWidget {
         const time = this._noteValue + 0.125;
 
         if (i > this._notesToPlay.length - 1) {
-            this._setTimeout(() => {
+            this._setAnimationTimeout(() => {
                 this._playing = false;
                 this._setPlayButtonIcon("play-button.svg", _("Play all"));
                 this._resetNotes();
@@ -1039,7 +1264,7 @@ class ModeWidget {
             return;
         }
 
-        this._setTimeout(() => {
+        this._setAnimationTimeout(() => {
             if (this._lastNotePlayed !== null) {
                 this._playWheel.navItems[this._lastNotePlayed % n].navItem.hide();
             }
@@ -1053,7 +1278,7 @@ class ModeWidget {
                 this.__playNextNote(i + 1);
             } else {
                 this._locked = false;
-                this._setTimeout(() => this._resetNotes(), ModeWidget.RESET_NOTES_DELAY);
+                this._setAnimationTimeout(() => this._resetNotes(), ModeWidget.RESET_NOTES_DELAY);
             }
         }, 1000 * time);
     }
@@ -1080,7 +1305,7 @@ class ModeWidget {
         } else {
             // Use the active temperament directly: _temperamentKeyForEDO maps a
             // non-EDO pitch count to an EQUAL temperament (19 -> equal19), which
-            // would play the wrong tuning. ponytail: _activeTemperamentKey always
+            // would play the wrong tuning. _activeTemperamentKey always
             // holds the real temperament (equal or ratio-based).
             const freq = pitchToFrequency(
                 this._pitch,
@@ -1108,6 +1333,11 @@ class ModeWidget {
 
     _undo() {
         if (this._undoStack.length > 0) {
+            if (this._playing) {
+                this.logo.synth.stop();
+            }
+            this._cancelAnimations();
+            this._setPlayButtonIcon("play-button.svg", _("Play all"));
             const prevState = JSON.parse(this._undoStack.pop());
             for (let i = 0; i < this._activeEDO; i++) {
                 this._selectedNotes[i] = prevState[i];
@@ -1120,6 +1350,12 @@ class ModeWidget {
 
     _clear() {
         this._saveState();
+        if (this._playing) {
+            this.logo.synth.stop();
+        }
+        this._cancelAnimations();
+        this._setPlayButtonIcon("play-button.svg", _("Play all"));
+        this._selectedNotes[0] = true;
         for (let i = 1; i < this._activeEDO; i++) {
             this._selectedNotes[i] = false;
         }
@@ -1145,43 +1381,52 @@ class ModeWidget {
         return currentMode;
     }
 
-    _setModeName() {
-        const currentMode = JSON.stringify(this._calculateMode());
-        const currentKey = keySignatureToMode(this.turtles.ithTurtle(0).singer.keySignature)[0];
-        const customNames = new Set(getSavedCustomModes().map(m => m.name));
+    _findModeNameForPattern(pattern) {
+        const patternKey = pattern.join(",");
 
         // Check custom modes first — they take priority over built-in modes
         // when patterns match, since they are EDO-specific.
-        let matchedMode = null;
-        for (const mode of customNames) {
+        const savedByName = new Map(getSavedCustomModes().map(m => [m.name, m]));
+        for (const mode of this._customModeNames) {
             if (!(mode in MUSICALMODES)) {
                 continue;
             }
-            const pattern = MUSICALMODES[mode];
-            if (JSON.stringify(pattern) === currentMode) {
-                matchedMode = mode;
-                break;
+            // Customs are EDO-specific: a rescaled cross-EDO pattern can
+            // collapse onto a built-in (e.g. 41-EDO major onto 12-EDO major),
+            // so only match customs authored at the active EDO. Entries
+            // without edo predate that field and keep matching as before.
+            const nativeEDO = savedByName.get(mode)?.edo;
+            if (nativeEDO && nativeEDO !== this._activeEDO) {
+                continue;
+            }
+            const modePattern = this._modeStepPattern(mode, null);
+            if (modePattern && modePattern.join(",") === patternKey) {
+                return mode;
             }
         }
 
         // If no custom mode matched, check built-in modes.
-        if (!matchedMode) {
-            for (const mode in MUSICALMODES) {
-                if (customNames.has(mode)) {
-                    continue;
-                }
-                const pattern = this._modeStepPattern(mode, null);
-                if (JSON.stringify(pattern) === currentMode) {
-                    matchedMode = mode;
-                    break;
-                }
+        for (const mode in MUSICALMODES) {
+            if (this._customModeNames.has(mode)) {
+                continue;
+            }
+            const modePattern = this._modeStepPattern(mode, null);
+            if (modePattern && modePattern.join(",") === patternKey) {
+                return mode;
             }
         }
+
+        return null;
+    }
+
+    _setModeName() {
+        const currentMode = this._calculateMode();
+        const currentKey = keySignatureToMode(this.turtles.ithTurtle(0).singer.keySignature)[0];
+        const matchedMode = this._findModeNameForPattern(currentMode);
+
         if (matchedMode) {
             this._selectedModeName = matchedMode;
             if (this._modeBlock !== null) {
-                // Only update the modename block connected to the widget's
-                // setkey2 block, plus its sibling notename block.
                 const modeBlock = this.blocks.blockList[this._modeBlock];
                 if (modeBlock && modeBlock.name === "modename") {
                     modeBlock.value = matchedMode;
@@ -1235,9 +1480,13 @@ class ModeWidget {
         this.refreshCanvas();
     }
 
+    // Only the mode table's label cell shows the current mode name; the window
+    // title stays "custom mode" (set once in the constructor). Updating it here
+    // used to overwrite that title, which also broke isReinitWidgetTitle()'s
+    // title === "custom mode" check once any mode had been displayed, silently
+    // disabling reinitialization when the connected block changes.
     _updateModeDisplay(name) {
         this._modeLabelCell.textContent = name;
-        this.widgetWindow.updateTitle(name);
     }
 
     // ── Save / export ─────────────────────────────────────────────
@@ -1273,7 +1522,6 @@ class ModeWidget {
             12: "equal",
             17: "equal17",
             19: "equal19",
-            21: "1/4 comma meantone",
             31: "equal31"
         };
         if (map[edo]) {
@@ -1303,6 +1551,225 @@ class ModeWidget {
             return [edoNames[nameIndex], Math.floor((j + aIndex) / this._activeEDO) + 4];
         }
         return [name, octave + 4];
+    }
+
+    _createSclSharePopup(anchor) {
+        createSharePopup(
+            "sclSharePopup",
+            [
+                [_("Export .scl"), () => this._exportScl()],
+                [_("Export JSON"), () => this._exportJson()],
+                [_("Import"), () => this._importFile()]
+            ],
+            anchor
+        );
+    }
+
+    /**
+     * Find the equal division of the octave an imported .scl mode sits on.
+     * A mode on n-EDO also fits every multiple of n, so the search can't
+     * just take the finest grid that fits: that read a 12-EDO major scale
+     * back as 48-EDO and switched the project's temperament with it. The
+     * wheel's current EDO wins when the file fits it; otherwise the
+     * coarsest grid that holds every pitch.
+     * @param {Array<{cents: number}>} pitches - The .scl pitches above 1/1
+     * @returns {{edo: number, pattern: number[]}|null}
+     */
+    _findEdoSteps(pitches) {
+        const candidates = [];
+        for (let edo = TuningFormats.EDO_MIN; edo <= TuningFormats.EDO_MAX; edo++) {
+            candidates.push(edo);
+        }
+        if (candidates.includes(this._activeEDO)) {
+            candidates.splice(candidates.indexOf(this._activeEDO), 1);
+            candidates.unshift(this._activeEDO);
+        }
+
+        for (const edo of candidates) {
+            const step = 1200 / edo;
+            const steps = [];
+            let prevStepCount = 0;
+            for (const pitch of pitches) {
+                const stepCount = Math.round(pitch.cents / step);
+                const deviation = Math.abs(pitch.cents - stepCount * step);
+                if (deviation > 0.5 || stepCount <= prevStepCount) break;
+                steps.push(stepCount - prevStepCount);
+                prevStepCount = stepCount;
+            }
+            if (steps.length === pitches.length && prevStepCount === edo) {
+                return { edo, pattern: steps };
+            }
+        }
+        return null;
+    }
+
+    _modeExportData() {
+        const pattern = this._calculateMode();
+        const edo = this._activeEDO;
+        if (!pattern || pattern.length === 0) {
+            this.errorMsg(_("No mode to export."));
+            return null;
+        }
+        // Same rule as _saveCustomMode(): import refuses a tonic-only
+        // pattern, so exporting one would write a file that can't be read back.
+        if (pattern.length < 2) {
+            this.errorMsg(_("A mode needs at least one note in addition to the tonic."));
+            return null;
+        }
+        return { pattern, edo };
+    }
+
+    _exportScl() {
+        const data = this._modeExportData();
+        if (!data) return;
+        const { pattern, edo } = data;
+
+        const name = this._findModeNameForPattern(pattern) || "custom";
+        const lines = [];
+        lines.push("! mode.scl");
+        lines.push("!");
+        lines.push(name);
+        lines.push(String(pattern.length));
+
+        let cumulativeCents = 0;
+        for (let i = 0; i < pattern.length; i++) {
+            cumulativeCents += pattern[i] * (1200 / edo);
+            lines.push(cumulativeCents.toFixed(2));
+        }
+
+        const content = lines.join("\n") + "\n";
+        downloadTextFile(content, "mode-" + edo + "edo.scl");
+    }
+
+    _exportJson() {
+        const data = this._modeExportData();
+        if (!data) return;
+        const { pattern, edo } = data;
+
+        const name = this._findModeNameForPattern(pattern) || "custom";
+        const content = JSON.stringify({ name, edo, pattern }, null, 2);
+        downloadTextFile(content, "mode-" + edo + "edo.json");
+    }
+
+    _resolveBuiltInCollision(name, edo) {
+        const customLower = new Set(getSavedCustomModes().map(m => m.name.toLowerCase()));
+        if (
+            Object.keys(MUSICALMODES).some(
+                k => k.toLowerCase() === name.toLowerCase() && !customLower.has(k.toLowerCase())
+            )
+        ) {
+            return name + " (" + edo + " EDO)";
+        }
+        return name;
+    }
+
+    _parseImportText(parseFn, text, errorPrefix) {
+        try {
+            return parseFn(text);
+        } catch (e) {
+            this.errorMsg(errorPrefix + e.message);
+            return null;
+        }
+    }
+
+    _parseImportFile(data) {
+        const ext = (data.file.name || "").toLowerCase();
+        if (ext.endsWith(".json")) {
+            const def = this._parseImportText(
+                TuningFormats.parseModeJson,
+                data.text,
+                _("Error reading JSON file: ")
+            );
+            if (!def) return null;
+            return {
+                edo: def.edo,
+                pattern: def.pattern,
+                name: def.name || data.file.name.replace(/\.json$/i, "")
+            };
+        }
+        if (ext.endsWith(".scl")) {
+            const result = this._parseImportText(
+                TuningFormats.parseSclFile,
+                data.text,
+                _("Error reading .scl file: ")
+            );
+            if (!result) return null;
+            const edoResult = this._findEdoSteps(result.pitches);
+            if (!edoResult) {
+                // Ratio tunings (just intonation, meantone) fail here by design;
+                // say where they do import. A second string, so the first keeps
+                // its existing translations.
+                this.errorMsg(
+                    _(
+                        "Not a valid EDO mode. Import requires a mode that fits an equal division of the octave."
+                    ) +
+                        " " +
+                        _("For a ratio-based tuning, import the file in the temperament widget.")
+                );
+                return null;
+            }
+            return {
+                edo: edoResult.edo,
+                pattern: edoResult.pattern,
+                name: result.description || data.file.name.replace(/\.scl$/i, "")
+            };
+        }
+        this.errorMsg(_("Unsupported file type. Use .json or .scl."));
+        return null;
+    }
+
+    _applyImportedMode(foundEdo, foundPattern, name) {
+        const key = this._temperamentKeyForEDO(foundEdo);
+        this._cacheState(this._activeEDO);
+        this.logo.synth.inTemperament = key;
+        this._activeTemperamentKey = key;
+        this._rebuildWheel(foundEdo);
+        this._applyModePattern(foundPattern);
+        this._selectedModeName = name;
+        // A .scl file doesn't say which EDO it was written on, so the import
+        // picks one (the current wheel when the file fits it, otherwise the
+        // coarsest grid that does); name it, so a 12-EDO file landing on a
+        // 24-EDO wheel, or whole tone becoming 6-EDO, isn't a surprise.
+        this.textMsg(_("Mode imported: ") + name + " (" + foundEdo + "-EDO)", 3000);
+        this._updateModeDisplay(name);
+        if (this._modeBlock !== null) {
+            const modeBlock = this.blocks.blockList[this._modeBlock];
+            if (modeBlock && modeBlock.name === "modename") {
+                modeBlock.value = name;
+                modeBlock.text.text = _(name);
+                modeBlock.updateCache();
+            }
+            this.refreshCanvas();
+        }
+    }
+
+    _importFile() {
+        readTextFile("myModeSclFile", (err, data) => {
+            if (err) {
+                this.errorMsg(err.message);
+                return;
+            }
+            if (!data) {
+                return;
+            }
+            const parsed = this._parseImportFile(data);
+            if (!parsed) return;
+            const name = this._resolveBuiltInCollision(parsed.name, parsed.edo);
+            // The import retunes to _temperamentKeyForEDO(parsed.edo) in
+            // _applyImportedMode below; store that target key, not the
+            // still-previous _activeTemperamentKey.
+            if (
+                !this._saveCustomMode(
+                    name,
+                    parsed.pattern,
+                    parsed.edo,
+                    this._temperamentKeyForEDO(parsed.edo)
+                )
+            ) {
+                return;
+            }
+            this._applyImportedMode(parsed.edo, parsed.pattern, name);
+        });
     }
 
     _save() {
@@ -1380,13 +1847,86 @@ class ModeWidget {
             previousBlock = idx;
         }
 
-        this._setTimeout(() => {
+        this._setWidgetTimeout(() => {
             this.blocks.loadNewBlocks(newStack);
         }, 2000);
     }
 
+    /** Title font size for a wheel of `count` slices, clamped to the widget's limits. */
+    _titleFontSize(count) {
+        return Math.min(
+            ModeWidget.MAX_TITLE_FONT_SIZE,
+            Math.max(
+                ModeWidget.MIN_TITLE_FONT_SIZE,
+                Math.floor(ModeWidget.TITLE_FONT_SCALE / count)
+            )
+        );
+    }
+
+    /**
+     * Hides labels on slices too narrow to hold them. A hidden label is not
+     * lost: hovering its slice reveals it, and selecting the slice keeps it
+     * shown (see `_syncNarrowLabels`).
+     */
+    _hideNarrowLabels(wheel) {
+        if (!Array.isArray(wheel.navItems)) {
+            return;
+        }
+        const labelRadius =
+            (ModeWidget.MODE_WHEEL_MIN_RADIUS + ModeWidget.MODE_WHEEL_MAX_RADIUS) / 2;
+        const fontSize = this._titleFontSize(wheel.navItems.length);
+        for (const item of wheel.navItems) {
+            const title = typeof item.title === "string" ? item.title.trim() : "";
+            if (
+                !Number.isFinite(item.sliceAngle) ||
+                title.length === 0 ||
+                !item.navTitle ||
+                !item.navItem
+            ) {
+                continue;
+            }
+            const available = getModeSliceArc(wheel.wheelRadius, item.sliceAngle, labelRadius);
+            // Roughly 0.6em per character is the usual sans-serif advance width.
+            item._narrow = available < fontSize * 0.6 * title.length;
+            if (item._narrow) {
+                item.navItem.mouseover(() => item.navTitle.show());
+                item.navItem.mouseout(() => {
+                    if (!item.selected) {
+                        item.navTitle.hide();
+                    }
+                });
+            } else {
+                item.navTitle.show();
+            }
+        }
+        // createWheel() force-selects the root slice, so honour any selection
+        // already in place instead of hiding labels unconditionally.
+        this._syncNarrowLabels(wheel);
+    }
+
+    /** Keeps the selected narrow slice's label visible; hides the rest. */
+    _syncNarrowLabels(wheel) {
+        if (!Array.isArray(wheel.navItems)) {
+            return;
+        }
+        for (const item of wheel.navItems) {
+            if (!item._narrow || !item.navTitle) {
+                continue;
+            }
+            item.navTitle[item.selected ? "show" : "hide"]();
+        }
+    }
+
     _piemenuMode() {
         const n = this._activeEDO;
+        // One floored array feeds all three rings, so they stay aligned.
+        const proportional = enforceMinSliceAngles(
+            getTemperamentSliceAngles(this._activeTemperamentKey, n),
+            ModeWidget.MIN_SLICE_DEGREES
+        );
+        // Slice i spans pitch i..i+1; the helper's slice 0 held the wrap gap.
+        const sliceAngles = rotateSliceAngles(proportional);
+        const navAngle = Array.isArray(sliceAngles) ? -90 + sliceAngles[0] / 2 : -90;
 
         // Explicitly clear any existing wheels and leftover SVG slices before
         // rendering with the current EDO count.
@@ -1407,38 +1947,40 @@ class ModeWidget {
         this._noteWheel = new wheelnav("_noteWheel", this._modeWheel.raphael);
         this._playWheel = new wheelnav("_playWheel", this._modeWheel.raphael);
 
-        wheelnav.cssMeter = true;
-
-        this._createModeWheel(n);
-        this._createNoteWheel(n);
-        this._createPlayWheel(n);
+        this._createModeWheel(n, sliceAngles, navAngle);
+        this._createNoteWheel(n, sliceAngles, navAngle);
+        this._createPlayWheel(n, sliceAngles, navAngle);
         this._wireWheelEvents(n);
     }
 
-    _createModeWheel(n) {
-        const titleFontSize = Math.min(
-            ModeWidget.MAX_TITLE_FONT_SIZE,
-            Math.max(ModeWidget.MIN_TITLE_FONT_SIZE, Math.floor(ModeWidget.TITLE_FONT_SCALE / n))
-        );
+    _createModeWheel(n, sliceAngles, navAngle) {
+        const titleFontSize = this._titleFontSize(n);
         configureWheel(this._modeWheel, {
             colors: platformColor.modeWheelcolors,
-            minRadius: 0.4,
-            maxRadius: 0.75,
+            minRadius: ModeWidget.MODE_WHEEL_MIN_RADIUS,
+            maxRadius: ModeWidget.MODE_WHEEL_MAX_RADIUS,
             clickModeRotate: false,
             selectionPaths: true,
-            titleFont: "400 " + titleFontSize + "px sans-serif"
+            titleFont: "400 " + titleFontSize + "px sans-serif",
+            navAngle: navAngle,
+            animatetime: 0
         });
-        this._modeWheel.createWheel(Array.from({ length: n }, (_, i) => String(i)));
+        this._modeWheel.initWheel(Array.from({ length: n }, (_, i) => String(i)));
+        applySliceAngles(this._modeWheel, sliceAngles);
+        this._modeWheel.createWheel();
+        this._hideNarrowLabels(this._modeWheel);
     }
 
-    _createNoteWheel(n) {
+    _createNoteWheel(n, sliceAngles, navAngle) {
         configureWheel(this._noteWheel, {
             colors: platformColor.noteValueWheelcolors,
             minRadius: 0.75,
             maxRadius: 0.9,
             clickModeRotate: false,
             selectionPaths: true,
-            titleRotateAngle: 90
+            titleRotateAngle: 90,
+            navAngle: navAngle,
+            animatetime: 0
         });
 
         // Reconcile selectedNotes: preserve existing, ensure index 0 is always true
@@ -1446,20 +1988,26 @@ class ModeWidget {
 
         // Slice 0: blank (no X toggle — root is always selected)
         // Slices 1..n-1: "x" toggle (dynamic EDO layout)
-        this._noteWheel.createWheel([" ", ...new Array(n - 1).fill("x")]);
+        this._noteWheel.initWheel([" ", ...new Array(n - 1).fill("x")]);
+        applySliceAngles(this._noteWheel, sliceAngles);
+        this._noteWheel.createWheel();
     }
 
-    _createPlayWheel(n) {
+    _createPlayWheel(n, sliceAngles, navAngle) {
         configureWheel(this._playWheel, {
             colors: [platformColor.orange],
             minRadius: 0.3,
             maxRadius: 0.4,
             clickModeRotate: false,
             selectionPaths: true,
-            titleRotateAngle: 90
+            titleRotateAngle: 90,
+            navAngle: navAngle,
+            animatetime: 0
         });
 
-        this._playWheel.createWheel(new Array(n).fill(" "));
+        this._playWheel.initWheel(new Array(n).fill(" "));
+        applySliceAngles(this._playWheel, sliceAngles);
+        this._playWheel.createWheel();
 
         for (let i = 0; i < n; i++) {
             this._playWheel.navItems[i].navItem.hide();
@@ -1468,6 +2016,7 @@ class ModeWidget {
 
     _wireWheelEvents(n) {
         const __setNote = () => {
+            this._syncNarrowLabels(this._modeWheel);
             const i = this._modeWheel.selectedNavItemIndex;
             if (i === 0) {
                 return;
@@ -1493,13 +2042,8 @@ class ModeWidget {
         for (let i = 0; i < n; i++) {
             this._modeWheel.navItems[i].navigateFunction = __setNote;
             this._noteWheel.navItems[i].navigateFunction = __clearNote;
-            this._noteWheel.navItems[i].navItem.hide();
-        }
-
-        // Restore visual state
-        for (let i = 0; i < n; i++) {
-            if (this._selectedNotes[i]) {
-                this._noteWheel.navItems[i].navItem.show();
+            if (!this._selectedNotes[i]) {
+                this._noteWheel.navItems[i].navItem.hide();
             }
         }
     }
@@ -1514,9 +2058,8 @@ class ModeWidget {
 
     /**
      * Opens the standard mode piemenu (same as the modeName block piemenu)
-     * via piemenus.js piemenuModes on the global wheelDiv. The intercept
-     * on block.__selectionChanged applies the selected mode to the scalar
-     * builder via _loadMode.
+     * via piemenus.js piemenuModes on the global wheelDiv. The onSelect
+     * callback applies the selected mode to the scalar builder via _loadMode.
      * @returns {void}
      */
     _piemenuModes() {
@@ -1525,6 +2068,20 @@ class ModeWidget {
 
         // Hide the note wheel while the mode piemenu is visible.
         this._meterWheelDiv.style.display = "none";
+
+        // Reparent wheelDiv into the widget body so the pie menu opens
+        // inside the ModeWidget, not floating over the canvas.
+        const wheelDiv = docById("wheelDiv");
+        if (wheelDiv && this.widgetWindow) {
+            this._wheelDivOriginalParent = wheelDiv.parentNode;
+            const body = this.widgetWindow.getWidgetBody();
+            if (body) {
+                body.appendChild(wheelDiv);
+                wheelDiv.style.position = "absolute";
+                wheelDiv.style.left = "0";
+                wheelDiv.style.top = "0";
+            }
+        }
 
         const widget = this;
         const mockBlock = {
@@ -1548,22 +2105,10 @@ class ModeWidget {
         };
         this._mockBlock = mockBlock;
 
-        // Delegate to the standard piemenuModes.
-        piemenuModes(mockBlock, this._selectedModeName);
-
-        // piemenuModes wires block.__selectionChanged; override it AFTER
-        // so our intercept runs on mode selection. The original updates
-        // block.value/text, which we then read to apply the mode.
-        const __origSelectionChanged = mockBlock.__selectionChanged;
-        mockBlock.__selectionChanged = () => {
-            if (typeof __origSelectionChanged === "function") {
-                __origSelectionChanged();
-            }
-            const modeName = mockBlock.value;
+        // Delegate to the standard piemenu with a direct callback — no monkey-patch.
+        piemenuModes(mockBlock, this._selectedModeName, modeName => {
             if (modeName) {
                 widget._selectedModeName = modeName;
-                // Built-in modes are in MUSICALMODES; custom modes carry
-                // their own EDO-specific pattern in localStorage.
                 const mode = MUSICALMODES[modeName];
                 const custom = getSavedCustomModes().find(m => m.name === modeName);
                 const pattern = mode || (custom && custom.pattern);
@@ -1572,27 +2117,31 @@ class ModeWidget {
                     widget._loadMode(modeName, pattern, widget._edoSelect);
                 }
             }
-        };
+        });
 
-        // Position wheelDiv over the ModeWidget.
-        const wheelDiv = docById("wheelDiv");
-        if (wheelDiv && this.widgetWindow && this.widgetWindow._frame) {
-            const wRect = this.widgetWindow._frame.getBoundingClientRect();
-            const pieRadius = 600;
-            wheelDiv.style.left =
-                Math.max(0, Math.round(wRect.left + wRect.width / 2 - pieRadius)) + "px";
-            wheelDiv.style.top =
-                Math.max(0, Math.round(wRect.top + wRect.height / 2 - pieRadius)) + "px";
+        // Scale the 600px pie menu to fit inside the ~350px widget body.
+        if (wheelDiv) {
+            const body = this.widgetWindow && this.widgetWindow.getWidgetBody();
+            const bodyW = body ? body.offsetWidth || 350 : 350;
+            const bodyH = body ? body.offsetHeight || 300 : 300;
+            const scale = Math.min(bodyW / 600, bodyH / 600, 0.6);
+            wheelDiv.style.transform = "scale(" + scale + ")";
+            wheelDiv.style.transformOrigin = "top left";
+            wheelDiv.style.left = Math.round((bodyW - 600 * scale) / 2) + "px";
+            wheelDiv.style.top = "0px";
         }
 
-        // Override × exit to also restore the note wheel.
+        // Disable opening animation on all wheels.
+        for (const k of ["_modeWheel", "_modeGroupWheel", "_modeNameWheel", "_exitWheel"]) {
+            if (mockBlock[k]) {
+                mockBlock[k].animatetime = 0;
+            }
+        }
+
+        // Override × exit to clean up all wheels and restore the note wheel.
         if (mockBlock._exitWheel && mockBlock._exitWheel.navItems[0]) {
-            const origExit = mockBlock._exitWheel.navItems[0].navigateFunction;
             mockBlock._exitWheel.navItems[0].navigateFunction = () => {
-                if (origExit) origExit();
-                widget._meterWheelDiv.style.display = "";
-                widget._modePiemenuOpen = false;
-                widget._mockBlock = null;
+                widget._closeModePiemenu();
             };
         }
     }
@@ -1603,17 +2152,23 @@ class ModeWidget {
      */
     _closeModePiemenu() {
         if (this._mockBlock) {
-            if (this._mockBlock._modeNameWheel) {
-                this._mockBlock._modeNameWheel.removeWheel();
-            }
-            if (this._mockBlock._modeWheel) {
-                this._mockBlock._modeWheel.removeWheel();
+            for (const k of ["_modeWheel", "_modeGroupWheel", "_modeNameWheel", "_exitWheel"]) {
+                if (this._mockBlock[k] && typeof this._mockBlock[k].removeWheel === "function") {
+                    this._mockBlock[k].removeWheel();
+                }
             }
         }
 
         const wheelDiv = docById("wheelDiv");
         if (wheelDiv) {
             wheelDiv.style.display = "none";
+            wheelDiv.style.transform = "";
+            wheelDiv.style.transformOrigin = "";
+            // Restore wheelDiv to its original parent so other piemenus work.
+            if (this._wheelDivOriginalParent) {
+                this._wheelDivOriginalParent.appendChild(wheelDiv);
+                this._wheelDivOriginalParent = null;
+            }
         }
 
         this._meterWheelDiv.style.display = "";

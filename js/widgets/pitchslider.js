@@ -13,7 +13,7 @@
 // from given frequency to nextoctave frequency(two times the given frequency)
 // in continuous manner.
 
-/* global _, Tone, getCurrentEDO, clampNumber */
+/* global _, Tone, getCurrentEDO, clampNumber, announceToScreenReader */
 
 /*
    Global locations
@@ -27,6 +27,28 @@ class PitchSlider {
     static dependencies = ["widgets/pitchslider"];
 
     static ICONSIZE = 32;
+    static MIN_FREQUENCY = 27.5;
+    static MAX_FREQUENCY = 16744.04;
+    static DEFAULT_FREQUENCY = 392;
+
+    static normalizeFrequency(value) {
+        const frequency = Number(value);
+
+        if (
+            (typeof value !== "number" && typeof value !== "string") ||
+            (typeof value === "string" && value.trim() === "") ||
+            !Number.isFinite(frequency) ||
+            frequency <= 0
+        ) {
+            return PitchSlider.DEFAULT_FREQUENCY;
+        }
+        return clampNumber(
+            frequency,
+            PitchSlider.MIN_FREQUENCY,
+            PitchSlider.MAX_FREQUENCY,
+            PitchSlider.DEFAULT_FREQUENCY
+        );
+    }
     /**
      * @constructor
      */
@@ -36,6 +58,7 @@ class PitchSlider {
         this._cellScale = 0;
         this.isActive = false;
         this.activeSlider = null;
+        this._keyHandler = null;
     }
 
     /**
@@ -46,8 +69,36 @@ class PitchSlider {
         this.activity = activity;
         const edo = getCurrentEDO(activity.logo.synth.inTemperament);
         const semitone = Math.pow(2, 1 / edo);
-        if (window.widgetWindows.openWindows["slider"]) return;
-        if (!this.frequencies || !this.frequencies.length) this.frequencies = [392];
+        // Preserve pending frequency before closing an existing window.
+        const pendingFrequency = this.frequency;
+
+        const openWindow =
+            typeof window !== "undefined" &&
+            window.widgetWindows &&
+            window.widgetWindows.openWindows
+                ? window.widgetWindows.openWindows["slider"]
+                : null;
+
+        if (openWindow && typeof openWindow.onclose === "function") {
+            openWindow.onclose();
+
+            // Preserve a newly supplied frequency during reinitialization.
+            if (pendingFrequency !== undefined && pendingFrequency !== null) {
+                this.frequency = pendingFrequency;
+            }
+        }
+        this.sliders = {};
+        this.activeSlider = null;
+        if (!this.frequencies || !this.frequencies.length) {
+            if (this.frequency !== undefined && this.frequency !== null) {
+                this.frequencies = [PitchSlider.normalizeFrequency(this.frequency)];
+                this.frequency = null;
+            } else {
+                this.frequencies = [PitchSlider.DEFAULT_FREQUENCY];
+            }
+        } else {
+            this.frequencies = this.frequencies.map(f => PitchSlider.normalizeFrequency(f));
+        }
         this.initialFrequencies = [...this.frequencies];
 
         const oscillators = [];
@@ -57,25 +108,64 @@ class PitchSlider {
         }
 
         this._cellScale = 1.0;
+        if (this._keyHandler) {
+            document.removeEventListener("keydown", this._keyHandler, true);
+            this._keyHandler = null;
+        }
+
         this.widgetWindow = window.widgetWindows.windowFor(this, "pitch slider", "slider", true);
+        if (typeof this.widgetWindow.takeFocus === "function") {
+            this.widgetWindow.takeFocus();
+        }
+        announceToScreenReader(_("Pitch Slider opened"));
 
         this.isActive = true;
 
         activity.logo.pitchSlider = this;
 
         this.widgetWindow.onclose = () => {
-            document.removeEventListener("keydown", keyHandler, true);
+            if (this._keyHandler) {
+                document.removeEventListener("keydown", this._keyHandler, true);
+                this._keyHandler = null;
+            }
             for (const osc of oscillators) {
                 osc.triggerRelease();
                 osc.dispose();
             }
             this.isActive = false;
+            this.frequency = null;
             activity.logo.pitchSlider = null;
+            announceToScreenReader(_("Pitch Slider closed"));
             this.widgetWindow.destroy();
         };
 
         const keyHandler = event => {
             if (!this.isActive) return;
+
+            if (
+                typeof window === "undefined" ||
+                !window.widgetWindows ||
+                window.widgetWindows.focused !== this.widgetWindow
+            ) {
+                return;
+            }
+
+            const activeElement = document.activeElement;
+            if (
+                activeElement &&
+                (activeElement.tagName === "TEXTAREA" ||
+                    activeElement.isContentEditable ||
+                    (activeElement.tagName === "INPUT" && activeElement.type !== "range"))
+            ) {
+                return;
+            }
+
+            if (
+                activeElement &&
+                (activeElement.tagName === "BUTTON" || activeElement.tagName === "SELECT")
+            ) {
+                return;
+            }
 
             if (
                 event.key === "ArrowUp" ||
@@ -94,28 +184,36 @@ class PitchSlider {
                     const max = parseFloat(slider.max);
                     const currentValue = parseFloat(slider.value);
 
+                    const steps = event.shiftKey ? edo : 1;
+
                     if (event.key === "ArrowUp" || event.key === "ArrowRight") {
-                        // Move up by a semitone
-                        slider.value = this._stepFrequency(currentValue, "up", semitone, min, max);
+                        // Move up by a semitone or an octave if Shift is pressed
+                        slider.value = this._stepFrequency(currentValue, steps, semitone, min, max);
                     } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
-                        // Move down by a semitone
+                        // Move down by a semitone or an octave if Shift is pressed
                         slider.value = this._stepFrequency(
                             currentValue,
-                            "down",
+                            -steps,
                             semitone,
                             min,
                             max
                         );
                     }
 
-                    const inputEvent = new Event("input", { bubbles: true });
-                    slider.dispatchEvent(inputEvent);
+                    slider._fromKeyboard = true;
+                    try {
+                        const inputEvent = new Event("input", { bubbles: true });
+                        slider.dispatchEvent(inputEvent);
+                    } finally {
+                        slider._fromKeyboard = false;
+                    }
                 }
 
                 return false;
             }
         };
 
+        this._keyHandler = keyHandler;
         document.addEventListener("keydown", keyHandler, true);
 
         const MakeToolbar = id => {
@@ -138,14 +236,29 @@ class PitchSlider {
                 this.activeSlider = id;
             }
 
+            slider.addEventListener("pointerdown", () => {
+                this.activeSlider = id;
+                if (typeof this.widgetWindow.takeFocus === "function") {
+                    this.widgetWindow.takeFocus();
+                }
+            });
             slider.addEventListener("mousedown", () => {
                 this.activeSlider = id;
+                if (typeof this.widgetWindow.takeFocus === "function") {
+                    this.widgetWindow.takeFocus();
+                }
+            });
+            slider.addEventListener("focus", () => {
+                this.activeSlider = id;
+                if (typeof this.widgetWindow.takeFocus === "function") {
+                    this.widgetWindow.takeFocus();
+                }
             });
 
             const freqLabel = document.createElement("div");
             freqLabel.className = "wfbtItem";
             toolBarDiv.appendChild(freqLabel);
-            freqLabel.textContent = parseFloat(this.frequencies[id].toFixed(2));
+            freqLabel.textContent = parseFloat(Number(this.frequencies[id]).toFixed(2));
 
             this.sliders[id] = slider;
             const changeFreq = () => {
@@ -158,6 +271,11 @@ class PitchSlider {
             };
 
             slider.oninput = () => {
+                if (slider._fromKeyboard) {
+                    changeFreq();
+                    oscillators[id].triggerAttackRelease(this.frequencies[id], "4n");
+                    return;
+                }
                 oscillators[id].triggerAttack(this.frequencies[id]);
                 changeFreq();
             };
@@ -172,7 +290,7 @@ class PitchSlider {
                 _("Move up"),
                 toolBarDiv
             ).onclick = () => {
-                slider.value = this._stepFrequency(slider.value, "up", semitone, min, max);
+                slider.value = this._stepFrequency(slider.value, 1, semitone, min, max);
                 changeFreq();
                 oscillators[id].triggerAttackRelease(this.frequencies[id], "4n");
             };
@@ -183,7 +301,7 @@ class PitchSlider {
                 _("Move down"),
                 toolBarDiv
             ).onclick = () => {
-                slider.value = this._stepFrequency(slider.value, "down", semitone, min, max);
+                slider.value = this._stepFrequency(slider.value, -1, semitone, min, max);
                 changeFreq();
                 oscillators[id].triggerAttackRelease(this.frequencies[id], "4n");
             };
@@ -206,15 +324,15 @@ class PitchSlider {
                 const initialFreq =
                     this.initialFrequencies && this.initialFrequencies[id] !== undefined
                         ? this.initialFrequencies[id]
-                        : 392;
+                        : PitchSlider.DEFAULT_FREQUENCY;
                 slider.value = initialFreq;
                 changeFreq();
                 oscillators[id].triggerAttackRelease(this.frequencies[id], "4n");
             };
         };
 
-        for (const id in this.frequencies) {
-            MakeToolbar(id);
+        for (let i = 0; i < this.frequencies.length; i++) {
+            MakeToolbar(String(i));
         }
 
         activity.textMsg(_("Use the up/down buttons or arrow keys to change pitch."), 3000);
@@ -224,18 +342,22 @@ class PitchSlider {
 
     /**
      * Calculates semitone frequency step with bounds clamping.
+     * Snaps to the nearest exact semitone relative to `min` to prevent octave drift.
      *
      * @private
      * @param {number|string} currentValue
-     * @param {string} direction - "up" or "down"
-     * @param {number} semitone
+     * @param {number} steps - integer number of semitone steps to move
+     * @param {number} semitone - frequency multiplier for one semitone
      * @param {number} min
      * @param {number} max
      * @returns {number} Clamped frequency value
      */
-    _stepFrequency(currentValue, direction, semitone, min, max) {
+    _stepFrequency(currentValue, steps, semitone, min, max) {
         const val = parseFloat(currentValue);
-        const target = direction === "up" ? val * semitone : val / semitone;
+        // Find nearest integer step from the base frequency (min)
+        const currentStep = Math.round(Math.log(val / min) / Math.log(semitone));
+        const newStep = currentStep + steps;
+        const target = min * Math.pow(semitone, newStep);
         return clampNumber(target, min, max);
     }
 
@@ -252,19 +374,16 @@ class PitchSlider {
         this.activity.refreshCanvas();
 
         const newStack = [
-            [0, "note", 100 + this._delta, 100 + this._delta, [null, 1, 2, null]],
-            [1, ["number", { value: 8 }], 0, 0, [0]]
+            [0, "newnote", 100 + this._delta, 100 + this._delta, [null, 1, 4, 7]],
+            [1, "divide", 0, 0, [0, 2, 3]],
+            [2, ["number", { value: 1 }], 0, 0, [1]],
+            [3, ["number", { value: 4 }], 0, 0, [1]],
+            [4, "vspace", 0, 0, [0, 5]],
+            [5, "hertz", 0, 0, [4, 6, null]],
+            [6, ["number", { value: frequency }], 0, 0, [5]],
+            [7, "hidden", 0, 0, [0, null]]
         ];
         this._delta += 21;
-
-        const previousBlock = 0;
-
-        const hertzIdx = newStack.length;
-        const frequencyIdx = hertzIdx + 1;
-        const hiddenIdx = hertzIdx + 2;
-        newStack.push([hertzIdx, "hertz", 0, 0, [previousBlock, frequencyIdx, hiddenIdx]]);
-        newStack.push([frequencyIdx, ["number", { value: frequency }], 0, 0, [hertzIdx]]);
-        newStack.push([hiddenIdx, "hidden", 0, 0, [hertzIdx, null]]);
 
         this.activity.blocks.loadNewBlocks(newStack);
     }

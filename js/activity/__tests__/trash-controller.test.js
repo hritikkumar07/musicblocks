@@ -56,6 +56,7 @@ function makeActivity() {
                 activity.blocks.dragGroup = [blockId];
             }),
             moveBlockRelative: jest.fn(),
+            _updateViewportGrid: jest.fn(),
             raiseStackToTop: jest.fn(),
             findUniqueActionName: jest.fn(name => name),
             newNameddoBlock: jest.fn(),
@@ -194,9 +195,38 @@ describe("TrashController.restoreTrashById", () => {
         expect(activity.blocks.trashStacks).not.toContain("blk1");
         expect(block.trash).toBe(false);
         expect(activity.blocks.moveBlockRelative).toHaveBeenCalledWith("blk1", 0, -30);
+        expect(activity.blocks._updateViewportGrid).toHaveBeenCalledWith("blk1");
         expect(block.show).toHaveBeenCalled();
         expect(activity.blocks.raiseStackToTop).toHaveBeenCalledWith("blk1");
         expect(activity.refreshCanvas).toHaveBeenCalled();
+    });
+
+    test("restores blocks to their saved pre-trash positions when trashPositions is present", () => {
+        const activity = makeActivity();
+        const block1 = makeBlock({ name: "note" });
+        block1.container.x = 500;
+        block1.container.y = 550;
+        const block2 = makeBlock({ name: "pitch" });
+        block2.container.x = 500;
+        block2.container.y = 590;
+        activity.blocks.blockList.blk1 = block1;
+        activity.blocks.blockList.blk2 = block2;
+        activity.blocks.trashStacks = ["blk1"];
+        activity.blocks.trashPositions = {
+            blk1: { x: 120, y: 180 },
+            blk2: { x: 120, y: 220 }
+        };
+        activity.blocks.findDragGroup.mockImplementation(() => {
+            activity.blocks.dragGroup = ["blk1", "blk2"];
+        });
+        const controller = new TrashController(activity);
+
+        controller.restoreTrashById("blk1");
+
+        expect(activity.blocks.moveBlockRelative).toHaveBeenCalledWith("blk1", -380, -370);
+        expect(activity.blocks.moveBlockRelative).toHaveBeenCalledWith("blk2", -380, -370);
+        expect(activity.blocks.trashPositions.blk1).toBeUndefined();
+        expect(activity.blocks.trashPositions.blk2).toBeUndefined();
     });
 
     test("regenerates artwork and re-caches the container when they were freed by trashing", () => {
@@ -262,6 +292,32 @@ describe("TrashController.restoreTrashById", () => {
         expect(primaryTurtle.inTrash).toBe(false);
     });
 
+    test("restores a trashed start block whose primary turtle has a null container", () => {
+        const activity = makeActivity();
+        const block = makeBlock({ name: "start" });
+        block.value = "turtle1";
+        activity.blocks.blockList.blk1 = block;
+        activity.blocks.trashStacks = ["blk1"];
+
+        const companionTurtle = { inTrash: true, container: null };
+        const primaryTurtle = {
+            inTrash: true,
+            container: null,
+            companionTurtle: "turtle2"
+        };
+        activity.turtles.getTurtle.mockImplementation(id => {
+            if (id === "turtle1") return primaryTurtle;
+            if (id === "turtle2") return companionTurtle;
+            return undefined;
+        });
+
+        const controller = new TrashController(activity);
+
+        expect(() => controller.restoreTrashById("blk1")).not.toThrow();
+        expect(primaryTurtle.inTrash).toBe(false);
+        expect(companionTurtle.inTrash).toBe(false);
+    });
+
     test("re-registers a trashed action block under a unique name", () => {
         const activity = makeActivity();
         const actionArg = {
@@ -283,6 +339,50 @@ describe("TrashController.restoreTrashById", () => {
         expect(actionArg.value).toBe("action2");
         expect(activity.blocks.newNameddoBlock).toHaveBeenCalledWith("action2", false, false);
         expect(activity.palettes.updatePalettes).toHaveBeenCalledWith("action");
+    });
+
+    test("does not rewrite action label or regenerate artwork when restored name has no collision", () => {
+        const activity = makeActivity();
+        const actionArg = {
+            value: "action1",
+            text: { text: "existingLabel" },
+            label: { value: "existingLabel" },
+            container: { updateCache: jest.fn() }
+        };
+        const nameddo = {
+            ...makeBlock({ name: "nameddo" }),
+            privateData: "action1",
+            value: "action1",
+            text: { text: "existingLabel" },
+            overrideName: "existingLabel",
+            container: { cache: jest.fn(), bitmapCache: {}, updateCache: jest.fn() }
+        };
+        activity.blocks.blockList.actionArgId = actionArg;
+        activity.blocks.blockList.nameddoId = nameddo;
+        activity.blocks.blockArt.nameddoId = "<svg></svg>";
+        const block = makeBlock({ name: "action", connections: [null, "actionArgId"] });
+        activity.blocks.blockList.blk1 = block;
+        activity.blocks.trashStacks = ["blk1"];
+        activity.blocks.findDragGroup.mockImplementation(() => {
+            activity.blocks.dragGroup = ["blk1", "nameddoId"];
+        });
+        activity.blocks.findUniqueActionName.mockReturnValue("action1");
+
+        const controller = new TrashController(activity);
+        controller.restoreTrashById("blk1");
+
+        expect(activity.blocks.findUniqueActionName).toHaveBeenCalledWith("action1");
+        expect(actionArg.value).toBe("action1");
+        expect(actionArg.text.text).toBe("existingLabel");
+        expect(actionArg.label.value).toBe("existingLabel");
+        expect(actionArg.container.updateCache).not.toHaveBeenCalled();
+        expect(nameddo.privateData).toBe("action1");
+        expect(nameddo.value).toBe("action1");
+        expect(nameddo.text.text).toBe("existingLabel");
+        expect(nameddo.overrideName).toBe("existingLabel");
+        expect(nameddo.regenerateArtwork).not.toHaveBeenCalled();
+        expect(nameddo.container.updateCache).not.toHaveBeenCalled();
+        expect(activity.blocks.newNameddoBlock).toHaveBeenCalledWith("action1", false, false);
     });
 
     test("restores a trashed action block with no argument block without throwing", () => {
@@ -324,6 +424,30 @@ describe("TrashController.renderTrashView", () => {
         expect(trashView.querySelectorAll(".trash-item").length).toBe(2);
         expect(document.getElementById("restoreLastIcon")).not.toBeNull();
         expect(document.getElementById("restoreAllIcon")).not.toBeNull();
+        expect(document.getElementById("restoreLastIcon").dataset.tooltip).toBe(
+            "Restore last item"
+        );
+        expect(document.getElementById("restoreAllIcon").dataset.tooltip).toBe("Restore all items");
+    });
+
+    test("initializes restore controls with the standard toolbar tooltip", () => {
+        const activity = makeActivity();
+        activity.blocks.blockList.blk1 = makeBlock();
+        activity.blocks.trashStacks = ["blk1"];
+        const tooltip = jest.fn();
+        const originalJQuery = window.jQuery;
+        window.jQuery = jest.fn(() => ({ tooltip }));
+        const controller = new TrashController(activity);
+
+        controller.renderTrashView();
+
+        expect(window.jQuery).toHaveBeenCalledWith("#trashView .tooltipped");
+        expect(tooltip).toHaveBeenCalledWith({ html: true, delay: 100 });
+        if (originalJQuery) {
+            window.jQuery = originalJQuery;
+        } else {
+            delete window.jQuery;
+        }
     });
 
     test("replaces an existing trashView rather than appending a duplicate", () => {
@@ -336,6 +460,26 @@ describe("TrashController.renderTrashView", () => {
         controller.renderTrashView();
 
         expect(document.querySelectorAll("#trashView").length).toBe(1);
+    });
+
+    test("removes restore-control tooltips before replacing the trash view", () => {
+        const activity = makeActivity();
+        activity.blocks.blockList.blk1 = makeBlock();
+        activity.blocks.trashStacks = ["blk1"];
+        const tooltip = jest.fn();
+        const originalJQuery = window.jQuery;
+        window.jQuery = jest.fn(() => ({ tooltip }));
+        const controller = new TrashController(activity);
+
+        controller.renderTrashView();
+        controller.renderTrashView();
+
+        expect(tooltip).toHaveBeenCalledWith("remove");
+        if (originalJQuery) {
+            window.jQuery = originalJQuery;
+        } else {
+            delete window.jQuery;
+        }
     });
 
     test("clicking a trash item restores that block", () => {

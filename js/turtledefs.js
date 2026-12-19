@@ -23,19 +23,20 @@
    _THIS_IS_MUSIC_BLOCKS_, MOUSEPALETTEICON, FULLSCREENBUTTON,
    PLUGINSBUTTON, OPENMERGEBUTTON, PITCHPREVIEWBUTTON, JAVASCRIPTBUTTON,
    RECORDHELPBUTTON, DARKMODEBUTTON, SELECTHELPBUTTON, BLOCKMENUBUTTON,
-   CANVASMENUBUTTON, RHYTHMPALETTEHELPICON, PITCHPREVIEWHELPBUTTON
+   CANVASMENUBUTTON, RHYTHMPALETTEHELPICON, PITCHPREVIEWHELPBUTTON,
+   getSystemThemePreference
 */
 
 /* exported
 
-   createDefaultStack, createHelpContent, LOGOJA1, NUMBERBLOCKDEFAULT,
-   DEFAULTPALETTE, BUILTINPALETTES, MULTIPALETTES, SKIPPALETTES,
-   MULTIPALETTEICONS, MULTIPALETTENAMES, HELPCONTENT, DATAOBJS,
+   createDefaultStack, createHelpContent, getLanguagePreference, isJapanese, LOGODEFAULT, LOGOJA,
+   LOGOJA1, NUMBERBLOCKDEFAULT, DEFAULTPALETTE, BUILTINPALETTES, MULTIPALETTES,
+   SKIPPALETTES, MULTIPALETTEICONS, MULTIPALETTENAMES, HELPCONTENT, DATAOBJS,
    BUILTINPALETTESFORL23N, getMainToolbarButtonNames,
    getAuxToolbarButtonNames, TITLESTRING
  */
 
-const VERSION = "3.7.1";
+const VERSION = "3.8.0"; // x-release-please-version
 let LOGODEFAULT;
 let LOGOJA1 = LOGODEFAULT;
 let LOGOJA = LOGODEFAULT;
@@ -52,8 +53,7 @@ if (_THIS_IS_TURTLE_BLOCKS_) {
     LOGOJA = LOGODEFAULT;
 
     if (GUIDEURL === "guide url" || GUIDEURL === "") {
-        // Fix me: Move turtle guide to MB repo.
-        GUIDEURL = "Docs/guide/README.md";
+        GUIDEURL = "TurtleDocs/guide/index.html";
     }
 
     NUMBERBLOCKDEFAULT = 100;
@@ -272,6 +272,7 @@ if (_THIS_IS_TURTLE_BLOCKS_) {
 
 const getMainToolbarButtonNames = name => {
     return (
+        typeof name === "string" &&
         [
             "popdown-palette",
             "run",
@@ -295,6 +296,7 @@ const getMainToolbarButtonNames = name => {
 
 const getAuxToolbarButtonNames = name => {
     return (
+        typeof name === "string" &&
         [
             "paste-disabled",
             "Cartesian",
@@ -306,6 +308,28 @@ const getAuxToolbarButtonNames = name => {
             "go-home"
         ].indexOf(name) > -1
     );
+};
+
+const isJapanese = lang => {
+    if (typeof lang !== "string") {
+        return false;
+    }
+    const normalized = lang.trim().toLowerCase().replace(/_/g, "-");
+    return normalized === "ja" || normalized.startsWith("ja-");
+};
+
+const getLanguagePreference = () => {
+    let language;
+    try {
+        language = localStorage.languagePreference;
+    } catch (e) {
+        // In restricted environments (e.g., Safari private browsing), localStorage may be unavailable
+        language = undefined;
+    }
+    if (language === undefined && typeof navigator !== "undefined") {
+        language = navigator.language;
+    }
+    return language;
 };
 
 const createDefaultStack = () => {
@@ -321,12 +345,9 @@ const createDefaultStack = () => {
             [7, ["number", { value: 90 }], 0, 0, [6]]
         ];
     } else {
-        let language = localStorage.languagePreference;
-        if (language === undefined) {
-            language = navigator.language;
-        }
+        const language = getLanguagePreference();
 
-        if (language === "ja") {
+        if (isJapanese(language)) {
             DATAOBJS = [
                 [0, "start", screen.width / 2 + 28, 100, [null, 1, null]],
                 [1, "settimbre", 0, 0, [0, 2, 4, 3]],
@@ -405,16 +426,16 @@ const createDefaultStack = () => {
             ];
         }
     }
+    if (typeof window !== "undefined") {
+        window.DATAOBJS = DATAOBJS;
+    }
 };
 
-const createHelpContent = activity => {
-    let language = localStorage.languagePreference;
-    if (language === undefined) {
-        language = navigator.language;
-    }
+const createHelpContent = (activity = {}) => {
+    const language = getLanguagePreference();
 
     let LOGO = LOGODEFAULT;
-    if (language === "ja") {
+    if (isJapanese(language)) {
         LOGO = LOGOJA;
     }
 
@@ -652,16 +673,26 @@ const createHelpContent = activity => {
         `data:image/svg+xml;base64,${window.btoa(base64Encode(EXTRACTBUTTON))}`
     ]);
     if (_THIS_IS_MUSIC_BLOCKS_) {
-        const tabButtonSvg =
-            activity.themebox && activity.themebox._theme === "dark"
-                ? TABBUTTON_DARK
-                : TABBUTTON_LIGHT;
         HELPCONTENT.push([
             _("Tab Navigation"),
             _(
                 "Press the Tab key on your keyboard to magically jump between the workspace, toolbar, and palette!"
             ),
-            `data:image/svg+xml;base64,${window.btoa(base64Encode(tabButtonSvg))}`
+            // Resolved when the page is shown rather than here. createHelpContent
+            // runs from setupDependencies(), which is long before activity.themeBox
+            // is constructed, and the theme can also be switched while the help
+            // widget is open. Read the preference the way ThemeBox itself does so
+            // this does not depend on ThemeBox existing yet.
+            () => {
+                const theme =
+                    (activity && activity.storage && activity.storage.themePreference) ||
+                    (typeof getSystemThemePreference === "function"
+                        ? getSystemThemePreference()
+                        : "light");
+                // highcontrast is a black-backgrounded theme, so it wants the dark icon too.
+                const svg = theme === "light" ? TABBUTTON_LIGHT : TABBUTTON_DARK;
+                return `data:image/svg+xml;base64,${window.btoa(base64Encode(svg))}`;
+            }
         ]);
     }
     if (!activity.beginnerMode) {
@@ -789,10 +820,48 @@ const createHelpContent = activity => {
             `data:image/svg+xml;base64,${window.btoa(base64Encode(LOGO))}`
         ]);
     }
+    if (typeof window !== "undefined") {
+        window.HELPCONTENT = HELPCONTENT;
+    }
 };
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         createDefaultStack,
+        createHelpContent,
+        getLanguagePreference,
+        isJapanese,
+        GUIDEURL,
+        LOGOJA,
+        LOGODEFAULT,
+        // A getter: createHelpContent() rebinds HELPCONTENT, so exporting the
+        // array itself would hand out whichever one existed at import time.
+        get HELPCONTENT() {
+            return HELPCONTENT;
+        },
+        get DATAOBJS() {
+            return DATAOBJS;
+        },
+        get BUILTINPALETTES() {
+            return BUILTINPALETTES;
+        },
+        get BUILTINPALETTESFORL23N() {
+            return BUILTINPALETTESFORL23N;
+        },
+        get MULTIPALETTES() {
+            return MULTIPALETTES;
+        },
+        get SKIPPALETTES() {
+            return SKIPPALETTES;
+        },
+        get MULTIPALETTEICONS() {
+            return MULTIPALETTEICONS;
+        },
+        get MULTIPALETTENAMES() {
+            return MULTIPALETTENAMES;
+        },
+        getMainToolbarButtonNames,
+        getAuxToolbarButtonNames,
+        VERSION,
         LOGOJA1,
         NUMBERBLOCKDEFAULT,
         DEFAULTPALETTE,
@@ -801,8 +870,22 @@ if (typeof module !== "undefined" && module.exports) {
 }
 if (typeof window !== "undefined") {
     window.createDefaultStack = createDefaultStack;
+    window.createHelpContent = createHelpContent;
+    window.getLanguagePreference = getLanguagePreference;
+    window.isJapanese = isJapanese;
+    window.LOGOJA = LOGOJA;
+    window.LOGODEFAULT = LOGODEFAULT;
     window.LOGOJA1 = LOGOJA1;
     window.NUMBERBLOCKDEFAULT = NUMBERBLOCKDEFAULT;
     window.DEFAULTPALETTE = DEFAULTPALETTE;
     window.TITLESTRING = TITLESTRING;
+    window.BUILTINPALETTES = BUILTINPALETTES;
+    window.BUILTINPALETTESFORL23N = BUILTINPALETTESFORL23N;
+    window.MULTIPALETTES = MULTIPALETTES;
+    window.SKIPPALETTES = SKIPPALETTES;
+    window.MULTIPALETTEICONS = MULTIPALETTEICONS;
+    window.MULTIPALETTENAMES = MULTIPALETTENAMES;
+    window.getMainToolbarButtonNames = getMainToolbarButtonNames;
+    window.getAuxToolbarButtonNames = getAuxToolbarButtonNames;
+    window.VERSION = VERSION;
 }

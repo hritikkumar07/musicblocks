@@ -110,7 +110,12 @@ const PhraseMakerGrid = {
         // When the matrix is changed, we may need to remove nodes.
         const blk = pm.blockNo;
         let obj;
-        for (let i = 0; i < pm._blockMap[blk].length; i++) {
+        // Walked back to front. A cell can hold more than one entry, since
+        // addNode records one per pass of a repeat and tells them apart by
+        // the trailing counter, and this match ignores that counter. Removing
+        // front to back would shift the next match down onto the index just
+        // vacated, which the loop then steps over.
+        for (let i = pm._blockMap[blk].length - 1; i >= 0; i--) {
             obj = pm._blockMap[blk][i];
             if (obj[0] === rowBlock && obj[1][0] === rhythmBlock && obj[1][1] === n) {
                 pm._blockMap[blk].splice(i, 1);
@@ -127,8 +132,20 @@ const PhraseMakerGrid = {
      */
     mapNotesBlocks(pm, blockName, withName) {
         const notesBlockMap = [];
-        let blk = pm.activity.blocks.blockList[pm.blockNo].connections[1];
+        const startBlock = pm.activity.blocks.blockList[pm.blockNo];
+        if (!startBlock || !startBlock.connections) {
+            return notesBlockMap;
+        }
+
+        let blk = startBlock.connections[1];
+        if (blk === null || blk === undefined) {
+            return notesBlockMap;
+        }
+
         let myBlock = pm.activity.blocks.blockList[blk];
+        if (!myBlock) {
+            return notesBlockMap;
+        }
 
         let bottomBlockLoop = 0;
         if (
@@ -145,7 +162,7 @@ const PhraseMakerGrid = {
             }
         }
 
-        while (pm._deps.last(myBlock.connections) !== null) {
+        while (myBlock.connections && pm._deps.last(myBlock.connections) !== null) {
             bottomBlockLoop += 1;
             if (bottomBlockLoop > 2 * pm.activity.blocks.blockList.length) {
                 // Could happen if the block data is malformed.
@@ -153,7 +170,15 @@ const PhraseMakerGrid = {
             }
 
             blk = pm._deps.last(myBlock.connections);
+            if (blk === null || blk === undefined) {
+                break;
+            }
+
             myBlock = pm.activity.blocks.blockList[blk];
+            if (!myBlock) {
+                break;
+            }
+
             if (
                 myBlock.name === blockName ||
                 (blockName === "all" &&

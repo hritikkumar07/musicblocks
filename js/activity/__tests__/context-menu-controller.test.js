@@ -101,6 +101,10 @@ function makeBitmap() {
     return { y: 0 };
 }
 
+function makeAccidentals() {
+    return Array.from({ length: 7 }, makeBitmap);
+}
+
 function makeActivity() {
     return {
         addEventListener: jest.fn(),
@@ -119,7 +123,7 @@ function makeActivity() {
         cellSize: 40,
         findBlocks: jest.fn(),
         boundary: { hide: jest.fn() },
-        toolbar: { changeWrap: jest.fn() },
+        toolbar: { changeWrap: jest.fn(), syncToolbarHeight: jest.fn() },
         _changeBlockVisibility: jest.fn(),
         _toggleCollapsibleStacks: jest.fn(),
         _restoreTrashById: jest.fn(),
@@ -142,6 +146,7 @@ function makeActivity() {
         turtles: {
             collapse: jest.fn(),
             expand: jest.fn(),
+            isShrunk: jest.fn(() => false),
             running: jest.fn(() => false),
             deltaY: jest.fn()
         },
@@ -161,6 +166,18 @@ function makeActivity() {
         altoBitmap: makeBitmap(),
         tenorBitmap: makeBitmap(),
         bassBitmap: makeBitmap(),
+        grandSharpBitmap: makeAccidentals(),
+        grandFlatBitmap: makeAccidentals(),
+        trebleSharpBitmap: makeAccidentals(),
+        trebleFlatBitmap: makeAccidentals(),
+        sopranoSharpBitmap: makeAccidentals(),
+        sopranoFlatBitmap: makeAccidentals(),
+        altoSharpBitmap: makeAccidentals(),
+        altoFlatBitmap: makeAccidentals(),
+        tenorSharpBitmap: makeAccidentals(),
+        tenorFlatBitmap: makeAccidentals(),
+        bassSharpBitmap: makeAccidentals(),
+        bassFlatBitmap: makeAccidentals(),
         refreshCanvas: jest.fn(),
         menuButtonsVisible: false,
         onscreenButtons: [],
@@ -189,6 +206,7 @@ function installDocumentMock() {
         onmousedown: null,
         style_: {},
         innerHTML: "",
+        offsetHeight: 60,
         getBoundingClientRect: () => ({ top: 100 })
     };
     document.getElementById = jest.fn(() => mockElement);
@@ -300,11 +318,17 @@ describe("ContextMenuController", () => {
             expect(displaySpy).toHaveBeenCalledWith(event);
         });
 
-        test("does nothing in beginner mode", () => {
+        test("shows the helpful wheel in beginner mode", () => {
             activity.beginnerMode = true;
+            activity.helpfulWheelItems = [
+                { label: "Move to trash", display: false },
+                { label: "Duplicate", display: false }
+            ];
             controller.doContextMenus();
             const handler = activity.addEventListener.mock.calls[0][2];
-            const displaySpy = jest.spyOn(controller, "displayHelpfulWheel");
+            const displaySpy = jest
+                .spyOn(controller, "displayHelpfulWheel")
+                .mockImplementation(() => {});
 
             handler({
                 preventDefault: jest.fn(),
@@ -314,7 +338,7 @@ describe("ContextMenuController", () => {
                 target: { id: "myCanvas" }
             });
 
-            expect(displaySpy).not.toHaveBeenCalled();
+            expect(displaySpy).toHaveBeenCalled();
         });
 
         test("hides the helpful search widget first if it is open", () => {
@@ -490,6 +514,108 @@ describe("ContextMenuController", () => {
             expect(dup.fn).toBe(activity.copyMultipleBlocks);
         });
 
+        test("keeps horizontal scrolling hidden in beginner mode after rebuilding", () => {
+            activity.beginnerMode = true;
+
+            controller.setupPaletteMenu();
+            controller.setupPaletteMenu();
+
+            const enableScrolling = activity.helpfulWheelItems.find(
+                ele => ele.label === "Enable horizontal scrolling"
+            );
+            expect(enableScrolling.display).toBe(false);
+        });
+
+        const displayOf = label =>
+            activity.helpfulWheelItems.find(ele => ele.label === label).display;
+
+        test("offers Expand, not Collapse or Grid, after rebuilding on a collapsed canvas", () => {
+            controller.setupPaletteMenu();
+            activity.turtles.isShrunk = jest.fn(() => true);
+
+            controller.setupPaletteMenu();
+
+            expect(displayOf("Expand")).toBe(true);
+            expect(displayOf("Collapse")).toBe(false);
+            expect(displayOf("Grid")).toBe(false);
+        });
+
+        test("offers Turtle Wrap On when rebuilt while wrap is off", () => {
+            global.WRAP = false;
+            try {
+                controller.setupPaletteMenu();
+
+                expect(displayOf("Turtle Wrap On")).toBe(true);
+                expect(displayOf("Turtle Wrap Off")).toBe(false);
+            } finally {
+                delete global.WRAP;
+            }
+        });
+
+        test("offers Disable horizontal scrolling when rebuilt while it is enabled", () => {
+            activity.scrollBlockContainer = true;
+
+            controller.setupPaletteMenu();
+
+            expect(displayOf("Disable horizontal scrolling")).toBe(true);
+            expect(displayOf("Enable horizontal scrolling")).toBe(false);
+        });
+
+        test("in beginner mode offers only Disable horizontal scrolling, and only while enabled", () => {
+            activity.beginnerMode = true;
+            activity.scrollBlockContainer = true;
+
+            controller.setupPaletteMenu();
+
+            expect(displayOf("Disable horizontal scrolling")).toBe(true);
+            expect(displayOf("Enable horizontal scrolling")).toBe(false);
+
+            activity.scrollBlockContainer = false;
+            controller.setupPaletteMenu();
+
+            expect(displayOf("Disable horizontal scrolling")).toBe(false);
+            expect(displayOf("Enable horizontal scrolling")).toBe(false);
+        });
+
+        test("keeps the default pairs on an expanded canvas with wrap on and no scrolling", () => {
+            activity.turtles.isShrunk = jest.fn(() => false);
+            global.WRAP = true;
+            try {
+                controller.setupPaletteMenu();
+
+                expect(displayOf("Collapse")).toBe(true);
+                expect(displayOf("Grid")).toBe(true);
+                expect(displayOf("Expand")).toBe(false);
+                expect(displayOf("Turtle Wrap Off")).toBe(true);
+                expect(displayOf("Turtle Wrap On")).toBe(false);
+                expect(displayOf("Enable horizontal scrolling")).toBe(true);
+                expect(displayOf("Disable horizontal scrolling")).toBe(false);
+            } finally {
+                delete global.WRAP;
+            }
+        });
+
+        test("keeps Select available in the background wheel", () => {
+            controller.setupPaletteMenu();
+
+            const select = activity.helpfulWheelItems.find(ele => ele.label === "Select");
+            expect(select.display).toBe(true);
+            expect(select.fn).toBe(activity.selectMode);
+        });
+
+        test("shows Clean and Select while keeping Clear hidden in the background wheel", () => {
+            controller.setupPaletteMenu();
+
+            controller.displayHelpfulWheel({ clientX: 10, clientY: 10 });
+
+            expect(wheelInstances[0].labels).toContain("Clean");
+            expect(wheelInstances[0].labels).toContain("Select");
+            expect(wheelInstances[0].labels).not.toContain("Clear");
+            expect(activity.helpfulWheelItems.find(ele => ele.label === "Clean").fn).toBe(
+                activity.findBlocks
+            );
+        });
+
         test("removes any pre-existing bottom toolbar container before rebuilding", () => {
             controller.setupPaletteMenu();
             expect(mockElement.parentNode.removeChild).toHaveBeenCalledWith(mockElement);
@@ -543,21 +669,17 @@ describe("ContextMenuController", () => {
             expect(activity._restoreTrashById).toHaveBeenCalledWith("block-1");
         });
 
-        test("search delegation entries call back into the controller's own methods", () => {
+        test("search is registered without adding a Close slice to the wheel", () => {
             const displaySpy = jest.spyOn(controller, "_displayHelpfulSearchDiv");
-            const hideSpy = jest.spyOn(controller, "_hideHelpfulSearchWidget");
             controller.setupPaletteMenu();
 
             const search = activity.helpfulWheelItems.find(
                 ele => ele.label === "Search for Blocks"
             );
-            const close = activity.helpfulWheelItems.find(ele => ele.label === "Close");
-
             search.fn();
-            close.fn();
 
             expect(displaySpy).toHaveBeenCalled();
-            expect(hideSpy).toHaveBeenCalled();
+            expect(activity.helpfulWheelItems.some(ele => ele.label === "Close")).toBe(false);
         });
     });
 
@@ -606,6 +728,42 @@ describe("ContextMenuController", () => {
 
     // -----------------------------------------------------------------------
     describe("makeButton", () => {
+        test("Escape key exits keyboard navigation", () => {
+            const listeners = {};
+            const originalCreateElement = document.createElement;
+            document.createElement = jest.fn(() => ({
+                setAttribute: jest.fn(),
+                appendChild: jest.fn(),
+                addEventListener: (event, handler) => {
+                    listeners[event] = handler;
+                },
+                style: {},
+                blur: jest.fn(),
+                classList: { contains: jest.fn(() => false), add: jest.fn(), remove: jest.fn() }
+            }));
+
+            window._focusCycleManager = { exitKeyboardNavigation: jest.fn() };
+            const container = controller.makeButton("<svg/>", "Home", 10, 20);
+
+            listeners["keydown"]({
+                key: "A",
+                preventDefault: jest.fn(),
+                stopPropagation: jest.fn()
+            });
+            expect(window._focusCycleManager.exitKeyboardNavigation).not.toHaveBeenCalled();
+
+            const preventDefault = jest.fn();
+            const stopPropagation = jest.fn();
+            listeners["keydown"]({ key: "Escape", preventDefault, stopPropagation });
+
+            expect(preventDefault).toHaveBeenCalled();
+            expect(stopPropagation).toHaveBeenCalled();
+            expect(window._focusCycleManager.exitKeyboardNavigation).toHaveBeenCalled();
+
+            document.createElement = originalCreateElement;
+            delete window._focusCycleManager;
+        });
+
         test("creates a tooltipped button element positioned via right/top offsets", () => {
             const container = controller.makeButton("<svg/>", "Home", 10, 20);
             expect(container.setAttribute).toHaveBeenCalledWith("id", "Home");
@@ -643,11 +801,20 @@ describe("ContextMenuController", () => {
         });
 
         test("_showHideAuxMenu opens the aux toolbar and repositions containers", () => {
+            const canvasButton = { style: { top: "76px" } };
+            mockElement.offsetHeight = 128;
+            document.querySelectorAll.mockReturnValue([canvasButton]);
             controller._showHideAuxMenu(false);
-            expect(activity.toolbarHeight).toBeGreaterThan(0);
-            expect(activity.palettes.deltaY).toHaveBeenCalled();
-            expect(activity.turtles.deltaY).toHaveBeenCalled();
+            expect(mockElement.style.display).toBe("block");
+            expect(activity.toolbarHeight).toBe(128);
+            expect(activity.palettes.deltaY).toHaveBeenCalledWith(128);
+            expect(activity.turtles.deltaY).toHaveBeenCalledWith(128);
+            expect(canvasButton.style.top).toBe("204px");
             expect(activity.refreshCanvas).toHaveBeenCalled();
+            expect(activity.toolbar.syncToolbarHeight).toHaveBeenCalled();
+
+            controller._showHideAuxMenu(true);
+            expect(canvasButton.style.top).toBe("76px");
         });
 
         test("_showHideAuxMenu closes the aux toolbar when already open", () => {
@@ -655,6 +822,39 @@ describe("ContextMenuController", () => {
             activity.palettes.deltaY.mockClear();
             controller._showHideAuxMenu(true);
             expect(activity.toolbarHeight).toBe(0);
+        });
+
+        test("keeps key signature accidentals aligned with staff grids", () => {
+            const staffs = ["grand", "treble", "soprano", "alto", "tenor", "bass"];
+            for (const staff of staffs) {
+                activity[`${staff}Bitmap`].y = 100;
+                for (const kind of ["Sharp", "Flat"]) {
+                    activity[`${staff}${kind}Bitmap`].forEach((bitmap, i) => {
+                        bitmap.y = 10 + i;
+                    });
+                }
+            }
+
+            mockElement.offsetHeight = 60;
+            controller._showHideAuxMenu(false);
+            for (const staff of staffs) {
+                expect(activity[`${staff}Bitmap`].y).toBe(160);
+                for (const kind of ["Sharp", "Flat"]) {
+                    activity[`${staff}${kind}Bitmap`].forEach((bitmap, i) => {
+                        expect(bitmap.y).toBe(70 + i);
+                    });
+                }
+            }
+
+            controller._showHideAuxMenu(true);
+            for (const staff of staffs) {
+                expect(activity[`${staff}Bitmap`].y).toBe(100);
+                for (const kind of ["Sharp", "Flat"]) {
+                    activity[`${staff}${kind}Bitmap`].forEach((bitmap, i) => {
+                        expect(bitmap.y).toBe(10 + i);
+                    });
+                }
+            }
         });
 
         test("hideAuxMenu hides the menu only when it is open", () => {
@@ -724,6 +924,65 @@ describe("ContextMenuController", () => {
             const after = activity.helpfulWheelItems.map(ele => ele.label).sort();
 
             expect(after).toEqual(before);
+        });
+
+        test("tears down the old buttons' tooltips before removing their container", () => {
+            // Materialize parks each tooltip node in <body>, so removing
+            // #buttoncontainerBOTTOM without a "remove" first strands them
+            // there -- a tooltip that was visible at that moment never gets a
+            // mouseleave and stays on screen until the page is reloaded.
+            const calls = [];
+            window.jQuery = jest.fn(selector => ({
+                tooltip: jest.fn(options => calls.push({ selector, options }))
+            }));
+            mockElement.parentNode.removeChild = jest.fn(() =>
+                calls.push({ selector: "REMOVED_CONTAINER" })
+            );
+
+            controller.setupPaletteMenu();
+
+            const teardown = calls.findIndex(
+                c => c.selector === "#buttoncontainerBOTTOM .tooltipped" && c.options === "remove"
+            );
+            const removal = calls.findIndex(c => c.selector === "REMOVED_CONTAINER");
+            expect(teardown).toBeGreaterThanOrEqual(0);
+            expect(removal).toBeGreaterThan(teardown);
+        });
+
+        test("re-initialises the rebuilt buttons' tooltips once the row is complete", () => {
+            const calls = [];
+            window.jQuery = jest.fn(selector => ({
+                tooltip: jest.fn(options => calls.push({ selector, options }))
+            }));
+
+            controller.setupPaletteMenu();
+
+            const initializations = calls.filter(c => c.options !== "remove");
+            expect(initializations).toHaveLength(1);
+            expect(initializations[0].selector).toBe("#buttoncontainerBOTTOM .tooltipped");
+            expect(initializations[0].options).toEqual({ html: true, delay: 100 });
+        });
+
+        test("does not re-initialise tooltips when they are disabled", () => {
+            const calls = [];
+            window.jQuery = jest.fn(selector => ({
+                tooltip: jest.fn(options => calls.push({ selector, options }))
+            }));
+            activity.toolbar.tooltipsDisabled = true;
+
+            controller.setupPaletteMenu();
+
+            expect(calls).toContainEqual({
+                selector: "#buttoncontainerBOTTOM .tooltipped",
+                options: "remove"
+            });
+            expect(
+                calls.some(
+                    c =>
+                        c.selector === "#buttoncontainerBOTTOM .tooltipped" &&
+                        c.options !== "remove"
+                )
+            ).toBe(false);
         });
     });
 });

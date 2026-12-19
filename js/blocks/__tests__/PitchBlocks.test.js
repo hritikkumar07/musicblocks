@@ -21,6 +21,7 @@
  */
 
 const { setupPitchBlocks } = require("../PitchBlocks");
+const PitchStaircaseSteps = require("../../widgets/PitchStaircaseSteps");
 
 const SHARP = "\u266F";
 const FLAT = "\u266D";
@@ -46,7 +47,8 @@ describe("setupPitchBlocks", () => {
         beginnerBlock() {
             return this;
         }
-        setHelpString() {
+        setHelpString(helpString) {
+            this.helpString = helpString;
             return this;
         }
         formBlock() {
@@ -157,6 +159,7 @@ describe("setupPitchBlocks", () => {
         global.nthDegreeToPitch = jest.fn(() => ["C", 0]);
         global.calcOctave = jest.fn(() => 4);
         global.scaleDegreeToPitchMapping = jest.fn(() => "C");
+        global.noteToObj = require("../../utils/musicutils").noteToObj;
 
         global.Singer = {
             processPitch: jest.fn(),
@@ -264,7 +267,8 @@ describe("setupPitchBlocks", () => {
             },
             pitchStaircase: {
                 Stairs: [],
-                stairPitchBlocks: []
+                stairPitchBlocks: [],
+                addStair: PitchStaircaseSteps.prototype.addStair
             },
             pitchSlider: {
                 frequencies: []
@@ -321,7 +325,12 @@ describe("setupPitchBlocks", () => {
             ["C(+0" + CENTSSYMBOL + ")", "C", 0],
             ["D" + SHARP, "D" + SHARP, 0],
             ["F𝄪(+42" + CENTSSYMBOL + ")", "F𝄪", 42],
-            ["D𝄫(+42" + CENTSSYMBOL + ")", "D𝄫", 42]
+            ["D𝄫(+42" + CENTSSYMBOL + ")", "D𝄫", 42],
+            ["vvC(+0" + CENTSSYMBOL + ")", "vvC", 0],
+            ["^B(+0" + CENTSSYMBOL + ")", "^B", 0],
+            ["vD(-15" + CENTSSYMBOL + ")", "vD", -15],
+            ["^^G#(+25" + CENTSSYMBOL + ")", "^^G#", 25],
+            ["C(+0c)", "C", 0]
         ];
 
         it("flow", () => {
@@ -397,6 +406,9 @@ describe("setupPitchBlocks", () => {
             activity.blocks.blockList[20] = { name: "print" };
             block.arg(logo, 0, 10);
             expect(logo.statusFields).toContainEqual([10, "transposition"]);
+
+            activity.blocks.blockList[10].connections[0] = null;
+            expect(() => block.arg(logo, 0, 10)).not.toThrow();
         });
     });
 
@@ -420,6 +432,17 @@ describe("setupPitchBlocks", () => {
             activity.blocks.blockList[20] = { name: "print", connections: [null] };
             block.arg(logo, 0, 10);
             expect(logo.statusFields).toContainEqual([10, "mypitch"]);
+
+            activity.blocks.blockList[10].connections[0] = null;
+            expect(() => block.arg(logo, 0, 10)).not.toThrow();
+        });
+        it("Scalar change in pitch has its own help text and example", () => {
+            const half = createdBlocks["deltapitch"].helpString;
+            const scalar = createdBlocks["deltapitch2"].helpString;
+            expect(half[0]).toContain("in half steps");
+            expect(half[3]).toBe("deltapitchhelp");
+            expect(scalar[0]).toContain("in scale steps");
+            expect(scalar[3]).toBe("deltapitch2help");
         });
         it("Generic check for all blocks updateParameter", () => {
             // This loop ensures that all updateParameter methods are called at least once
@@ -464,10 +487,58 @@ describe("setupPitchBlocks", () => {
         });
         it("SetTranspositionBlock", () => {
             const block = createdBlocks["settransposition"];
-            block.flow([12], logo, 0, 10);
-
             expect(block).toBeDefined();
-            block.flow([null], logo, 0, 10);
+
+            // When child flow is missing, returns undefined early
+            expect(block.flow([12], logo, 0, 10)).toBeUndefined();
+
+            // When valid number is provided
+            activity.errorMsg.mockClear();
+            Singer.PitchActions.setSemitoneTranspose.mockClear();
+            const resValid = block.flow([12, 20], logo, 0, 10);
+            expect(resValid).toEqual([20, 1]);
+            expect(Singer.PitchActions.setSemitoneTranspose).toHaveBeenCalledWith(12, 0, 10);
+            expect(activity.errorMsg).not.toHaveBeenCalled();
+
+            // When input is null (missing argument)
+            activity.errorMsg.mockClear();
+            Singer.PitchActions.setSemitoneTranspose.mockClear();
+            const resNull = block.flow([null, 20], logo, 0, 10);
+            expect(resNull).toEqual([20, 1]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(Singer.PitchActions.setSemitoneTranspose).toHaveBeenCalledWith(0, 0, 10);
+
+            // When input is non-numeric
+            activity.errorMsg.mockClear();
+            Singer.PitchActions.setSemitoneTranspose.mockClear();
+            const resString = block.flow(["invalid", 20], logo, 0, 10);
+            expect(resString).toEqual([20, 1]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(Singer.PitchActions.setSemitoneTranspose).toHaveBeenCalledWith(0, 0, 10);
+
+            // When input is NaN
+            activity.errorMsg.mockClear();
+            Singer.PitchActions.setSemitoneTranspose.mockClear();
+            const resNaN = block.flow([NaN, 20], logo, 0, 10);
+            expect(resNaN).toEqual([20, 1]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(Singer.PitchActions.setSemitoneTranspose).toHaveBeenCalledWith(0, 0, 10);
+
+            // When input is Infinity
+            activity.errorMsg.mockClear();
+            Singer.PitchActions.setSemitoneTranspose.mockClear();
+            const resInf = block.flow([Infinity, 20], logo, 0, 10);
+            expect(resInf).toEqual([20, 1]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(Singer.PitchActions.setSemitoneTranspose).toHaveBeenCalledWith(0, 0, 10);
+
+            // When input is -Infinity
+            activity.errorMsg.mockClear();
+            Singer.PitchActions.setSemitoneTranspose.mockClear();
+            const resNegInf = block.flow([-Infinity, 20], logo, 0, 10);
+            expect(resNegInf).toEqual([20, 1]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(Singer.PitchActions.setSemitoneTranspose).toHaveBeenCalledWith(0, 0, 10);
         });
         it("SetScalarTranspositionBlock", () => {
             const block = createdBlocks["setscalartransposition"];
@@ -510,15 +581,28 @@ describe("setupPitchBlocks", () => {
             block.arg(logo, 0, 10);
             expect(logo.statusFields).toContainEqual([10, "mypitch"]);
 
+            activity.blocks.blockList[10].connections[0] = null;
+            expect(() => block.arg(logo, 0, 10)).not.toThrow();
+
             logo.inStatusMatrix = false;
 
             // Branch: lastNotePlayed is string
             turtles.ithTurtle(0).singer.lastNotePlayed = ["C#4", 0.5];
             expect(block.arg(logo, 0, 10)).toBeDefined();
 
+            // Branch: lastNotePlayed with multi-digit and negative octaves
+            turtles.ithTurtle(0).singer.lastNotePlayed = ["C10", 0.5];
+            expect(block.arg(logo, 0, 10)).toBeDefined();
+            expect(global.pitchToNumber).toHaveBeenCalledWith("C", 10, expect.anything(), "equal");
+
+            turtles.ithTurtle(0).singer.lastNotePlayed = ["A-1", 0.5];
+            expect(block.arg(logo, 0, 10)).toBeDefined();
+            expect(global.pitchToNumber).toHaveBeenCalledWith("A", -1, expect.anything(), "equal");
+
             // Branch: lastNotePlayed is Hertz
             turtles.ithTurtle(0).singer.lastNotePlayed = [440, 0.5];
             expect(block.arg(logo, 0, 10)).toBeDefined();
+            expect(global.frequencyToPitch).toHaveBeenCalledWith(440, "equal");
 
             // Branch: lastNotePlayed null, check notePitches
             turtles.ithTurtle(0).singer.lastNotePlayed = null;
@@ -532,12 +616,84 @@ describe("setupPitchBlocks", () => {
             expect(block.arg(logo, 0, 10)).toBeDefined();
 
             turtles.ithTurtle(0).singer.lastNotePlayed = ["C4", 0.5];
+            turtles.ithTurtle(0).singer.lastNoteTransposition = 2;
+            turtles.ithTurtle(0).singer.lastNoteScalarTransposition = 1;
             block.setter(logo, 60, 0);
             expect(turtles.ithTurtle(0).singer.lastNotePlayed).toBeDefined();
+            expect(turtles.ithTurtle(0).singer.lastNoteTransposition).toBe(0);
+            expect(turtles.ithTurtle(0).singer.lastNoteScalarTransposition).toBe(0);
 
             turtles.ithTurtle(0).singer.lastNotePlayed = null;
             block.setter(logo, 60, 0);
             expect(turtles.ithTurtle(0).singer.lastNotePlayed).toEqual(["C5", 4]);
+            expect(turtles.ithTurtle(0).singer.lastNoteTransposition).toBe(0);
+            expect(turtles.ithTurtle(0).singer.lastNoteScalarTransposition).toBe(0);
+        });
+
+        it("MyPitchBlock reads the innermost note being built in nested notes", () => {
+            const block = createdBlocks["mypitch"];
+            const singer = turtles.ithTurtle(0).singer;
+            logo.inStatusMatrix = false;
+            singer.lastNotePlayed = null;
+            singer.inNoteBlock = [32, 40];
+            singer.notePitches = { 32: ["E"], 40: ["A"] };
+            singer.noteOctaves = { 32: [4], 40: [5] };
+
+            block.arg(logo, 0, 10);
+
+            expect(global.getNote).toHaveBeenCalledWith(
+                "A",
+                5,
+                0,
+                singer.keySignature,
+                singer.movable,
+                null,
+                activity.errorMsg
+            );
+        });
+
+        it("MyPitchBlock reads and sets pitch numbers in the current temperament", () => {
+            // Pitch numbers count steps of the temperament in use, and so does
+            // the offset: in 19 EDO, C4 is pitch number 0 both ways.
+            const real = jest.requireActual("../../utils/musicutils");
+            const saved = [global.pitchToNumber, global.numberToPitch];
+            global.pitchToNumber = real.pitchToNumber;
+            global.numberToPitch = real.numberToPitch;
+            const block = createdBlocks["mypitch"];
+            const singer = turtles.ithTurtle(0).singer;
+            try {
+                logo.inStatusMatrix = false;
+                logo.synth.inTemperament = "equal19";
+                logo.synth.startingPitch = "C4";
+                singer.pitchNumberOffset = real.pitchToNumber("C", 4, "C major", "equal19");
+                singer.lastNotePlayed = ["C4", 4];
+                expect(block.arg(logo, 0, 10)).toBe(0);
+
+                block.setter(logo, 0, 0);
+                expect(singer.lastNotePlayed[0]).toBe("C4");
+                block.setter(logo, 19, 0);
+                expect(singer.lastNotePlayed[0]).toBe("C5");
+            } finally {
+                global.pitchToNumber = saved[0];
+                global.numberToPitch = saved[1];
+                logo.synth.inTemperament = "equal";
+            }
+        });
+
+        it("MyPitchBlock gives G4 outside any note before a note has played", () => {
+            const block = createdBlocks["mypitch"];
+            const singer = turtles.ithTurtle(0).singer;
+            logo.inStatusMatrix = false;
+            singer.lastNotePlayed = null;
+            singer.inNoteBlock = [];
+            singer.notePitches = {};
+            singer.noteOctaves = {};
+            singer.pitchNumberOffset = 39;
+            global.pitchToNumber.mockReturnValueOnce(46);
+
+            expect(block.arg(logo, 0, 10)).toBe(7);
+            expect(global.getNote).not.toHaveBeenCalled();
+            expect(global.pitchToNumber).toHaveBeenCalledWith("G", 4, singer.keySignature, "equal");
         });
     });
 
@@ -576,7 +732,9 @@ describe("setupPitchBlocks", () => {
             logo.inPitchStaircase = true;
             // pitchStaircase mocks in beforeEach
             block.flow([440], logo, 0, 10);
-            expect(logo.pitchStaircase.Stairs).toHaveLength(1); // Stairs gets populated
+            // A complete stair: its own parent and initial frequency, with a 1/1 ratio.
+            expect(logo.pitchStaircase.Stairs).toEqual([["A", 4, 440, 1, 1, 440, 440]]);
+            expect(logo.pitchStaircase.stairPitchBlocks).toEqual([10]);
 
             // Branch: inPitchSlider
             logo.inPitchStaircase = false;
@@ -588,6 +746,166 @@ describe("setupPitchBlocks", () => {
             logo.inPitchSlider = false;
             block.flow([440], logo, 0, 10);
             expect(global.Singer.PitchActions.playHertz).toHaveBeenCalled();
+        });
+
+        it("routes hertz rows to the turtle's own keyboard", () => {
+            const block = createdBlocks["hertz"];
+            const lastActive = {
+                instruments: [],
+                noteNames: [],
+                octaves: [],
+                addRowBlock: jest.fn()
+            };
+            const own = { instruments: [], noteNames: [], octaves: [], addRowBlock: jest.fn() };
+            global.frequencyToPitch.mockReturnValue(["A", 4, 0]);
+            logo.inMusicKeyboard = true;
+            logo.musicKeyboard = lastActive;
+            logo.musicKeyboardByTurtle = { 1: own };
+
+            block.flow([440], logo, 1, 10);
+
+            expect(own.noteNames).toEqual(["hertz"]);
+            expect(lastActive.noteNames).toEqual([]);
+        });
+    });
+
+    describe("HertzBlock in the Pitch-Drum Matrix", () => {
+        let pdm;
+        let singer;
+
+        beforeEach(() => {
+            pdm = {
+                rowLabels: [],
+                rowArgs: [],
+                drums: [],
+                addRowBlock: jest.fn(),
+                addColBlock: jest.fn()
+            };
+            logo.pitchDrumMatrix = pdm;
+            logo.pitchBlocks = [];
+            logo.inMatrix = false;
+            logo.inPitchDrumMatrix = true;
+            singer = turtles.ithTurtle(0).singer;
+            singer.drumStyle = [];
+            global.Singer.PitchActions.playHertz.mockClear();
+        });
+
+        afterEach(() => {
+            logo.inPitchDrumMatrix = false;
+        });
+
+        it("adds a row at the nearest note, without the cents", () => {
+            // 450 Hz is A4 and 39 cents.
+            global.frequencyToPitch.mockReturnValue(["A", 4, 39]);
+            singer.lastNotePlayed = ["G4", 4];
+
+            createdBlocks["hertz"].flow([450], logo, 0, 10);
+
+            expect(pdm.rowLabels).toEqual(["A"]);
+            expect(pdm.rowArgs).toEqual([4]);
+            expect(pdm.addRowBlock).toHaveBeenCalledWith(10);
+            expect(logo.pitchBlocks).toEqual([10]);
+            expect(singer.lastNotePlayed).toEqual(["A4", 4]);
+            expect(singer.previousNotePlayed).toEqual(["G4", 4]);
+            expect(global.Singer.PitchActions.playHertz).not.toHaveBeenCalled();
+        });
+
+        it("adds a drum column inside Set Drum", () => {
+            global.frequencyToPitch.mockReturnValue(["A", 4, 0]);
+            singer.drumStyle = ["snare drum"];
+
+            createdBlocks["hertz"].flow([440], logo, 0, 10);
+
+            expect(pdm.drums).toEqual(["snare drum"]);
+            expect(pdm.addColBlock).toHaveBeenCalledWith(10);
+            expect(pdm.rowLabels).toEqual([]);
+            expect(pdm.addRowBlock).not.toHaveBeenCalled();
+        });
+
+        it("leaves the last note alone for a drum column", () => {
+            global.frequencyToPitch.mockReturnValue(["A", 4, 0]);
+            singer.drumStyle = ["snare drum"];
+            singer.lastNotePlayed = ["G4", 4];
+            singer.previousNotePlayed = ["F4", 4];
+
+            createdBlocks["hertz"].flow([440], logo, 0, 10);
+
+            expect(singer.lastNotePlayed).toEqual(["G4", 4]);
+            expect(singer.previousNotePlayed).toEqual(["F4", 4]);
+        });
+    });
+
+    describe("HertzBlock resets lastNoteTransposition and lastNoteScalarTransposition", () => {
+        let singer;
+        const block = () => createdBlocks["hertz"];
+
+        beforeEach(() => {
+            singer = turtles.ithTurtle(0).singer;
+            singer.lastNotePlayed = ["F#4", 4];
+            singer.lastNoteTransposition = 2;
+            singer.lastNoteScalarTransposition = 1;
+            singer.drumStyle = [];
+            global.frequencyToPitch.mockReturnValue(["A", 4, 0]);
+        });
+
+        afterEach(() => {
+            logo.inMatrix = false;
+            logo.inPitchDrumMatrix = false;
+            logo.inLegoWidget = false;
+            logo.inMusicKeyboard = false;
+            global.frequencyToPitch.mockReset();
+        });
+
+        it("resets transposition metadata in Phrase Maker (inMatrix)", () => {
+            logo.inMatrix = true;
+            logo.pitchBlocks = [];
+            block().flow([440], logo, 0, 10);
+
+            expect(singer.lastNotePlayed).toEqual(["A4", 4]);
+            expect(singer.lastNoteTransposition).toBe(0);
+            expect(singer.lastNoteScalarTransposition).toBe(0);
+        });
+
+        it("resets transposition metadata in Pitch-Drum Matrix (inPitchDrumMatrix)", () => {
+            logo.inPitchDrumMatrix = true;
+            logo.pitchDrumMatrix = {
+                rowLabels: [],
+                rowArgs: [],
+                drums: [],
+                addRowBlock: jest.fn(),
+                addColBlock: jest.fn()
+            };
+            logo.pitchBlocks = [];
+            block().flow([440], logo, 0, 10);
+
+            expect(singer.lastNotePlayed).toEqual(["A4", 4]);
+            expect(singer.lastNoteTransposition).toBe(0);
+            expect(singer.lastNoteScalarTransposition).toBe(0);
+        });
+
+        it("resets transposition metadata in LEGO Widget (inLegoWidget)", () => {
+            logo.inLegoWidget = true;
+            logo.pitchBlocks = [];
+            block().flow([440], logo, 0, 10);
+
+            expect(singer.lastNotePlayed).toEqual(["A4", 4]);
+            expect(singer.lastNoteTransposition).toBe(0);
+            expect(singer.lastNoteScalarTransposition).toBe(0);
+        });
+
+        it("resets transposition metadata in Music Keyboard (inMusicKeyboard)", () => {
+            logo.inMusicKeyboard = true;
+            logo.musicKeyboard = {
+                instruments: [],
+                noteNames: [],
+                octaves: [],
+                addRowBlock: jest.fn()
+            };
+            block().flow([440], logo, 0, 10);
+
+            expect(singer.lastNotePlayed).toEqual(["A4", 4]);
+            expect(singer.lastNoteTransposition).toBe(0);
+            expect(singer.lastNoteScalarTransposition).toBe(0);
         });
     });
 
@@ -633,6 +951,58 @@ describe("setupPitchBlocks", () => {
 
             spy.mockRestore();
         });
+
+        it("handles disconnected input by stopping turtle", () => {
+            const block = createdBlocks["number2pitch"];
+            activity.blocks.blockList[10].name = "number2pitch";
+            activity.blocks.blockList[10].connections[1] = null;
+            logo.stopTurtle = false;
+
+            const result = block.arg(logo, 0, 10);
+            expect(result).toBeUndefined();
+            expect(logo.stopTurtle).toBe(true);
+        });
+
+        it("handles NoArgError by calling activity.errorMsg and stopping turtle", () => {
+            const block = createdBlocks["number2pitch"];
+            activity.blocks.blockList[10].name = "number2pitch";
+            activity.blocks.blockList[10].connections[1] = 15;
+            logo.stopTurtle = false;
+
+            global.Singer.PitchActions.numToPitch.mockImplementation(() => {
+                throw new Error("NoArgError");
+            });
+
+            const result = block.arg(logo, 0, 10, null);
+            expect(result).toBeUndefined();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(logo.stopTurtle).toBe(true);
+
+            // Also verify for Number2OctaveBlock
+            const blockOct = createdBlocks["number2octave"];
+            activity.blocks.blockList[20] = {
+                name: "number2octave",
+                connections: [null, 25, null, null, null]
+            };
+            logo.stopTurtle = false;
+
+            const resultOct = blockOct.arg(logo, 0, 20, null);
+            expect(resultOct).toBeUndefined();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 20);
+            expect(logo.stopTurtle).toBe(true);
+        });
+
+        it("handles NaN input by calling activity.errorMsg and stopping turtle", () => {
+            const block = createdBlocks["number2pitch"];
+            activity.blocks.blockList[10].name = "number2pitch";
+            activity.blocks.blockList[10].connections[1] = 15;
+            logo.stopTurtle = false;
+
+            const result = block.arg(logo, 0, 10, NaN);
+            expect(result).toBeUndefined();
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, 10);
+            expect(logo.stopTurtle).toBe(true);
+        });
     });
 
     describe("OutputToolsBlocks Extensive", () => {
@@ -675,6 +1045,56 @@ describe("setupPitchBlocks", () => {
         });
     });
 
+    describe("OutputToolsBlocks pitch numbers", () => {
+        it("reads a pitch number in the current temperament", () => {
+            const real = jest.requireActual("../../utils/musicutils");
+            const saved = global.numberToPitch;
+            global.numberToPitch = real.numberToPitch;
+            const block = createdBlocks["outputtools"];
+            const tur = activity.turtles.ithTurtle(0);
+            try {
+                logo.synth.inTemperament = "equal19";
+                logo.synth.startingPitch = "C4";
+                tur.singer.pitchNumberOffset = real.pitchToNumber("C", 4, "C major", "equal19");
+                activity.blocks.blockList[10].connections[1] = 20;
+                activity.blocks.blockList[20] = { name: "number", value: 0 };
+                logo.parseArg.mockReturnValue(0);
+                expect(block.arg(logo, 0, 10)).toBe("C4");
+            } finally {
+                global.numberToPitch = saved;
+                logo.synth.inTemperament = "equal";
+            }
+        });
+    });
+
+    describe("OutputToolsBlocks null-connection repro", () => {
+        it("arg does not crash when the note input is unconnected", () => {
+            const block = createdBlocks["outputtools"];
+            activity.blocks.blockList[10].connections[1] = null;
+            expect(block.arg(logo, 0, 10)).toBe("G4");
+        });
+
+        it("maps scaledegree2 input and handles null mapping safely", () => {
+            const block = createdBlocks["outputtools"];
+            const tur = activity.turtles.ithTurtle(activity.turtles.companionTurtle(0));
+            activity.blocks.blockList[10].connections[1] = 20;
+            activity.blocks.blockList[20] = { name: "scaledegree2", value: 3 };
+
+            // Successful mapping with turtle currentOctave
+            tur.singer.currentOctave = 5;
+            global.scaleDegreeToPitchMapping.mockReturnValue("E");
+            expect(block.arg(logo, 0, 10)).toBe("E5");
+
+            // Successful mapping with fallback octave 4
+            tur.singer.currentOctave = null;
+            expect(block.arg(logo, 0, 10)).toBe("E4");
+
+            // Null mapping returns INVALIDPITCH
+            global.scaleDegreeToPitchMapping.mockReturnValue(null);
+            expect(block.arg(logo, 0, 10)).toBe(global.INVALIDPITCH);
+        });
+    });
+
     describe("StaffYToPitch", () => {
         it("arg with all connection combinations", () => {
             const block = createdBlocks["ytopitch"];
@@ -709,9 +1129,298 @@ describe("setupPitchBlocks", () => {
             block.arg(logo, 0, 10);
             expect(logo.statusFields).toContainEqual([10, "ytopitch"]);
         });
+
+        it("safely handles unavailable tonics when buildScale returns null", () => {
+            const block = createdBlocks["ytopitch"];
+            const tur = activity.turtles.ithTurtle(activity.turtles.companionTurtle(0));
+            const origKey = tur.singer.keySignature;
+            tur.singer.keySignature = "C♭ major";
+            global.buildScale = jest.fn().mockReturnValue(null);
+
+            try {
+                // Default connection (cblk0 === null)
+                activity.blocks.blockList[10].connections = [null, null];
+                expect(block.arg(logo, 0, 10)).toBe("G4");
+
+                activity.blocks.blockList[30] = { value: 0 };
+                activity.blocks.blockList[10].connections = [null, 30];
+                logo.parseArg.mockReturnValue(0);
+                expect(block.arg(logo, 0, 10)).toBe("C4");
+
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toBe("E3");
+
+                // Connected to "pitch" with null scale
+                activity.blocks.blockList[20] = { name: "pitch" };
+                activity.blocks.blockList[10].connections = [20, null];
+                expect(block.arg(logo, 0, 10)).toEqual(["sol", 4]);
+
+                activity.blocks.blockList[10].connections = [20, 30];
+                logo.parseArg.mockReturnValue(0);
+                expect(block.arg(logo, 0, 10)).toEqual(["C", 4]);
+
+                // Negative staff position (exercises noteIdx < 0 loop)
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toEqual(["E", 3]);
+
+                // Octave boundary positions
+                logo.parseArg.mockReturnValue(70);
+                expect(block.arg(logo, 0, 10)).toEqual(["C", 5]);
+
+                logo.parseArg.mockReturnValue(-70);
+                expect(block.arg(logo, 0, 10)).toEqual(["C", 3]);
+
+                // Connected to "pitchnumber" with null scale
+                activity.blocks.blockList[20].name = "pitchnumber";
+                activity.blocks.blockList[10].connections = [20, null];
+                expect(block.arg(logo, 0, 10)).toBe(7);
+
+                activity.blocks.blockList[10].connections = [20, 30];
+                logo.parseArg.mockReturnValue(0);
+                expect(block.arg(logo, 0, 10)).toBe(0);
+
+                // Negative staff position for pitchnumber
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toBe(-8);
+
+                logo.parseArg.mockReturnValue(70);
+                expect(block.arg(logo, 0, 10)).toBe(12);
+
+                logo.parseArg.mockReturnValue(-70);
+                expect(block.arg(logo, 0, 10)).toBe(-12);
+            } finally {
+                tur.singer.keySignature = origKey;
+                global.buildScale = jest.fn(() => [["C", "D", "E", "F", "G", "A", "B"], []]);
+            }
+        });
+
+        it("gives E♯ and B♯ degrees their pitch numbers in StaffYToPitch", () => {
+            // NOTESSHARP and NOTESFLAT have no E♯ or B♯, so these degrees of C♯ major
+            // (and of E♯ major) returned -1 instead of 5 and 12.
+            const block = createdBlocks["ytopitch"];
+            global.buildScale = jest.fn(() => [
+                ["C♯", "D♯", "E♯", "F♯", "G♯", "A♯", "B♯", "C♯"],
+                [2, 2, 1, 2, 2, 2, 1]
+            ]);
+            activity.blocks.blockList[20] = { name: "pitchnumber" };
+            activity.blocks.blockList[30] = { value: 0 };
+            activity.blocks.blockList[10].connections = [20, 30];
+            try {
+                logo.parseArg.mockReturnValue(20); // E line
+                expect(block.arg(logo, 0, 10)).toBe(5);
+                logo.parseArg.mockReturnValue(60); // B line: B♯4 sounds as C5
+                expect(block.arg(logo, 0, 10)).toBe(12);
+            } finally {
+                global.buildScale = jest.fn(() => [["C", "D", "E", "F", "G", "A", "B"], []]);
+            }
+        });
+
+        it("reads any spelling of a degree for its pitch number in StaffYToPitch", () => {
+            const block = createdBlocks["ytopitch"];
+            const origBuildScale = global.buildScale;
+            const origGetCurrentEDO = global.getCurrentEDO;
+            const origGenerateNoteNames = global.generateNoteNames;
+            activity.blocks.blockList[20] = { name: "pitchnumber" };
+            activity.blocks.blockList[30] = { value: 0 };
+            activity.blocks.blockList[10].connections = [20, 30];
+            logo.parseArg.mockReturnValue(0); // the tonic's line
+            const pitchNumberOf = tonic => {
+                global.buildScale = jest.fn(() => [[tonic, "D", "E", "F", "G", "A", "B"], []]);
+                return block.arg(logo, 0, 10);
+            };
+            try {
+                // Double accidentals, in Unicode and repeated ASCII signs.
+                expect(pitchNumberOf("C𝄪")).toBe(2);
+                expect(pitchNumberOf("Cx")).toBe(2);
+                expect(pitchNumberOf("C##")).toBe(2);
+                expect(pitchNumberOf("E𝄫")).toBe(2);
+                // C♭ is just below C: the octave crosses with it.
+                expect(pitchNumberOf("C♭")).toBe(-1);
+                // A spelling that can't be read keeps the old not-found result.
+                expect(pitchNumberOf("H")).toBe(-1);
+
+                // Outside 12 EDO, a name the tuning's table leaves out is placed by its
+                // semitones. C♭ (-1) is a real position, two 19-EDO steps below C, not
+                // "not found", which used to land it on C.
+                logo.synth = { inTemperament: "equal19" };
+                global.getCurrentEDO = jest.fn().mockReturnValue(19);
+                global.generateNoteNames = jest.fn().mockReturnValue(Array(19).fill("?"));
+                expect(pitchNumberOf("C♭")).toBe(-2);
+                expect(pitchNumberOf("C𝄪")).toBe(3);
+                expect(pitchNumberOf("H")).toBe(0);
+            } finally {
+                global.buildScale = origBuildScale;
+                global.getCurrentEDO = origGetCurrentEDO;
+                global.generateNoteNames = origGenerateNoteNames;
+                logo.synth = undefined;
+            }
+        });
+
+        it("falls back to NOTENAMES when note is missing from scale in StaffYToPitch", () => {
+            const block = createdBlocks["ytopitch"];
+            const tur = activity.turtles.ithTurtle(activity.turtles.companionTurtle(0));
+            const origKey = tur.singer.keySignature;
+            tur.singer.keySignature = "C♭ major";
+            global.buildScale = jest.fn().mockReturnValue([[], []]);
+
+            try {
+                activity.blocks.blockList[30] = { value: 0 };
+                activity.blocks.blockList[20] = { name: "pitch" };
+                activity.blocks.blockList[10].connections = [20, 30];
+
+                // Non-negative staff position (noteIdx >= 0)
+                logo.parseArg.mockReturnValue(0);
+                expect(block.arg(logo, 0, 10)).toEqual(["C", 4]);
+
+                // Negative staff position (noteIdx < 0)
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toEqual(["E", 3]);
+            } finally {
+                tur.singer.keySignature = origKey;
+                global.buildScale = jest.fn(() => [["C", "D", "E", "F", "G", "A", "B"], []]);
+            }
+        });
+
+        it("safely handles unsupported 5-EDO tonics with native buildScale in StaffYToPitch", () => {
+            const block = createdBlocks["ytopitch"];
+            const tur = activity.turtles.ithTurtle(activity.turtles.companionTurtle(0));
+            const origKey = tur.singer.keySignature;
+            const origBuildScale = global.buildScale;
+
+            const { buildScale: nativeBuildScale } = require("../../utils/musicutils");
+            global.buildScale = (key, edo = 5) => nativeBuildScale(key, edo);
+            tur.singer.keySignature = "C♭ major";
+
+            try {
+                // Default connection (cblk0 === null)
+                activity.blocks.blockList[10].connections = [null, null];
+                expect(block.arg(logo, 0, 10)).toBe("G4");
+
+                activity.blocks.blockList[30] = { value: 0 };
+                activity.blocks.blockList[10].connections = [null, 30];
+                logo.parseArg.mockReturnValue(0);
+                expect(block.arg(logo, 0, 10)).toBe("C4");
+
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toBe("E3");
+
+                // Connected to "pitch"
+                activity.blocks.blockList[20] = { name: "pitch" };
+                activity.blocks.blockList[10].connections = [20, null];
+                expect(block.arg(logo, 0, 10)).toEqual(["sol", 4]);
+
+                activity.blocks.blockList[10].connections = [20, 30];
+                logo.parseArg.mockReturnValue(0);
+                const pitchResult = block.arg(logo, 0, 10);
+                expect(Array.isArray(pitchResult)).toBe(true);
+                expect(pitchResult).toEqual(["C", 4]);
+
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toEqual(["E", 3]);
+
+                // Connected to "pitchnumber"
+                activity.blocks.blockList[20].name = "pitchnumber";
+                activity.blocks.blockList[10].connections = [20, null];
+                expect(block.arg(logo, 0, 10)).toBe(7);
+
+                activity.blocks.blockList[10].connections = [20, 30];
+                logo.parseArg.mockReturnValue(0);
+                const numResult = block.arg(logo, 0, 10);
+                expect(typeof numResult).toBe("number");
+                expect(numResult).toBe(0);
+
+                logo.parseArg.mockReturnValue(-50);
+                expect(block.arg(logo, 0, 10)).toBe(-8);
+            } finally {
+                tur.singer.keySignature = origKey;
+                global.buildScale = origBuildScale;
+            }
+        });
+
+        it("handles flat notes in 12-EDO and non-12 EDO conversions for pitchnumber", () => {
+            const block = createdBlocks["ytopitch"];
+            const tur = activity.turtles.ithTurtle(activity.turtles.companionTurtle(0));
+            const origKey = tur.singer.keySignature;
+            const origBuildScale = global.buildScale;
+            const origGetCurrentEDO = global.getCurrentEDO;
+            const origGenerateNoteNames = global.generateNoteNames;
+
+            try {
+                activity.blocks.blockList[20] = { name: "pitchnumber" };
+                activity.blocks.blockList[30] = { value: 0 };
+                activity.blocks.blockList[10].connections = [20, 30];
+                logo.parseArg.mockReturnValue(0);
+
+                // 1) 12-EDO flat note lookup (NOTESSHARP has no Eb, NOTESFLAT has Eb at index 3)
+                global.buildScale = jest
+                    .fn()
+                    .mockReturnValue([["Eb", "F", "G", "Ab", "Bb", "C", "D"], []]);
+                expect(block.arg(logo, 0, 10)).toBe(3);
+
+                // 2) Non-12 EDO (19-EDO) note found in edoNames
+                logo.synth = { inTemperament: "equal19" };
+                global.getCurrentEDO = jest.fn().mockReturnValue(19);
+                global.generateNoteNames = jest
+                    .fn()
+                    .mockReturnValue([
+                        "C",
+                        "C#",
+                        "Db",
+                        "D",
+                        "D#",
+                        "Eb",
+                        "E",
+                        "E#",
+                        "F",
+                        "F#",
+                        "Gb",
+                        "G",
+                        "G#",
+                        "Ab",
+                        "A",
+                        "A#",
+                        "Bb",
+                        "B",
+                        "B#"
+                    ]);
+                global.buildScale = jest
+                    .fn()
+                    .mockReturnValue([["E#", "F#", "G#", "A#", "B#", "C#", "D#"], []]);
+                expect(block.arg(logo, 0, 10)).toBe(7);
+
+                // 3) Non-12 EDO (5-EDO) note not in edoNames, but found in NOTESSHARP
+                global.getCurrentEDO = jest.fn().mockReturnValue(5);
+                global.generateNoteNames = jest.fn().mockReturnValue(["C", "D", "E", "G", "A"]);
+                global.buildScale = jest.fn().mockReturnValue([["C#"], []]);
+                expect(block.arg(logo, 0, 10)).toBe(0);
+
+                // 4) Non-12 EDO (5-EDO) note not in edoNames or NOTESSHARP, but found in NOTESFLAT
+                global.buildScale = jest.fn().mockReturnValue([["Db"], []]);
+                expect(block.arg(logo, 0, 10)).toBe(0);
+
+                // 5) Non-12 EDO note not in any note table
+                global.buildScale = jest.fn().mockReturnValue([["UnknownNote"], []]);
+                expect(block.arg(logo, 0, 10)).toBe(0);
+            } finally {
+                tur.singer.keySignature = origKey;
+                global.buildScale = origBuildScale;
+                global.getCurrentEDO = origGetCurrentEDO;
+                global.generateNoteNames = origGenerateNoteNames;
+                delete logo.synth;
+            }
+        });
     });
 
     describe("PitchBlock Complex Branches", () => {
+        it("handles null scaleDegreeToPitchMapping by reporting INVALIDPITCH and stopping turtle", () => {
+            const block = createdBlocks["pitch"];
+            activity.blocks.blockList[10].connections[1] = 20;
+            activity.blocks.blockList[20] = { name: "scaledegree2", value: "5#" };
+            global.scaleDegreeToPitchMapping.mockReturnValue(null);
+            block.flow(["1", 4], logo, 0, 10);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.INVALIDPITCH, 10);
+            expect(logo.stopTurtle).toBe(true);
+        });
         it("applies the accidental from a scale degree block to the played pitch", () => {
             const block = createdBlocks["pitch"];
             activity.blocks.blockList[10].connections[1] = 20;
@@ -740,6 +1449,208 @@ describe("setupPitchBlocks", () => {
             activity.blocks.blockList[20] = { name: "scaledegree2", value: "5n" };
             block.flow(["1", 4], logo, 0, 10);
             expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith("G", 4, 0, 0, 10);
+        });
+
+        it("cancels the key's accidental with the opposite one on a scale degree", () => {
+            const block = createdBlocks["pitch"];
+            activity.blocks.blockList[10].connections[1] = 20;
+            activity.blocks.blockList[20] = { name: "plus" };
+
+            global.scaleDegreeToPitchMapping.mockReturnValue("F#");
+            block.flow(["7b", 4], logo, 0, 10);
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                "F",
+                expect.anything(),
+                0,
+                0,
+                10
+            );
+
+            global.scaleDegreeToPitchMapping.mockReturnValue("Bb");
+            block.flow(["4#", 4], logo, 0, 10);
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                "B",
+                expect.anything(),
+                0,
+                0,
+                10
+            );
+        });
+
+        it("keeps a scale degree in the octave of the letter it is written with", () => {
+            const block = createdBlocks["pitch"];
+            const tur = turtles.ithTurtle(0);
+            const origKey = tur.singer.keySignature;
+            activity.blocks.blockList[10].connections[1] = 20;
+
+            try {
+                // 1♭ in A major is A♭4, a semitone below the tonic, not A♭5.
+                tur.singer.keySignature = "A major";
+                global.keySignatureToMode.mockImplementationOnce(() => ["A", "major"]);
+                global.scaleDegreeToPitchMapping.mockReturnValue("A");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "1b" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "Ab",
+                    4,
+                    0,
+                    0,
+                    10
+                );
+
+                // 7♯ in C major is B♯4 (the pitch of C5), not B♯5.
+                tur.singer.keySignature = "C major";
+                global.scaleDegreeToPitchMapping.mockReturnValue("B");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "7#" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "B#",
+                    4,
+                    0,
+                    0,
+                    10
+                );
+
+                // Degree 3 of C♯ major is E♯4, not E♯5.
+                tur.singer.keySignature = "C#";
+                global.scaleDegreeToPitchMapping.mockReturnValue("E#");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "3" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "E#",
+                    4,
+                    0,
+                    0,
+                    10
+                );
+
+                // A letter before the tonic's still moves up: 4♭ in G major is C♭5.
+                tur.singer.keySignature = "G major";
+                global.keySignatureToMode.mockImplementationOnce(() => ["G", "major"]);
+                global.scaleDegreeToPitchMapping.mockReturnValue("C");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "4b" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "Cb",
+                    5,
+                    0,
+                    0,
+                    10
+                );
+
+                // Zero and negative degrees count down from the tonic: 0♯ in
+                // C major is B♯3 and -7♯ is B♯2.
+                tur.singer.keySignature = "C major";
+                global.scaleDegreeToPitchMapping.mockReturnValue("B");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "0#" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "B#",
+                    3,
+                    0,
+                    0,
+                    10
+                );
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "-7#" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "B#",
+                    2,
+                    0,
+                    0,
+                    10
+                );
+
+                // A degree on the tonic's letter goes by its accidental: degree 7 of
+                // D chinese is D♭5 (just below D5), and 0 is D♭4 (just below D4).
+                tur.singer.keySignature = "D chinese";
+                global.keySignatureToMode.mockImplementationOnce(() => ["D", "chinese"]);
+                global.scaleDegreeToPitchMapping.mockReturnValue("Db");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "7" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "Db",
+                    5,
+                    0,
+                    0,
+                    10
+                );
+                global.keySignatureToMode.mockImplementationOnce(() => ["D", "chinese"]);
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "0" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "Db",
+                    4,
+                    0,
+                    0,
+                    10
+                );
+
+                // Degree 7 of C♯ algerian is C5, above C♯4.
+                tur.singer.keySignature = "C# algerian";
+                global.keySignatureToMode.mockImplementationOnce(() => ["C#", "algerian"]);
+                global.scaleDegreeToPitchMapping.mockReturnValue("C");
+                activity.blocks.blockList[20] = { name: "scaledegree2", value: "7" };
+                block.flow(["1", 4], logo, 0, 10);
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    "C",
+                    5,
+                    0,
+                    0,
+                    10
+                );
+
+                // An accidental on the degree keeps the written C's octave: 0𝄪
+                // is C𝄪4, like 0 is C4. ("x" stands in for 𝄪 here, because the
+                // test globals spell a double sharp with the single-sharp sign.)
+                const origDoubleSharp = global.DOUBLESHARP;
+                global.DOUBLESHARP = "x";
+                try {
+                    global.keySignatureToMode.mockImplementationOnce(() => ["C#", "algerian"]);
+                    activity.blocks.blockList[20] = { name: "scaledegree2", value: "0x" };
+                    block.flow(["1", 4], logo, 0, 10);
+                    expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                        "Cx",
+                        4,
+                        0,
+                        0,
+                        10
+                    );
+                } finally {
+                    global.DOUBLESHARP = origDoubleSharp;
+                }
+            } finally {
+                tur.singer.keySignature = origKey;
+                global.scaleDegreeToPitchMapping.mockReturnValue("C");
+            }
+        });
+
+        it("treats a computed number with an accidental as a scale degree", () => {
+            const block = createdBlocks["pitch"];
+            activity.blocks.blockList[10].connections[1] = 20;
+            activity.blocks.blockList[20] = { name: "plus" };
+            global.scaleDegreeToPitchMapping.mockReturnValue("G");
+
+            [
+                ["5#", "G#"],
+                ["5b", "Gb"],
+                ["5n", "G"]
+            ].forEach(([degree, note]) => {
+                block.flow([degree, 4], logo, 0, 10);
+                expect(global.scaleDegreeToPitchMapping).toHaveBeenLastCalledWith(
+                    "C",
+                    5,
+                    expect.anything(),
+                    null
+                );
+                expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                    note,
+                    4,
+                    0,
+                    0,
+                    10
+                );
+            });
         });
 
         it("flow", () => {
@@ -787,6 +1698,12 @@ describe("setupPitchBlocks", () => {
             if (cpBlock instanceof DummyFlowBlock) return;
             cpBlock.flow(["D(+25" + CENTSSYMBOL + ")", 2], logo, 0, 10);
             expect(global.Singer.PitchActions.playPitch).toHaveBeenCalledWith("D", 2, 25, 0, 10);
+
+            cpBlock.flow(["vvC(+0" + CENTSSYMBOL + ")", 4], logo, 0, 11);
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenCalledWith("vvC", 4, 0, 0, 11);
+
+            cpBlock.flow(["^B(+0" + CENTSSYMBOL + ")", 4], logo, 0, 12);
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenCalledWith("^B", 4, 0, 0, 12);
         });
 
         it("pitch numbers >12 are scale degrees (not Hz) when EDO >12", () => {
@@ -804,6 +1721,89 @@ describe("setupPitchBlocks", () => {
 
             // Restore default
             global.getCurrentEDO.mockReturnValue(12);
+        });
+
+        // The octave numbers the pitch the note sounds as: B in octave 4 is B4, so a scale that
+        // spells it C♭ has to write it C♭5. B♯ sounds as C, so its octave is one lower.
+        it.each([
+            ["C♭", 5],
+            ["C𝄫", 5],
+            ["B♯", 3],
+            ["B𝄪", 3],
+            ["B", 4],
+            ["C", 4],
+            ["E♯", 4]
+        ])("plays scale degree spelled %s in octave %i", (note, octave) => {
+            const block = createdBlocks["pitch"];
+            global.nthDegreeToPitch.mockReturnValue([note, 0]);
+
+            block.flow([5, 4], logo, 0, 10);
+
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                note,
+                octave,
+                0,
+                0,
+                10
+            );
+        });
+
+        it("keeps the octave of C♭ outside 12 EDO, where it names its own step", () => {
+            const block = createdBlocks["pitch"];
+            global.getCurrentEDO.mockReturnValue(19);
+            global.nthDegreeToPitch.mockReturnValue(["C♭", 0]);
+
+            block.flow([5, 4], logo, 0, 10);
+
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith(
+                "C♭",
+                4,
+                0,
+                0,
+                10
+            );
+            global.getCurrentEDO.mockReturnValue(12);
+        });
+
+        it("falls back to 392 Hz for non-finite pitch inputs instead of passing nulls on", () => {
+            const block = createdBlocks["pitch"];
+
+            // 392 Hz is G4: make the mock return the real conversion
+            // result for the fallback frequency.
+            global.frequencyToPitch.mockImplementation(() => ["G", 4, 0]);
+
+            // NaN slips past both sides of the old range check
+            // (NaN < A0 and NaN > C8 are both false), so the real
+            // frequencyToPitch(NaN) returns [null, null, null] and the
+            // null note throws inside processPitch (getNote reads
+            // .slice of null; widget paths call note.toLowerCase()).
+            // A NaN pitch is reachable from ordinary math blocks,
+            // e.g. a power block computing (-1) ^ 0.5.
+            block.flow([NaN, 4], logo, 0, 10);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.INVALIDPITCH, 10);
+            expect(global.frequencyToPitch).toHaveBeenCalledWith(392);
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith("G", 4, 0, 0, 10);
+
+            // Clear the mocks so the Infinity assertions verify the
+            // Infinity call itself, not calls left over from the NaN case.
+            jest.clearAllMocks();
+
+            // Infinity takes the same fallback path.
+            block.flow([Infinity, 4], logo, 0, 10);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.INVALIDPITCH, 10);
+            expect(global.frequencyToPitch).toHaveBeenCalledWith(392);
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith("G", 4, 0, 0, 10);
+
+            jest.clearAllMocks();
+
+            // -Infinity satisfies arg0 <= currentEDO, so without the
+            // finiteness check it is misread as a movable solfege scale
+            // degree and plays degree 7 instead of the fallback.
+            block.flow([-Infinity, 4], logo, 0, 10);
+            expect(activity.errorMsg).toHaveBeenCalledWith(global.INVALIDPITCH, 10);
+            expect(global.frequencyToPitch).toHaveBeenCalledWith(392);
+            expect(global.nthDegreeToPitch).not.toHaveBeenCalled();
+            expect(global.Singer.PitchActions.playPitch).toHaveBeenLastCalledWith("G", 4, 0, 0, 10);
         });
     });
 
@@ -1003,6 +2003,30 @@ describe("setupPitchBlocks", () => {
                     expect(activity.errorMsg).toHaveBeenCalled();
                 }
             });
+
+            it("NthModalPitchBlock handles non-finite inputs by reporting INVALIDPITCH and stopping turtle", () => {
+                const block = createdBlocks["nthmodalpitch"];
+                [NaN, Infinity, -Infinity].forEach(val => {
+                    jest.clearAllMocks();
+                    logo.stopTurtle = false;
+                    block.flow([val, 4], logo, 0, 10);
+                    expect(activity.errorMsg).toHaveBeenCalledWith(global.INVALIDPITCH, 10);
+                    expect(logo.stopTurtle).toBe(true);
+                    expect(global.Singer.PitchActions.playNthModalPitch).not.toHaveBeenCalled();
+                });
+            });
+
+            it("ScaleDegreeBlock handles non-finite inputs by reporting INVALIDPITCH and stopping turtle", () => {
+                const block = createdBlocks["scaledegree"];
+                [NaN, Infinity, -Infinity].forEach(val => {
+                    jest.clearAllMocks();
+                    logo.stopTurtle = false;
+                    block.flow([val, 4], logo, 0, 10);
+                    expect(activity.errorMsg).toHaveBeenCalledWith(global.INVALIDPITCH, 10);
+                    expect(logo.stopTurtle).toBe(true);
+                    expect(global.Singer.PitchActions.playNthModalPitch).not.toHaveBeenCalled();
+                });
+            });
         });
 
         describe("Solfege and Note Name Blocks", () => {
@@ -1142,6 +2166,9 @@ describe("setupPitchBlocks", () => {
                     block.arg(logo, 0, 10);
                     expect(logo.statusFields).toContainEqual([10, "pitchinhertz"]);
 
+                    activity.blocks.blockList[10].connections[0] = null;
+                    expect(() => block.arg(logo, 0, 10)).not.toThrow();
+
                     // Test normal case
                     logo.inStatusMatrix = false;
                     turtles.ithTurtle(0).singer.lastNotePlayed = ["C4", 0.5];
@@ -1175,6 +2202,11 @@ describe("setupPitchBlocks", () => {
                     turtles.ithTurtle(0).singer.lastNotePlayed = ["A4", 0.5];
                     result = block.arg(logo, 0, 10);
                     expect(result).toBe("A4");
+
+                    // Test detached currentpitch in status matrix
+                    activity.blocks.blockList[10].connections[0] = null;
+                    expect(() => block.arg(logo, 0, 10)).not.toThrow();
+                    expect(block.arg(logo, 0, 10)).toBe("A4");
                 }
             });
         });
@@ -1246,6 +2278,9 @@ describe("setupPitchBlocks", () => {
                     activity.blocks.blockList[30] = { name: "print" };
                     block.arg(logo, 0, 10);
                     expect(logo.statusFields).toContainEqual([10, "outputtools"]);
+
+                    activity.blocks.blockList[10].connections[0] = null;
+                    expect(() => block.arg(logo, 0, 10)).not.toThrow();
                 }
             });
         });

@@ -59,6 +59,7 @@ const globalActivity = {
 };
 global.globalActivity = globalActivity;
 global.Singer = {
+    resetMasterVolume: jest.fn(),
     RhythmActions: {
         getNoteValue: jest.fn()
     },
@@ -102,6 +103,9 @@ global.Turtle = {
     }
 };
 
+const { isUnsafeObjectKey } = jest.requireActual("../../utils/utils-logic");
+global.isUnsafeObjectKey = isUnsafeObjectKey;
+
 describe("Mouse Class", () => {
     let mouse;
     const mockFlow = jest.fn();
@@ -138,6 +142,97 @@ describe("Mouse Class", () => {
         mouse.run();
         expect(mouse.turtle.doWait).toHaveBeenCalledWith(0);
         expect(mockFlow).toHaveBeenCalledWith(mouse.MB);
+    });
+});
+
+describe("MusicBlocks box methods", () => {
+    let musicBlocks;
+
+    beforeEach(() => {
+        globalActivity.turtles.getTurtleCount.mockReturnValue(1);
+        globalActivity.turtles.getTurtle.mockReturnValue({
+            id: 1,
+            initTurtle: jest.fn(),
+            doWait: jest.fn(),
+            container: { x: 10, y: 20 }
+        });
+        globalActivity.turtles.getIndexOfTurtle.mockReturnValue(0);
+        globalActivity.logo.boxes = {};
+        JSEditor.logConsole.mockClear();
+        const mouse = new Mouse(jest.fn());
+        musicBlocks = new MusicBlocks(mouse);
+    });
+
+    test("setBox stores a value under an ordinary name and getBox reads it back", () => {
+        musicBlocks.setBox("mybox", 42);
+        expect(Object.prototype.hasOwnProperty.call(globalActivity.logo.boxes, "mybox")).toBe(true);
+        expect(musicBlocks.getBox("mybox")).toBe(42);
+    });
+
+    test("setBox refuses __proto__ and does not touch the prototype", () => {
+        musicBlocks.setBox("__proto__", { polluted: true });
+        const boxes = globalActivity.logo.boxes;
+        expect(Object.prototype.hasOwnProperty.call(boxes, "__proto__")).toBe(false);
+        expect(Object.getPrototypeOf(boxes)).toBe(Object.prototype);
+        expect("polluted" in boxes).toBe(false);
+        expect(JSEditor.logConsole).toHaveBeenCalledWith("The box name is reserved.", "maroon");
+        expect(musicBlocks.getBox("__proto__")).toBe(0);
+    });
+
+    test("setBox stores an empty name as an own property and getBox returns a stored 0", () => {
+        musicBlocks.setBox("", 0);
+        const boxes = globalActivity.logo.boxes;
+        expect(Object.prototype.hasOwnProperty.call(boxes, "")).toBe(true);
+        expect(musicBlocks.getBox("")).toBe(0);
+        expect(JSEditor.logConsole).not.toHaveBeenCalled();
+    });
+
+    test("setBox stores toString as an own property and getBox returns the stored value", () => {
+        musicBlocks.setBox("toString", 0);
+        const boxes = globalActivity.logo.boxes;
+        expect(Object.prototype.hasOwnProperty.call(boxes, "toString")).toBe(true);
+        expect(boxes.toString).toBe(0);
+        expect(musicBlocks.getBox("toString")).toBe(0);
+        musicBlocks.setBox("toString", 42);
+        expect(musicBlocks.getBox("toString")).toBe(42);
+    });
+
+    test("setBox refuses constructor and prototype", () => {
+        musicBlocks.setBox("constructor", { polluted: true });
+        musicBlocks.setBox("prototype", { polluted: true });
+        const boxes = globalActivity.logo.boxes;
+        expect(Object.prototype.hasOwnProperty.call(boxes, "constructor")).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(boxes, "prototype")).toBe(false);
+        expect(boxes.constructor).toBe(Object);
+    });
+
+    test("incrementBox refuses __proto__ and does not touch the prototype", () => {
+        musicBlocks.incrementBox("__proto__", 1);
+        const boxes = globalActivity.logo.boxes;
+        expect(Object.prototype.hasOwnProperty.call(boxes, "__proto__")).toBe(false);
+        expect(Object.getPrototypeOf(boxes)).toBe(Object.prototype);
+        expect(JSEditor.logConsole).toHaveBeenCalledWith("The box name is reserved.", "maroon");
+        expect(musicBlocks.getBox("__proto__")).toBe(0);
+    });
+
+    test("incrementBox refuses constructor and prototype", () => {
+        musicBlocks.incrementBox("constructor", 1);
+        musicBlocks.incrementBox("prototype", 1);
+        const boxes = globalActivity.logo.boxes;
+        expect(Object.prototype.hasOwnProperty.call(boxes, "constructor")).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(boxes, "prototype")).toBe(false);
+        expect(boxes.constructor).toBe(Object);
+    });
+
+    test("incrementBox still increments ordinary and inherited names from zero", () => {
+        musicBlocks.incrementBox("counter", 2);
+        musicBlocks.incrementBox("counter", 3);
+        expect(musicBlocks.getBox("counter")).toBe(5);
+        musicBlocks.incrementBox("toString", 4);
+        expect(Object.prototype.hasOwnProperty.call(globalActivity.logo.boxes, "toString")).toBe(
+            true
+        );
+        expect(musicBlocks.getBox("toString")).toBe(4);
     });
 });
 
@@ -193,9 +288,11 @@ describe("MusicBlocks Class", () => {
     });
 
     test("should handle ENDMOUSE and remove mouse from list", async () => {
+        const clearSpy = jest.spyOn(musicBlocks, "clearExecutionTimers");
         Mouse.MouseList = [mouse];
         Mouse.AddedTurtles = [];
         await musicBlocks.ENDMOUSE;
+        expect(clearSpy).toHaveBeenCalled();
         expect(Mouse.MouseList).not.toContain(mouse);
     });
 
@@ -289,7 +386,47 @@ describe("MusicBlocks Class", () => {
             globalActivity.logo.turtleHeaps[musicBlocks.turIndex] = [];
             musicBlocks.setHeapEntry(2, 5);
             expect(globalActivity.logo.turtleHeaps[musicBlocks.turIndex]).toEqual([0, 5]);
+
+            musicBlocks.setHeapEntry(3, "testString");
+            expect(globalActivity.logo.turtleHeaps[musicBlocks.turIndex]).toEqual([
+                0,
+                5,
+                "testString"
+            ]);
         });
+
+        test.each([NaN, Infinity, -Infinity])(
+            "should reject non-finite setHeapEntry index %s without modifying the heap",
+            nonFinite => {
+                JSEditor.logConsole.mockClear();
+                globalActivity.logo.turtleHeaps[musicBlocks.turIndex] = [1, 2, 3];
+                musicBlocks.setHeapEntry(nonFinite, 99);
+                expect(JSEditor.logConsole).toHaveBeenCalledWith(
+                    "Heap index must be a number.",
+                    "maroon"
+                );
+                expect(globalActivity.logo.turtleHeaps[musicBlocks.turIndex]).toEqual([1, 2, 3]);
+                expect(Object.keys(globalActivity.logo.turtleHeaps[musicBlocks.turIndex])).toEqual([
+                    "0",
+                    "1",
+                    "2"
+                ]);
+            }
+        );
+
+        test.each([NaN, Infinity, -Infinity])(
+            "should keep an absent heap absent when setHeapEntry index is %s",
+            nonFinite => {
+                JSEditor.logConsole.mockClear();
+                delete globalActivity.logo.turtleHeaps[musicBlocks.turIndex];
+                musicBlocks.setHeapEntry(nonFinite, 99);
+                expect(JSEditor.logConsole).toHaveBeenCalledWith(
+                    "Heap index must be a number.",
+                    "maroon"
+                );
+                expect(musicBlocks.turIndex in globalActivity.logo.turtleHeaps).toBe(false);
+            }
+        );
 
         test("should push to heap", () => {
             globalActivity.logo.turtleHeaps[musicBlocks.turIndex] = [1];
@@ -438,6 +575,44 @@ describe("MusicBlocks Class", () => {
             await musicBlocks.ENDFLOWCOMMAND;
             expect(globalActivity.stage.dispatchEvent).toHaveBeenCalledWith("second");
             expect(musicBlocks.listeners).toEqual(["first"]);
+        });
+
+        test("should route delayed ENDFLOWCOMMAND through ManagedTimer when available", async () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            const mockTimer = {
+                setTimeout: jest.fn((cb, delay) => {
+                    cb();
+                    return 202;
+                })
+            };
+            globalActivity.logo._timerManager = mockTimer;
+
+            musicBlocks.turtle.waitTime = 200;
+            musicBlocks.listeners = ["signal"];
+
+            await musicBlocks.ENDFLOWCOMMAND;
+
+            expect(mockTimer.setTimeout).toHaveBeenCalledWith(expect.any(Function), 200);
+            expect(globalActivity.stage.dispatchEvent).toHaveBeenCalledWith("signal");
+            expect(musicBlocks.turtle.doWait).toHaveBeenCalledWith(0);
+
+            globalActivity.logo._timerManager = originalTimerManager;
+        });
+
+        test("should fall back to setTimeout for ENDFLOWCOMMAND when timerManager is unavailable", async () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            delete globalActivity.logo._timerManager;
+
+            jest.spyOn(musicBlocks, "_getTimerManager").mockReturnValueOnce(null);
+            const setTimeoutSpy = jest.spyOn(global, "setTimeout");
+
+            musicBlocks.turtle.waitTime = 50;
+            await musicBlocks.ENDFLOWCOMMAND;
+
+            expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 50);
+
+            setTimeoutSpy.mockRestore();
+            globalActivity.logo._timerManager = originalTimerManager;
         });
     });
 
@@ -641,7 +816,136 @@ describe("MusicBlocks Class", () => {
             expect(mockPainterMethod).toHaveBeenCalled();
             expect(result).toBe("painted");
         });
+
+        test("should route delayed command execution through ManagedTimer when available", async () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            const mockTimer = {
+                setTimeout: jest.fn((cb, delay) => {
+                    cb();
+                    return 101;
+                })
+            };
+            globalActivity.logo._timerManager = mockTimer;
+
+            musicBlocks.turtle.waitTime = 300;
+            const callback = jest.fn();
+            await musicBlocks.runCommand("_anonymous", callback);
+
+            expect(mockTimer.setTimeout).toHaveBeenCalledWith(expect.any(Function), 300);
+            expect(callback).toHaveBeenCalled();
+            expect(musicBlocks.turtle.doWait).toHaveBeenCalledWith(0);
+
+            globalActivity.logo._timerManager = originalTimerManager;
+        });
+
+        test("should fall back to setTimeout when timerManager is unavailable", async () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            delete globalActivity.logo._timerManager;
+
+            jest.spyOn(musicBlocks, "_getTimerManager").mockReturnValueOnce(null);
+            const setTimeoutSpy = jest.spyOn(global, "setTimeout");
+
+            musicBlocks.turtle.waitTime = 50;
+            await musicBlocks.runCommand("_anonymous", undefined);
+
+            expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 50);
+
+            setTimeoutSpy.mockRestore();
+            globalActivity.logo._timerManager = originalTimerManager;
+        });
     });
+
+    describe("_setExecutionTimeout", () => {
+        test("should cancel existing _executionTimeout before scheduling a new timeout", () => {
+            const clearSpy = jest.spyOn(musicBlocks, "_clearExecutionTimeout");
+            musicBlocks._executionTimeout = 12345;
+
+            const newId = musicBlocks._setExecutionTimeout(() => {}, 10);
+
+            expect(clearSpy).toHaveBeenCalledWith(12345);
+            musicBlocks._clearExecutionTimeout(newId);
+        });
+    });
+
+    describe("_clearExecutionTimeout", () => {
+        test("should clear timer via ManagedTimer when available and return early if found", () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            const mockTimer = {
+                clearTimeout: jest.fn().mockReturnValue(true)
+            };
+            globalActivity.logo._timerManager = mockTimer;
+            const clearTimeoutSpy = jest.spyOn(global, "clearTimeout");
+
+            musicBlocks._clearExecutionTimeout(999);
+            expect(mockTimer.clearTimeout).toHaveBeenCalledWith(999);
+            expect(clearTimeoutSpy).not.toHaveBeenCalled();
+
+            clearTimeoutSpy.mockRestore();
+            globalActivity.logo._timerManager = originalTimerManager;
+        });
+
+        test("should fall back to global.clearTimeout if ManagedTimer does not find the timer", () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            const mockTimer = {
+                clearTimeout: jest.fn().mockReturnValue(false)
+            };
+            globalActivity.logo._timerManager = mockTimer;
+            const clearTimeoutSpy = jest.spyOn(global, "clearTimeout");
+
+            musicBlocks._clearExecutionTimeout(999);
+            expect(mockTimer.clearTimeout).toHaveBeenCalledWith(999);
+            expect(clearTimeoutSpy).toHaveBeenCalledWith(999);
+
+            clearTimeoutSpy.mockRestore();
+            globalActivity.logo._timerManager = originalTimerManager;
+        });
+
+        test("should clear timer via clearTimeout fallback when timerManager is unavailable", () => {
+            jest.spyOn(musicBlocks, "_getTimerManager").mockReturnValueOnce(null);
+            const clearTimeoutSpy = jest.spyOn(global, "clearTimeout");
+
+            musicBlocks._clearExecutionTimeout(888);
+            expect(clearTimeoutSpy).toHaveBeenCalledWith(888);
+
+            clearTimeoutSpy.mockRestore();
+        });
+
+        test("should do nothing if id is null or undefined", () => {
+            const originalTimerManager = globalActivity.logo._timerManager;
+            const mockTimer = {
+                clearTimeout: jest.fn()
+            };
+            globalActivity.logo._timerManager = mockTimer;
+
+            musicBlocks._clearExecutionTimeout(null);
+            musicBlocks._clearExecutionTimeout(undefined);
+            expect(mockTimer.clearTimeout).not.toHaveBeenCalled();
+
+            globalActivity.logo._timerManager = originalTimerManager;
+        });
+    });
+
+    describe("clearExecutionTimers", () => {
+        test("should clear _executionTimeout and reset it to null", () => {
+            const clearSpy = jest.spyOn(musicBlocks, "_clearExecutionTimeout");
+            musicBlocks._executionTimeout = 777;
+
+            musicBlocks.clearExecutionTimers();
+
+            expect(clearSpy).toHaveBeenCalledWith(777);
+            expect(musicBlocks._executionTimeout).toBeNull();
+        });
+
+        test("should invoke _timerManager.clearAll() when an instance timer manager exists", () => {
+            const mockInstanceTimer = { clearAll: jest.fn() };
+            musicBlocks._timerManager = mockInstanceTimer;
+
+            musicBlocks.clearExecutionTimers();
+
+            expect(mockInstanceTimer.clearAll).toHaveBeenCalled();
+        });
+    });
+
     describe("MusicBlocks.init", () => {
         test("should initialize the API method list and set isRun to true when start is true", () => {
             MusicBlocks.init(true);
@@ -671,6 +975,43 @@ describe("MusicBlocks Class", () => {
             // AddedTurtles is pushed to on every run, so it has to be reset
             // alongside its siblings or it keeps the removed turtles alive.
             expect(Mouse.AddedTurtles).toEqual([]);
+        });
+
+        test("should clear pending execution timers on all active mice when start is false", () => {
+            const mockClearTimers = jest.fn();
+            const mockMouse = { MB: { clearExecutionTimers: mockClearTimers } };
+            Mouse.MouseList = [mockMouse];
+
+            MusicBlocks.init(false);
+
+            expect(mockClearTimers).toHaveBeenCalledTimes(1);
+            expect(Mouse.MouseList).toEqual([]);
+        });
+    });
+
+    describe("MusicBlocks.run", () => {
+        test("should clear pending execution timers on active mice when starting run", () => {
+            const mockClearTimers = jest.fn();
+            const mockMouse = {
+                MB: { clearExecutionTimers: mockClearTimers },
+                turtle: { listeners: {} },
+                run: jest.fn()
+            };
+            Mouse.MouseList = [mockMouse];
+
+            MusicBlocks.run();
+
+            expect(mockClearTimers).toHaveBeenCalledTimes(1);
+            expect(mockMouse.run).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe("ENDMOUSE cleanup", () => {
+        test("does not remove another mouse from Mouse.MouseList when this.mouse is absent", async () => {
+            const otherMouse = { id: "activeMouse" };
+            Mouse.MouseList = [otherMouse];
+            await mouse.MB.ENDMOUSE;
+            expect(Mouse.MouseList).toEqual([otherMouse]);
         });
     });
 });

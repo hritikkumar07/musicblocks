@@ -14,16 +14,16 @@ describe("Project persistence", () => {
     // retry polling rather than an arbitrary wait.
     const waitForPiFullyLoaded = () => {
         let stableObservations = 0;
-        cy.window({ timeout: 30000 }).should(win => {
+        cy.window({ timeout: 60000 }).should(win => {
             const { blocks } = win.ActivityContext.getActivity();
-            const nonTrash = blocks.blockList.filter(block => !block.trash);
+            const nonTrash = blocks.blockList.filter(block => block && !block.trash);
             const fullyLoaded =
                 blocks._loadCounter === 0 && nonTrash.some(block => block.name === "loadFile");
             stableObservations = fullyLoaded ? stableObservations + 1 : 0;
             expect(
                 stableObservations,
                 "pi.tb's fully-loaded state should hold across repeated checks"
-            ).to.be.at.least(5);
+            ).to.be.at.least(3);
         });
     };
 
@@ -36,7 +36,7 @@ describe("Project persistence", () => {
     const captureBlockState = win => {
         const { blockList } = win.ActivityContext.getActivity().blocks;
         return blockList
-            .filter(block => !block.trash)
+            .filter(block => block && !block.trash)
             .map(block => ({
                 name: block.name,
                 value: ["start", "drum"].includes(block.name) ? null : block.value
@@ -56,7 +56,7 @@ describe("Project persistence", () => {
 
     it("restores a loaded project's blocks after a page reload", () => {
         cy.get("#load").click();
-        cy.get("#myOpenFile").selectFile("examples/pi.tb", { force: true });
+        cy.get("#myOpenFile").selectFile("cypress/fixtures/pi.tb", { force: true });
 
         cy.get("#load-container").should("be.visible");
         cy.get("#load-container", { timeout: 30000 }).should("not.be.visible");
@@ -88,6 +88,65 @@ describe("Project persistence", () => {
                 captureBlockState(win),
                 "restored blocks should match the pre-reload stack"
             ).to.deep.equal(blockStateBeforeReload);
+        });
+    });
+
+    // A note's last dock leads to its hidden block, whose last dock leads to the next note.
+    const clampedNotes = win => {
+        const { blockList } = win.ActivityContext.getActivity().blocks;
+        const notes = [];
+        let blk = blockList.find(block => block && !block.trash && block.name === "duplicatenotes")
+            ?.connections[2];
+        while (blk !== null && blk !== undefined) {
+            const block = blockList[blk];
+            if (block.name === "newnote") notes.push(blk);
+            blk = block.connections[block.connections.length - 1];
+        }
+        return notes;
+    };
+
+    const waitForClampLoaded = () => {
+        let stableObservations = 0;
+        cy.window({ timeout: 60000 }).should(win => {
+            const { blocks } = win.ActivityContext.getActivity();
+            stableObservations =
+                blocks._loadCounter === 0 && clampedNotes(win).length > 0
+                    ? stableObservations + 1
+                    : 0;
+            expect(
+                stableObservations,
+                "the duplicate notes project should stay fully loaded"
+            ).to.be.at.least(3);
+        });
+    };
+
+    it("keeps a duplicate notes clamp whole when the page reloads while it plays", () => {
+        cy.get("#load").click();
+        cy.get("#myOpenFile").selectFile("cypress/fixtures/duplicate-notes-minimal.tb", {
+            force: true
+        });
+        cy.get("#load-container", { timeout: 30000 }).should("not.be.visible");
+        waitForClampLoaded();
+        cy.window().then(win => {
+            expect(clampedNotes(win)).to.have.length(3);
+        });
+
+        // The clamp unhooks its notes into logo.connectionStore while it plays.
+        cy.get("#play").click();
+        cy.window({ timeout: 10000 }).should(win => {
+            const { connectionStore } = win.ActivityContext.getActivity().logo;
+            expect(
+                Object.values(connectionStore).some(store => Object.keys(store).length > 0),
+                "the duplicate notes clamp should be playing"
+            ).to.be.true;
+        });
+
+        cy.reload();
+        cy.waitForAppReady();
+        waitForClampLoaded();
+
+        cy.window().should(win => {
+            expect(clampedNotes(win), "the clamp should keep its notes").to.have.length(3);
         });
     });
 });

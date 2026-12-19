@@ -60,6 +60,9 @@ class LanguageBox {
     ja_onclick() {
         this._language = "ja-kanji";
         this.activity.storage.kanaPreference = "kanji";
+        if (typeof window !== "undefined" && typeof window._resetKanaCache === "function") {
+            window._resetKanaCache();
+        }
         this.hide();
     }
 
@@ -70,6 +73,9 @@ class LanguageBox {
     kana_onclick() {
         this._language = "ja-kana";
         this.activity.storage.kanaPreference = "kana";
+        if (typeof window !== "undefined" && typeof window._resetKanaCache === "function") {
+            window._resetKanaCache();
+        }
         this.hide();
     }
 
@@ -203,6 +209,15 @@ class LanguageBox {
      * @public
      * @returns {void}
      */
+    az_onclick() {
+        this._language = "az";
+        this.hide();
+    }
+
+    /**
+     * @public
+     * @returns {void}
+     */
     ayc_onclick() {
         this._language = "ayc";
         this.hide();
@@ -253,20 +268,42 @@ class LanguageBox {
     }
 
     /**
+     * @protected
+     * @returns {void}
+     */
+    _reloadWindow() {
+        window.location.reload();
+    }
+
+    /**
      * @public
      * @returns {void}
      */
     reload() {
         const reloadWindow = () => {
-            window.location.reload();
+            this._reloadWindow();
         };
 
-        if (!this.activity || typeof this.activity.saveLocally !== "function") {
+        if (
+            !this.activity ||
+            (typeof this.activity.saveLocally !== "function" &&
+                typeof this.activity.saveSessionAsync !== "function")
+        ) {
             reloadWindow();
             return;
         }
 
         try {
+            if (typeof this.activity.saveSessionAsync === "function") {
+                this.activity
+                    .saveSessionAsync()
+                    .then(() => reloadWindow())
+                    .catch(error => {
+                        console.error(error);
+                    });
+                return;
+            }
+
             const saveResult = this.activity.saveLocally();
             if (saveResult && typeof saveResult.then === "function") {
                 saveResult
@@ -307,6 +344,7 @@ class LanguageBox {
             ta: "உங்கள் மொழி விருப்பத்தை மாற்ற உலாவியை புதுப்பிக்கவும்.",
             te: "మీ భాష ప్రాధాన్యతను మార్చడానికి మీ బ్రౌజర్‌ని రిఫ్రెష్ చేయండి.",
             tr: "dil tercihinizi değiştirmek için tarayıcınızı yenileyin",
+            az: "dil seçiminizi dəyişmək üçün brauzerinizi yeniləyin",
             ibo: "Mee ka nchọgharị gị gbanwee mmasị asụsụ gị.",
             ar: "حدث المتصفح لتغيير تفضيلات اللغة.",
             he: "רענן את הדפדפן כדי לשנות את העדפת השפה שלך.",
@@ -316,7 +354,15 @@ class LanguageBox {
             gug: "Actualice su navegador para cambiar su preferencia de idioma.",
             ur: "اپنی زبان کی ترجیح کو تبدیل کرنے کے لئے اپنے براؤزر کو تازہ دم کریں۔"
         };
-        if (localStorage.getItem("languagePreference") === this._language) {
+        // Guard against SecurityError when localStorage is restricted or disabled.
+        let savedLanguagePreference = null;
+        try {
+            savedLanguagePreference = localStorage.getItem("languagePreference");
+        } catch (e) {
+            // Fall back to null so language selection still proceeds.
+        }
+
+        if (savedLanguagePreference === this._language) {
             if (this._language.includes("ja")) {
                 this._language = this._language.split("-")[0];
             }
@@ -328,9 +374,18 @@ class LanguageBox {
             }
             this.activity.textMsg(_("Music Blocks is already set to this language."));
         } else {
-            this.activity.storage.languagePreference = this._language;
+            // Guard against SecurityError if activity.storage points to restricted storage.
+            try {
+                this.activity.storage.languagePreference = this._language;
+            } catch (e) {
+                this.activity.textMsg(_("Could not save language preference."));
+                return;
+            }
 
-            if (this._language === "ja" && this.activity.storage.kanaPreference === "kana") {
+            if (
+                (this._language === "ja" || this._language === "ja-kana") &&
+                this.activity.storage.kanaPreference === "kana"
+            ) {
                 this.activity.textMsg(MSGPrefix + MSG["kana"] + MSGSuffix);
             } else {
                 if (this._language.includes("ja")) {

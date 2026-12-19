@@ -14,7 +14,7 @@ const HELP_SVG_DATA_PREFIX = "data:image/svg+xml;base64,";
 
 /* global
 
-   _, docById, getMacroExpansion, HELPCONTENT,
+   _, docById, getMacroExpansion, HELPCONTENT, announceToScreenReader
 */
 /*
      Globals locations
@@ -36,7 +36,7 @@ class HelpWidget {
     /**
      * @param {Activity} activity
      */
-    constructor(activity, useActiveBlock) {
+    constructor(activity, useActiveBlock, customCard, blockHelpName) {
         this.activity = activity;
         this.beginnerBlocks = [];
         this.advancedBlocks = [];
@@ -44,23 +44,47 @@ class HelpWidget {
         this.index = 0;
         this.isOpen = true;
         this._keydownHandler = null;
+        this._usesCustomCard = !!customCard || !!blockHelpName;
+        this._standaloneBlockHelp = false;
+        this._highlightedElement = null;
+        this._tourOpenedAux = false;
+        this._togglingAuxFromTour = false;
+        this._auxToggleBtn = null;
+        this._onManualAuxToggle = () => {
+            if (!this._togglingAuxFromTour) {
+                this._tourOpenedAux = false;
+                this._detachAuxListener();
+            }
+        };
+        this._mobileBoundsActive = false;
 
         const widgetWindow = window.widgetWindows.windowFor(this, "help", "help", false);
         //widgetWindow.getWidgetBody().style.overflowY = "auto";
         // const canvasHeight = docById("myCanvas").getBoundingClientRect().height;
         widgetWindow.getWidgetBody().style.maxHeight = "70vh";
-        this.widgetWindow = widgetWindow;
-        widgetWindow.clear();
+        this._prepareWidgetWindow(widgetWindow);
         widgetWindow.show();
+        this._syncMobileFrameBounds();
+        announceToScreenReader(_("Help opened"));
         widgetWindow.onclose = () => {
             this.isOpen = false;
+            this._clearTourHighlight();
+            if (widgetWindow._helpOwner === this) {
+                widgetWindow._helpOwner = null;
+            }
+            widgetWindow.onresize = null;
             if (this._keydownHandler) {
                 document.removeEventListener("keydown", this._keydownHandler);
                 this._keydownHandler = null;
             }
+            announceToScreenReader(_("Help closed"));
             widgetWindow.destroy();
             // Trigger the hint only if they were on the first page of the tour
-            if (this.index === 0 && typeof this.activity.textMsg === "function") {
+            if (
+                !this._usesCustomCard &&
+                this.index === 0 &&
+                typeof this.activity.textMsg === "function"
+            ) {
                 this.activity.textMsg(
                     _(
                         "Start by dragging a block from the left panel and connect it to the Start block."
@@ -71,12 +95,133 @@ class HelpWidget {
 
         // Position the widget and make it visible.
         this._helpDiv = document.createElement("div");
+        this._helpDiv.className = "help-widget-panel";
 
         // Give the DOM time to create the div.
-        window.requestAnimationFrame(() => this._setup(useActiveBlock, 0));
+        window.requestAnimationFrame(() => {
+            if (!this.isOpen) {
+                return;
+            }
+            if (blockHelpName) {
+                this._showBlockHelp(blockHelpName);
+            } else if (customCard) {
+                this._setupCustomCard(customCard);
+            } else {
+                this._setup(useActiveBlock, 0);
+            }
+        });
 
         // Position center
-        setTimeout(this.widgetWindow.sendToCenter, 50);
+        // Read widgetWindow when the timer fires: the block-help path replaces it first.
+        setTimeout(() => {
+            this.widgetWindow.sendToCenter();
+            this._syncMobileFrameBounds();
+        }, 50);
+    }
+
+    /**
+     * Applies help widget styling classes and mobile bounds synchronization to a WidgetWindow.
+     * @private
+     * @param {WidgetWindow} widgetWindow
+     * @returns {void}
+     */
+    _prepareWidgetWindow(widgetWindow) {
+        const previousOwner = widgetWindow._helpOwner;
+        if (previousOwner && previousOwner !== this) {
+            previousOwner.isOpen = false;
+            if (typeof previousOwner._clearTourHighlight === "function") {
+                previousOwner._clearTourHighlight();
+            }
+            if (previousOwner._keydownHandler) {
+                document.removeEventListener("keydown", previousOwner._keydownHandler);
+                previousOwner._keydownHandler = null;
+            }
+        }
+        widgetWindow._helpOwner = this;
+        this.widgetWindow = widgetWindow;
+        widgetWindow.clear();
+        widgetWindow.getWidgetFrame().classList.add("help-widget-frame");
+        widgetWindow.getWidgetBody().classList.add("help-widget-body");
+        widgetWindow.onresize = () => this._syncMobileFrameBounds();
+    }
+
+    /**
+     * Keeps the mobile help frame positioned below the toolbar and bounded to the remaining viewport height.
+     * @private
+     * @returns {void}
+     */
+    _syncMobileFrameBounds() {
+        if (this.isOpen === false) {
+            return;
+        }
+        const frame = this.widgetWindow?.getWidgetFrame?.();
+        if (!frame || !frame.style) {
+            return;
+        }
+        const isMobile =
+            typeof window !== "undefined" &&
+            typeof window.innerWidth === "number" &&
+            window.innerWidth > 0 &&
+            window.innerWidth <= 600;
+        if (!isMobile) {
+            frame.style.removeProperty("--help-toolbar-bottom");
+            if (this._mobileBoundsActive) {
+                this._mobileBoundsActive = false;
+                if (!this.widgetWindow?._maximized) {
+                    if (!frame.style.minWidth || frame.style.minWidth === "0px") {
+                        frame.style.minWidth = "470px";
+                    }
+                    const fRect = frame.getBoundingClientRect?.();
+                    if (
+                        typeof this.widgetWindow?.setPosition === "function" &&
+                        typeof window.innerHeight === "number" &&
+                        window.innerHeight > 0 &&
+                        fRect &&
+                        fRect.width > 0 &&
+                        fRect.height > 0
+                    ) {
+                        const navHeight = document.querySelector("nav")?.offsetHeight ?? 64;
+                        this.widgetWindow.setPosition(
+                            Math.max(0, (window.innerWidth - fRect.width) / 2),
+                            (window.innerHeight - fRect.height + navHeight) / 2
+                        );
+                    } else {
+                        this.widgetWindow?.sendToCenter?.();
+                    }
+                }
+            }
+            return;
+        }
+        const rawBottom =
+            typeof window.widgetWindows?._getToolbarBottom === "function"
+                ? window.widgetWindows._getToolbarBottom()
+                : 64;
+        const toolbarBottom = Number.isFinite(rawBottom) && rawBottom >= 0 ? rawBottom : 64;
+        frame.style.setProperty("--help-toolbar-bottom", `${toolbarBottom}px`);
+        frame.style.top = `${toolbarBottom}px`;
+        this._mobileBoundsActive = true;
+    }
+
+    /**
+     * Open a standalone help card without adding a page to the main help tour.
+     *
+     * @param {Activity} activity
+     * @param {Object} card
+     * @returns {HelpWidget}
+     */
+    static showCard(activity, card) {
+        return new HelpWidget(activity, false, card);
+    }
+
+    /**
+     * Open the existing block help for a specific block without changing the main tour.
+     *
+     * @param {Activity} activity
+     * @param {string} blockName
+     * @returns {HelpWidget}
+     */
+    static showBlockHelp(activity, blockName) {
+        return new HelpWidget(activity, false, null, blockName);
     }
 
     /**
@@ -85,6 +230,9 @@ class HelpWidget {
      * @returns {void}
      */
     _setup(useActiveBlock, page) {
+        if (!this.isOpen || !this.widgetWindow || !this.widgetWindow.getWidgetBody()) {
+            return;
+        }
         // Which help page are we on?
 
         this._helpDiv.style.width = 100 + "%";
@@ -148,17 +296,7 @@ class HelpWidget {
             leftArrow.setAttribute("title", _("Previous"));
             leftArrow.setAttribute("aria-label", _("Previous"));
 
-            if (this._keydownHandler) {
-                document.removeEventListener("keydown", this._keydownHandler);
-            }
-            this._keydownHandler = event => {
-                if (event.key === "ArrowLeft") {
-                    leftArrow.click();
-                } else if (event.key === "ArrowRight") {
-                    rightArrow.click();
-                }
-            };
-            document.addEventListener("keydown", this._keydownHandler);
+            this._setupKeyHandler(leftArrow, rightArrow);
 
             let cell = docById("left-arrow");
             if (page === 0) {
@@ -198,11 +336,7 @@ class HelpWidget {
                 const label =
                     this.activity.blocks.blockList[this.activity.blocks.activeBlock].protoblock
                         .staticLabels[0];
-                if (page === 0) {
-                    this.widgetWindow.updateTitle(_("Take a tour"));
-                } else {
-                    this.widgetWindow.updateTitle(HELPCONTENT[page][0]);
-                }
+                this.widgetWindow.updateTitle(_(label));
             }
 
             rightArrow = document.getElementById("right-arrow");
@@ -220,29 +354,13 @@ class HelpWidget {
 
         if (!useActiveBlock) {
             // display help menu
-            docById("helpBodyDiv").style.height = "325px";
-            docById("helpBodyDiv").style.width = "345px";
+            docById("helpBodyDiv").style.minHeight = "325px";
+            docById("helpBodyDiv").style.maxWidth = "345px";
             this._showPage(page);
         } else {
             // display help for this block
             if (this.activity.blocks.activeBlock.name !== null) {
                 const name = this.activity.blocks.blockList[this.activity.blocks.activeBlock].name;
-
-                const advIcon = `<a class="tooltipped"
-                        data-toggle="tooltip"
-                        title="This block is only available in advance mode"
-                        data-position="bottom">
-                      <i id="advIconText" class="material-icons md-48">star</i>
-                     </a>
-                    `;
-
-                const findIcon = `<a class="tooltipped"
-                        data-toggle="tooltip"
-                        title="Show Palette containing the block"
-                        data-position="bottom">
-                      <i style="margin-right: 10px" id="findIcon" class="material-icons md-48">search</i>
-                    </a>
-                    `;
 
                 // Create a new container which conatains all the icons. IT will be appnded to the helpBodyDiv
                 const iconsContainer = document.createElement("div");
@@ -275,49 +393,26 @@ class HelpWidget {
 
                 if (message) {
                     const helpBody = docById("helpBodyDiv");
-                    helpBody.style.height = "70vh";
+                    helpBody.classList.add("help-block-card");
+                    helpBody.style.removeProperty("height");
 
                     const bodyFragment = document.createDocumentFragment();
                     if (message.length > 1) {
-                        let path = message[1];
-                        // We need to add a case here whenever we add
-                        // help artwort support for a new language.
-                        // e.g., documentation-es
-                        let language = localStorage.languagePreference;
-                        if (language === undefined) {
-                            language = navigator.language;
-                        }
-
-                        switch (language) {
-                            case "ja":
-                                if (localStorage.kanaPreference === "kana") {
-                                    path = path + "-kana";
-                                } else {
-                                    path = path + "-ja";
-                                }
-                                break;
-                            case "es":
-                                path = path + "-es";
-                                break;
-                            case "pt":
-                                path = path + "-pt";
-                                break;
-                            default:
-                                break;
-                        }
-
-                        // body = body + '<p><img src="' + path + "/" + name + '_block.svg"></p>';
-                        const imageSrc = `Docs/${path}/${name}_block.svg`;
-                        const p = document.createElement("p");
-                        p.style.width = "100%";
-                        const img = document.createElement("img");
-                        img.style.maxWidth = "100%";
-                        img.src = imageSrc;
-                        p.append(img);
-                        bodyFragment.append(p);
+                        bodyFragment.append(
+                            this._makeBlockImageFigure(
+                                message[1],
+                                name,
+                                this._blockImageAlt(
+                                    this.activity.blocks.blockList[this.activity.blocks.activeBlock]
+                                        .protoblock,
+                                    name
+                                )
+                            )
+                        );
                     }
 
                     const messageParagraph = document.createElement("p");
+                    messageParagraph.classList.add("message");
                     const messageParts = message[0].split(/<br\s*\/?>/i);
                     messageParts.forEach((part, index) => {
                         messageParagraph.append(document.createTextNode(part));
@@ -327,8 +422,6 @@ class HelpWidget {
                     });
                     bodyFragment.append(messageParagraph);
 
-                    const loadButtonHTML =
-                        '<i style="margin-right: 10px" id="loadButton" data-toggle="tooltip" title="Load this block" class="material-icons md-48">get_app</i>';
                     const loadButton = document.createElement("i");
                     loadButton.id = "loadButton";
                     loadButton.className = "material-icons md-48";
@@ -419,6 +512,79 @@ class HelpWidget {
     }
 
     /**
+     * Set up keyboard event handling for tour page navigation
+     * @private
+     * @param {HTMLElement} leftArrow
+     * @param {HTMLElement} rightArrow
+     * @returns {void}
+     */
+    _setupKeyHandler(leftArrow, rightArrow) {
+        if (this._keydownHandler) {
+            document.removeEventListener("keydown", this._keydownHandler);
+            this._keydownHandler = null;
+        }
+
+        if (this._standaloneBlockHelp) {
+            return;
+        }
+
+        const handleButtonKey = event => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                event.currentTarget.click();
+            }
+        };
+
+        if (leftArrow) {
+            leftArrow.onkeydown = handleButtonKey;
+        }
+        if (rightArrow) {
+            rightArrow.onkeydown = handleButtonKey;
+        }
+
+        this._keydownHandler = event => {
+            if (
+                typeof window === "undefined" ||
+                !window.widgetWindows ||
+                window.widgetWindows.focused !== this.widgetWindow
+            ) {
+                return;
+            }
+
+            const activeElement = document.activeElement;
+            if (
+                activeElement &&
+                (activeElement.tagName === "INPUT" ||
+                    activeElement.tagName === "TEXTAREA" ||
+                    activeElement.tagName === "SELECT" ||
+                    activeElement.isContentEditable ||
+                    activeElement.getAttribute("contenteditable") === "true")
+            ) {
+                return;
+            }
+
+            if (
+                this.activity &&
+                this.activity.blocks &&
+                this.activity.blocks.activeBlock !== null &&
+                this.activity.blocks.activeBlock !== undefined
+            ) {
+                return;
+            }
+
+            if (event.key === "ArrowLeft" && leftArrow) {
+                event.preventDefault();
+                leftArrow.click();
+            } else if (event.key === "ArrowRight" && rightArrow) {
+                event.preventDefault();
+                rightArrow.click();
+            }
+        };
+
+        document.addEventListener("keydown", this._keydownHandler);
+    }
+
+    /**
      * @private
      * @param {number} page
      * @returns {void}
@@ -431,10 +597,18 @@ class HelpWidget {
         const rightArrow = docById("right-arrow");
         const leftArrow = docById("left-arrow");
         const title = HELPCONTENT[page][0];
-        const imageSrc = HELPCONTENT[page][2];
+        // An entry may give a function when its icon depends on state that is
+        // not known while the help content is built, such as the current theme.
+        const image = HELPCONTENT[page][2];
+        const imageSrc = typeof image === "function" ? image() : image;
 
         rightArrow.classList.toggle("disabled", page === HELPCONTENT.length - 1);
+        rightArrow.setAttribute(
+            "aria-disabled",
+            page === HELPCONTENT.length - 1 ? "true" : "false"
+        );
         leftArrow.classList.toggle("disabled", page === 0);
+        leftArrow.setAttribute("aria-disabled", page === 0 ? "true" : "false");
 
         // Previous HTML content is removed, and new one is generated.
         const bodyFragment = document.createDocumentFragment();
@@ -462,7 +636,7 @@ class HelpWidget {
 
         const heading = document.createElement("h1");
         heading.classList.add("heading");
-        heading.textContent = HELPCONTENT[page][0];
+        heading.textContent = title;
         bodyFragment.append(heading);
 
         const description = document.createElement("p");
@@ -532,10 +706,196 @@ class HelpWidget {
             };
         }
 
-        helpBody.style.color = "#505050";
         helpBody.append(bodyFragment);
+        this._highlightTourTarget(title, HELPCONTENT[page][1]);
 
         this.widgetWindow.takeFocus();
+    }
+
+    /**
+     * @private
+     * @param {Object} card
+     * @returns {void}
+     */
+    _setupCustomCard(card) {
+        this._clearTourHighlight();
+        this._helpDiv.style.width = 100 + "%";
+        this._helpDiv.replaceChildren(
+            (() => {
+                const fragment = document.createDocumentFragment();
+                const rightArrow = document.createElement("div");
+                rightArrow.id = "right-arrow";
+                rightArrow.style.display = "none";
+
+                const leftArrow = document.createElement("div");
+                leftArrow.id = "left-arrow";
+                leftArrow.style.display = "none";
+
+                const helpButtonsDiv = document.createElement("div");
+                helpButtonsDiv.id = "helpButtonsDiv";
+                helpButtonsDiv.tabIndex = -1;
+
+                const helpScrollWrapper = document.createElement("div");
+                helpScrollWrapper.id = "helpScrollWrapper";
+
+                const helpBodyDiv = document.createElement("div");
+                helpBodyDiv.id = "helpBodyDiv";
+                helpBodyDiv.tabIndex = -1;
+
+                helpScrollWrapper.append(helpBodyDiv);
+                fragment.append(rightArrow, leftArrow, helpButtonsDiv, helpScrollWrapper);
+                return fragment;
+            })()
+        );
+        this.widgetWindow.getWidgetBody().append(this._helpDiv);
+        this.widgetWindow.updateTitle(card.title || _("Help"));
+
+        const front = {
+            heading: card.heading || card.title || _("Try this"),
+            description: card.description || "",
+            label: card.backLabel || _("What does this mean in music?")
+        };
+        const back = {
+            heading: card.musicHeading || _("What it means in music"),
+            description: card.musicDescription || "",
+            label: card.frontLabel || _("How do I do it?")
+        };
+        const canFlip = !card.singlePage && !!card.musicDescription;
+        let showingBack = false;
+
+        const renderSide = side => {
+            const helpBody = docById("helpBodyDiv");
+            helpBody.replaceChildren();
+            const heading =
+                side.heading && side.heading !== card.title ? document.createElement("h1") : null;
+            if (heading) {
+                heading.classList.add("heading");
+                heading.textContent = side.heading;
+            }
+
+            const description = document.createElement("p");
+            description.classList.add("description");
+            String(side.description)
+                .split(/<br\s*\/?>/i)
+                .forEach((part, index, parts) => {
+                    description.append(document.createTextNode(part));
+                    if (index < parts.length - 1) {
+                        description.append(document.createElement("br"));
+                    }
+                });
+
+            if (heading) {
+                helpBody.append(heading);
+            }
+            helpBody.append(description);
+            if (canFlip) {
+                const flipButton = document.createElement("button");
+                flipButton.type = "button";
+                flipButton.className = "help-card-action";
+                flipButton.textContent = side.label;
+                flipButton.onclick = () => {
+                    showingBack = !showingBack;
+                    renderSide(showingBack ? back : front);
+                };
+                helpBody.append(flipButton);
+            }
+            this.widgetWindow.takeFocus();
+        };
+
+        renderSide(front);
+    }
+
+    /**
+     * @private
+     * @param {string} blockName
+     * @returns {void}
+     */
+    _showBlockHelp(blockName) {
+        this._clearTourHighlight();
+        const block = this.activity.blocks.protoBlockDict[blockName];
+        if (!block) return;
+        this._standaloneBlockHelp = true;
+        this.appendedBlockList = [blockName];
+        this.index = 0;
+        this._blockHelp(block);
+    }
+
+    /**
+     * Folder of block help artwork for the current language, e.g.
+     * "documentation-es". Languages without their own artwork use the
+     * folder from the help string.
+     * @private
+     * @param {string} path - folder from the help string, e.g. "documentation"
+     * @returns {string}
+     */
+    _localizedHelpPath(path) {
+        // We need to add a case here whenever we add help artwork
+        // support for a new language.
+        let language = localStorage.languagePreference;
+        if (language === undefined) {
+            // The browser gives a regional locale such as "pt-BR" or "ja-JP".
+            language = (navigator.language || "").split("-")[0];
+        }
+
+        switch (language) {
+            case "ja":
+                return localStorage.kanaPreference === "kana" ? path + "-kana" : path + "-ja";
+            case "es":
+                return path + "-es";
+            case "pt":
+                return path + "-pt";
+            case "he":
+                return path + "-he";
+            default:
+                return path;
+        }
+    }
+
+    /**
+     * Figure with the help artwork of a block. Not every language has
+     * artwork for every block, so a missing localized image falls back to
+     * the one in the help string's folder, and the figure is removed if
+     * that is missing too, instead of showing a broken image.
+     * @private
+     * @param {string} path - folder from the help string, e.g. "documentation"
+     * @param {string} name - block name
+     * @param {string} [alt] - alt text for the image
+     * @returns {HTMLElement}
+     */
+    _makeBlockImageFigure(path, name, alt) {
+        const figure = document.createElement("figure");
+        figure.classList.add("blockImage-wrapper");
+        const img = document.createElement("img");
+        img.classList.add("blockImage");
+        if (alt) img.alt = alt;
+
+        const defaultSrc = `Docs/${path}/${name}_block.svg`;
+        const localizedSrc = `Docs/${this._localizedHelpPath(path)}/${name}_block.svg`;
+        img.onerror = () => {
+            if (img.getAttribute("src") !== defaultSrc) {
+                img.src = defaultSrc;
+            } else {
+                img.onerror = null;
+                figure.remove();
+            }
+        };
+        img.src = localizedSrc;
+
+        figure.append(img);
+        return figure;
+    }
+
+    /**
+     * Alt text for a block's help image: the block label, as shown in the
+     * help window title, or the block name for blocks without a label.
+     * @private
+     * @param {Object} protoblock
+     * @param {string} name - block name
+     * @returns {string}
+     */
+    _blockImageAlt(protoblock, name) {
+        const label = protoblock && protoblock.staticLabels && protoblock.staticLabels[0];
+        return label ? _(label) : name;
     }
 
     /**
@@ -555,6 +915,253 @@ class HelpWidget {
     }
 
     /**
+     * Checks whether a candidate element is currently rendered in the layout.
+     * @private
+     * @param {HTMLElement|null} el
+     * @returns {boolean}
+     */
+    _isElementVisible(el) {
+        if (!el || !el.style) return false;
+        return el.style.display !== "none" && el.style.visibility !== "hidden";
+    }
+
+    /**
+     * Returns the first visible element from candidates, falling back to the
+     * first existing element if none is marked visible.
+     * @private
+     * @param {...(HTMLElement|null|undefined)} candidates
+     * @returns {HTMLElement|null}
+     */
+    _pickVisibleElement(...candidates) {
+        const existing = candidates.filter(Boolean);
+        if (existing.length === 0) return null;
+        return existing.find(el => this._isElementVisible(el)) || existing[0];
+    }
+
+    /**
+     * Looks up a DOM element by id via docById when available.
+     * @private
+     * @param {string} id
+     * @returns {HTMLElement|null}
+     */
+    _byId(id) {
+        return typeof docById === "function" ? docById(id) : document.getElementById(id);
+    }
+
+    /**
+     * Resolves the UI control corresponding to a Take a Tour slide title.
+     * @private
+     * @param {string} title
+     * @param {string} [description]
+     * @returns {HTMLElement|null}
+     */
+    _resolveTourTarget(title, description) {
+        const byId = id => this._byId(id);
+        const activity = this.activity;
+        const turtles = activity && activity.turtles;
+        const saveSelector = () =>
+            this._pickVisibleElement(byId("saveButton"), byId("saveButtonAdvanced"));
+
+        // Some locales (e.g. French "Enregistrer", Thai) translate Record and Save identically.
+        if (
+            title === _("Record") &&
+            title === _("Save") &&
+            description &&
+            description !== _("Record your project as video.")
+        ) {
+            return saveSelector();
+        }
+
+        switch (title) {
+            case _("Play"):
+                return byId("play");
+            case _("Stop"):
+                return byId("stop");
+            case _("Record"):
+                return byId("record");
+            case _("Toggle Fullscreen"):
+                return byId("FullScreen");
+            case _("New project"):
+                return byId("newFile");
+            case _("Load project from file"):
+                return byId("load");
+            case _("Save"):
+            case _("Save project"):
+                return saveSelector();
+            case _("Load samples from server"):
+                return this._pickVisibleElement(byId("planetIcon"), byId("planetIconDisabled"));
+            case _("Expand/collapse option toolbar"):
+                return byId("toggleAuxBtn");
+            case _("Help"):
+                return byId("helpIcon");
+            case _("Run slowly"):
+                return byId("runSlowlyIcon");
+            case _("Run step by step"):
+                return byId("runStepByStepIcon");
+            case _("Display statistics"):
+                return byId("displayStatsIcon");
+            case _("Load plugin"):
+                return byId("loadPluginIcon");
+            case _("Delete plugin"):
+                return byId("delPluginIcon");
+            case _("Enable scrolling"):
+                return this._pickVisibleElement(
+                    byId("enableHorizScrollIcon"),
+                    byId("disableHorizScrollIcon")
+                );
+            case _("Change theme"):
+                return byId("themeSelectIcon");
+            case _("Merge with current project"):
+                return byId("mergeWithCurrentIcon");
+            case _("Wrap Turtle"):
+                return byId("wrapTurtle");
+            case _("Set Pitch Preview"):
+                return byId("chooseKeyIcon");
+            case _("JavaScript Editor"):
+                return byId("toggleJavaScriptIcon");
+            case _("Restore"):
+                return byId("restoreIcon");
+            case _("Switch mode"):
+                return this._pickVisibleElement(byId("advancedMode"), byId("beginnerMode"));
+            case _("Select language"):
+                return byId("languageSelectIcon");
+            case _("Palette buttons"):
+                return byId("palette");
+            case _("Grid"):
+                return (turtles && turtles.gridButton) || null;
+            case _("Clear"):
+                return (turtles && turtles._clearButton) || null;
+            case _("Collapse"):
+                return (turtles && turtles._collapseButton) || null;
+            case _("Home"):
+                return (activity && activity.homeButtonContainer) || null;
+            case _("Show/hide blocks"):
+                return (activity && activity.hideBlocksContainer) || null;
+            case _("Expand/collapse blocks"):
+                return (activity && activity.collapseBlocksContainer) || null;
+            case _("Decrease block size"):
+                return (activity && activity.smallerContainer) || null;
+            case _("Increase block size"):
+                return (activity && activity.largerContainer) || null;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Detaches the manual-click listener from #toggleAuxBtn if attached.
+     * @private
+     * @returns {void}
+     */
+    _detachAuxListener() {
+        if (this._auxToggleBtn) {
+            this._auxToggleBtn.removeEventListener("click", this._onManualAuxToggle);
+            this._auxToggleBtn = null;
+        }
+    }
+
+    /**
+     * Returns true if the Set Pitch Preview panel or its wheel is currently open,
+     * so closing the tour does not abort an in-progress pitch-preview selection.
+     * @private
+     * @returns {boolean}
+     */
+    _isPitchPreviewOpen() {
+        const chooseKeyDiv = this._byId("chooseKeyDiv");
+        const movable = this._byId("movable");
+        return (
+            (chooseKeyDiv && chooseKeyDiv.style.display === "block") ||
+            (movable && movable.style.display === "block")
+        );
+    }
+
+    /**
+     * Toggles the auxiliary toolbar without stealing keyboard focus or leaving
+     * a focus ring on #toggleAuxBtn.
+     * @private
+     * @param {HTMLElement} toggleAuxBtn
+     * @returns {void}
+     */
+    _toggleAuxToolbarSilently(toggleAuxBtn) {
+        const previousActive = document.activeElement;
+        this._togglingAuxFromTour = true;
+        try {
+            toggleAuxBtn.click();
+        } finally {
+            this._togglingAuxFromTour = false;
+        }
+        toggleAuxBtn.classList.remove("toolbar-btn-focused");
+        if (
+            previousActive &&
+            previousActive !== toggleAuxBtn &&
+            typeof previousActive.focus === "function" &&
+            document.contains(previousActive)
+        ) {
+            previousActive.focus({ preventScroll: true });
+        }
+    }
+
+    /**
+     * Clears any active tour element highlight and optionally collapses the
+     * auxiliary toolbar if the tour temporarily opened it.
+     * @private
+     * @param {boolean} [restoreAux=true]
+     * @returns {void}
+     */
+    _clearTourHighlight(restoreAux = true) {
+        if (this._highlightedElement) {
+            this._highlightedElement.classList.remove("help-tour-highlighted");
+            this._highlightedElement = null;
+        }
+        if (restoreAux && this._tourOpenedAux) {
+            const auxToolbar = this._byId("aux-toolbar");
+            const toggleAuxBtn = this._byId("toggleAuxBtn");
+            if (
+                !this._isPitchPreviewOpen() &&
+                auxToolbar &&
+                auxToolbar.style.display === "block" &&
+                toggleAuxBtn &&
+                typeof toggleAuxBtn.click === "function"
+            ) {
+                this._toggleAuxToolbarSilently(toggleAuxBtn);
+            }
+            this._tourOpenedAux = false;
+            this._detachAuxListener();
+        }
+    }
+
+    /**
+     * Highlights the UI element associated with the active Take a Tour slide.
+     * Automatically expands the auxiliary toolbar while viewing controls inside it.
+     * @private
+     * @param {string} title
+     * @param {string} [description]
+     * @returns {void}
+     */
+    _highlightTourTarget(title, description) {
+        const target = this._resolveTourTarget(title, description);
+        const auxToolbar = this._byId("aux-toolbar");
+        const needsAuxToolbar = !!(target && auxToolbar && auxToolbar.contains(target));
+
+        this._clearTourHighlight(!needsAuxToolbar);
+        if (!target) return;
+
+        if (needsAuxToolbar && auxToolbar.style.display !== "block") {
+            const toggleAuxBtn = this._byId("toggleAuxBtn");
+            if (toggleAuxBtn && typeof toggleAuxBtn.click === "function") {
+                this._toggleAuxToolbarSilently(toggleAuxBtn);
+                this._tourOpenedAux = true;
+                this._detachAuxListener();
+                toggleAuxBtn.addEventListener("click", this._onManualAuxToggle);
+                this._auxToggleBtn = toggleAuxBtn;
+            }
+        }
+
+        target.classList.add("help-tour-highlighted");
+        this._highlightedElement = target;
+    }
+
+    /**
      * @private
      * @param {string} title
      * @returns {boolean}
@@ -568,43 +1175,46 @@ class HelpWidget {
     }
 
     /**
+     * Normalizes semi-transparent SVG icons (originally designed at 0.4 opacity
+     * for toolbar button templates) to full strength (opacity 1.0) for tour display.
+     *
      * @private
      * @param {string} src
      * @returns {string}
      */
     _getHighContrastHelpIconSrc(src) {
-        if (
-            !document.body.classList.contains("highcontrast") ||
-            !src.startsWith(HELP_SVG_DATA_PREFIX)
-        ) {
+        if (!src || !src.startsWith(HELP_SVG_DATA_PREFIX)) {
             return src;
         }
 
         try {
             const svg = this._decodeSvgData(src.slice(HELP_SVG_DATA_PREFIX.length));
-            const highContrastSvg = svg
+            const normalizedSvg = svg
                 .replace(/fill-opacity\s*:\s*0\.[0-9]+/g, "fill-opacity:1")
                 .replace(/stroke-opacity\s*:\s*0\.[0-9]+/g, "stroke-opacity:1")
                 .replace(/opacity\s*:\s*0\.[0-9]+/g, "opacity:1")
                 .replace(/fill-opacity="0\.[0-9]+"/g, 'fill-opacity="1"')
                 .replace(/stroke-opacity="0\.[0-9]+"/g, 'stroke-opacity="1"')
                 .replace(/opacity="0\.[0-9]+"/g, 'opacity="1"');
-            return HELP_SVG_DATA_PREFIX + this._encodeSvgData(highContrastSvg);
+            return HELP_SVG_DATA_PREFIX + this._encodeSvgData(normalizedSvg);
         } catch (e) {
             return src;
         }
     }
 
     /**
+     * Determines whether an SVG icon should receive the white filter for dark or
+     * high contrast backgrounds, preserving icons that already have visible white details.
+     *
      * @private
      * @param {string} src
      * @returns {boolean}
      */
     _usesHighContrastWhiteFilter(src) {
-        if (
-            !document.body.classList.contains("highcontrast") ||
-            !src.startsWith(HELP_SVG_DATA_PREFIX)
-        ) {
+        const isDarkOrHighContrast =
+            document.body.classList.contains("highcontrast") ||
+            document.body.classList.contains("dark");
+        if (!isDarkOrHighContrast || !src || !src.startsWith(HELP_SVG_DATA_PREFIX)) {
             return false;
         }
 
@@ -658,6 +1268,7 @@ class HelpWidget {
      * @returns {void}
      */
     _prepareBlockList() {
+        this._clearTourHighlight();
         for (const key in this.activity.blocks.protoBlockDict) {
             if (
                 this.activity.blocks.protoBlockDict[key].beginnerModeBlock === true &&
@@ -696,12 +1307,12 @@ class HelpWidget {
     _blockHelp(block) {
         if (!block) return;
         const widgetWindow = window.widgetWindows.windowFor(this, "help", "help");
-        this.widgetWindow = widgetWindow;
-        widgetWindow.clear();
+        this._prepareWidgetWindow(widgetWindow);
+        this._syncMobileFrameBounds();
         this._helpDiv = document.createElement("div");
+        this._helpDiv.className = "help-widget-panel";
 
         //this._helpDiv.style.width = "500px";
-        this._helpDiv.style.height = "70vh";
         // this._helpDiv.style.backgroundColor = "#e8e8e8";
 
         this._helpDiv.replaceChildren(
@@ -744,22 +1355,21 @@ class HelpWidget {
         const rightArrow = docById("right-arrow");
         const leftArrow = docById("left-arrow");
 
-        if (this._keydownHandler) {
-            document.removeEventListener("keydown", this._keydownHandler);
-        }
-        this._keydownHandler = event => {
-            if (event.key === "ArrowLeft") {
-                leftArrow.click();
-            } else if (event.key === "ArrowRight") {
-                rightArrow.click();
-            }
-        };
-        document.addEventListener("keydown", this._keydownHandler);
+        this._setupKeyHandler(leftArrow, rightArrow);
 
-        if (this.index === this.appendedBlockList.length - 1) {
+        if (this._standaloneBlockHelp) {
+            rightArrow.style.display = "none";
+            rightArrow.classList.remove("hover");
+            leftArrow.style.display = "none";
+            leftArrow.classList.remove("hover");
+        } else if (this.index === this.appendedBlockList.length - 1) {
             rightArrow.classList.add("disabled");
+            rightArrow.setAttribute("aria-disabled", "true");
+        } else {
+            rightArrow.setAttribute("aria-disabled", "false");
         }
         cell.onclick = () => {
+            if (this._standaloneBlockHelp) return;
             if (this.index !== this.appendedBlockList.length - 1) {
                 this.index += 1;
             }
@@ -771,11 +1381,13 @@ class HelpWidget {
         cell = docById("left-arrow");
 
         cell.onclick = () => {
+            if (this._standaloneBlockHelp) return;
             if (this.index === 0) {
                 const widgetWindow = window.widgetWindows.windowFor(this, "help", "help");
-                this.widgetWindow = widgetWindow;
-                widgetWindow.clear();
+                this._prepareWidgetWindow(widgetWindow);
+                this._syncMobileFrameBounds();
                 this._helpDiv = document.createElement("div");
+                this._helpDiv.className = "help-widget-panel";
                 this._setup(false, HELPCONTENT.length - 1);
             } else {
                 this.index -= 1;
@@ -811,46 +1423,19 @@ class HelpWidget {
             const message = block.helpString;
 
             const helpBody = docById("helpBodyDiv");
-            helpBody.style.height = "70vh";
+            helpBody.classList.add("help-block-card");
+            helpBody.style.removeProperty("height");
             // helpBody.style.backgroundColor = "#e8e8e8";
             if (message) {
                 const bodyFragment = document.createDocumentFragment();
                 if (message.length > 1) {
-                    let path = message[1];
-                    // We need to add a case here whenever we add
-                    // help artwort support for a new language.
-                    // e.g., documentation-es
-                    let language = localStorage.languagePreference;
-                    if (language === undefined) {
-                        language = navigator.language;
-                    }
-
-                    switch (language) {
-                        case "ja":
-                            if (localStorage.kanaPreference === "kana") {
-                                path = path + "-kana";
-                            } else {
-                                path = path + "-ja";
-                            }
-                            break;
-                        case "es":
-                            path = path + "-es";
-                            break;
-                        case "pt":
-                            path = path + "-pt";
-                            break;
-                        default:
-                            break;
-                    }
-
-                    const imageSrc = `Docs/documentation/${name}_block.svg`;
-                    const figure = document.createElement("figure");
-                    figure.classList.add("blockImage-wrapper");
-                    const img = document.createElement("img");
-                    img.classList.add("blockImage");
-                    img.src = imageSrc;
-                    figure.append(img);
-                    bodyFragment.append(figure);
+                    bodyFragment.append(
+                        this._makeBlockImageFigure(
+                            message[1],
+                            name,
+                            this._blockImageAlt(block, name)
+                        )
+                    );
                 }
 
                 const messageParagraph = document.createElement("p");
@@ -956,6 +1541,10 @@ class HelpWidget {
             }
         }
     }
+}
+
+if (typeof window !== "undefined") {
+    window.HelpWidget = HelpWidget;
 }
 
 if (typeof module !== "undefined" && module.exports) {

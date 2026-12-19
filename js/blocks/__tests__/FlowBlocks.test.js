@@ -108,12 +108,14 @@ global.BaseBlock = BaseBlock;
 global.FlowBlock = FlowBlock;
 global.FlowClampBlock = FlowClampBlock;
 global.ValueBlock = ValueBlock;
+// Field names match the runtime Queue class (js/logo.js): blk, count,
+// parentBlk, args - not child/factor/receivedArg.
 global.Queue = class Queue {
-    constructor(child, factor, parentBlk, receivedArg) {
-        this.child = child;
-        this.factor = factor;
+    constructor(blk, count, parentBlk, args) {
+        this.blk = blk;
+        this.count = count;
         this.parentBlk = parentBlk;
-        this.receivedArg = receivedArg;
+        this.args = args;
     }
 };
 
@@ -159,6 +161,9 @@ describe("FlowBlocks integration", () => {
         };
 
         logo = {
+            constructListenerName: jest.fn((prefix, blk, turtle) =>
+                [prefix, blk, turtle, logo.setDispatchBlock.mock.calls.length].join("_")
+            ),
             setDispatchBlock: jest.fn(),
             setTurtleListener: jest.fn(),
             doBreak: jest.fn(),
@@ -290,6 +295,107 @@ describe("FlowBlocks integration", () => {
         expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, blk);
     });
 
+    test("DuplicateBlock safely handles non-finite duplication factors", () => {
+        const block = getBlock("duplicatenotes");
+        const blk = 0;
+        activity.blocks.blockList = {
+            0: { name: "duplicatenotes", connections: [null, 1, null, 2] },
+            1: { name: "visibleA", connections: [0, 2] },
+            2: { name: "hidden", connections: [1, null] }
+        };
+        activity.blocks.findBottomBlock = jest.fn(() => 1);
+
+        for (const nonFinite of [Infinity, -Infinity, NaN]) {
+            activity.errorMsg.mockClear();
+            logo.connectionStore = { 0: { [blk]: [] } };
+            logo.connectionStoreLock = false;
+            const turtle = activity.turtles.ithTurtle(0);
+            turtle.singer.duplicateFactor = 1;
+            turtle.queue = [];
+
+            block.flow([nonFinite, 1], logo, 0, blk, ["arg"]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(NOINPUTERRORMSG, blk);
+            expect(turtle.singer.duplicateFactor).toBe(2);
+            expect(turtle.queue[0].count).toBe(2);
+
+            const listener = logo.setTurtleListener.mock.calls.pop()[2];
+            listener();
+            expect(turtle.singer.duplicateFactor).toBe(1);
+        }
+    });
+
+    test("DuplicateBlock shows a clear message for values below 1", () => {
+        const block = getBlock("duplicatenotes");
+        const blk = 0;
+        activity.blocks.blockList = {
+            0: { name: "duplicatenotes", connections: [null, 1, null, 2] },
+            1: { name: "visibleA", connections: [0, 2] },
+            2: { name: "hidden", connections: [1, null] }
+        };
+        activity.blocks.findBottomBlock = jest.fn(() => 1);
+
+        for (const tooSmall of [0, -1, 0.5]) {
+            activity.errorMsg.mockClear();
+            logo.connectionStore = { 0: { [blk]: [] } };
+            logo.connectionStoreLock = false;
+            const turtle = activity.turtles.ithTurtle(0);
+            turtle.singer.duplicateFactor = 1;
+            turtle.queue = [];
+
+            block.flow([tooSmall, 1], logo, 0, blk, ["arg"]);
+            expect(activity.errorMsg).toHaveBeenCalledWith(
+                "Duplicate value must be at least 1.",
+                blk
+            );
+            expect(activity.errorMsg).not.toHaveBeenCalledWith(NOINPUTERRORMSG, blk);
+            expect(turtle.singer.duplicateFactor).toBe(2);
+
+            const listener = logo.setTurtleListener.mock.calls.pop()[2];
+            listener();
+            expect(turtle.singer.duplicateFactor).toBe(1);
+        }
+    });
+
+    test.each(["sequential", "first exits first", "second exits first"])(
+        "DuplicateBlock queues the shared body for both turtles (%s)",
+        order => {
+            const duplicate = getBlock("duplicatenotes");
+            activity.blocks.blockList = {
+                0: { name: "duplicatenotes", connections: [null, null, 1, null] },
+                1: { name: "note", connections: [0, 2] },
+                2: { name: "note", connections: [1, null] }
+            };
+            activity.blocks.findBottomBlock.mockReturnValue(2);
+            logo.connectionStore[1] = {};
+
+            const enter = turtle => {
+                duplicate.flow([2, 1], logo, turtle, 0, []);
+                expect(turtles[turtle].queue.map(({ blk, count }) => [blk, count])).toEqual([
+                    [2, 2],
+                    [1, 2]
+                ]);
+                return logo.setTurtleListener.mock.lastCall[2];
+            };
+
+            const finishFirst = enter(0);
+            if (order === "sequential") {
+                finishFirst();
+                enter(1)();
+            } else {
+                const finishSecond = enter(1);
+                const secondExitsFirst = order === "second exits first";
+                (secondExitsFirst ? finishSecond : finishFirst)();
+                expect(activity.blocks.blockList[1].connections[1]).toBeNull();
+                expect(logo.connectionStore[secondExitsFirst ? 0 : 1][0]).toHaveLength(2);
+                (secondExitsFirst ? finishFirst : finishSecond)();
+            }
+
+            expect(activity.blocks.blockList[1].connections[1]).toBe(2);
+            expect(activity.blocks.blockList[2].connections[0]).toBe(1);
+            expect(logo.connectionStore).toEqual({ 0: {}, 1: {} });
+        }
+    );
+
     test("DuplicateBlock releases lock even when critical section throws", () => {
         const block = getBlock("duplicatenotes");
         const blk = 0;
@@ -314,6 +420,89 @@ describe("FlowBlocks integration", () => {
         // The critical guarantee: lock is released even after an error
         expect(logo.connectionStoreLock).toBe(false);
     });
+
+    test.each([2, 3])("Duplicate %i keeps E disconnected until the outer exit", factor => {
+        const { Logo } = require("../../logo");
+        const tur = activity.turtles.ithTurtle(0);
+        const blocks = {
+            0: { name: "duplicatenotes", connections: [null, null, 1, 4] },
+            1: { name: "note", connections: [0, 2] },
+            2: { name: "if", connections: [1, null, null, 3] },
+            3: { name: "note", connections: [2, null] },
+            4: { name: "hidden", connections: [0, null] }
+        };
+        activity.blocks.blockList = blocks;
+        activity.blocks.findBottomBlock.mockReturnValueOnce(3).mockReturnValue(1);
+        logo.turtles = activity.turtles;
+        logo.blockList = blocks;
+        logo.deps = { utils: { last } };
+        logo.constructListenerName.mockImplementation(Logo.constructListenerName);
+        logo.setDispatchBlock.mockImplementation(Logo.prototype.setDispatchBlock.bind(logo));
+        const listeners = {};
+        logo.setTurtleListener.mockImplementation((turtle, name, fn) => {
+            listeners[name] = fn;
+        });
+        const stage = { dispatchEvent: name => listeners[name]() };
+        const duplicate = getBlock("duplicatenotes");
+        duplicate.flow([factor, 1], logo, 0, 0, []);
+        duplicate.flow([factor, 1], logo, 0, 0, []);
+        const signals = tur.endOfClampSignals[4];
+
+        Logo.dispatchClampSignals(signals, stage);
+        expect(signals).toHaveLength(1);
+        expect(tur.singer.duplicateFactor).toBe(factor);
+        // E is already queued. Reconnecting the if block would play it again.
+        expect(blocks[2].connections[3]).toBeNull();
+        expect(tur.queue.filter(item => item.blk === 3).map(item => item.count)).toEqual([
+            factor,
+            factor
+        ]);
+
+        Logo.dispatchClampSignals(signals, stage);
+        expect(signals).toHaveLength(0);
+        expect(blocks[2].connections[3]).toBe(3);
+        expect(tur.singer.duplicateFactor).toBe(1);
+    });
+
+    test.each([1, 2, 3])(
+        "DuplicateBlock handles recursive completion with outer factor %i",
+        outerFactor => {
+            activity.blocks.blockList = {
+                0: { name: "duplicatenotes", connections: [null, null, 1, 2] },
+                1: { name: "note", connections: [0, 3] },
+                3: { name: "note", connections: [1, null] },
+                2: { name: "hidden", connections: [0, null] }
+            };
+            activity.blocks.findBottomBlock.mockReturnValueOnce(3).mockReturnValue(1);
+
+            getBlock("duplicatenotes").flow([outerFactor, 1], logo, 0, 0, []);
+            getBlock("duplicatenotes").flow([2, 1], logo, 0, 0, []);
+            expect(turtles[0].singer.duplicateFactor).toBe(outerFactor * 2);
+
+            const [[, outer, finishOuter], [, inner, finishInner]] =
+                logo.setTurtleListener.mock.calls;
+
+            expect(outer).not.toBe(inner);
+            expect(logo.setDispatchBlock.mock.calls).toEqual([
+                [0, 0, outer],
+                [0, 0, inner]
+            ]);
+            expect(turtles[0].queue.map(item => item.blk)).toEqual([3, 1, 3, 1]);
+
+            finishInner();
+            expect(turtles[0].singer.duplicateFactor).toBe(outerFactor);
+            expect(turtles[0].singer.inDuplicate).toBe(true);
+            expect(activity.blocks.blockList[1].connections[1]).toBeNull();
+
+            finishOuter();
+            expect(activity.blocks.blockList[1].connections[1]).toBe(3);
+            expect(activity.blocks.blockList[3].connections[0]).toBe(1);
+            expect(logo.connectionStore[0]).toEqual({});
+            expect(turtles[0].singer.duplicateFactor).toBe(1);
+            expect(turtles[0].singer.inDuplicate).toBe(false);
+            expect(logo.connectionStoreLock).toBe(false);
+        }
+    );
 
     test("DuplicateBlock listener releases lock when restoration throws", () => {
         const block = getBlock("duplicatenotes");
@@ -383,7 +572,7 @@ describe("FlowBlocks integration", () => {
         ];
         logo.parseArg.mockReturnValue("match");
         listener();
-        expect(activity.turtles.ithTurtle(0).queue[0].child).toBe(12);
+        expect(activity.turtles.ithTurtle(0).queue[0].blk).toBe(12);
 
         // Default path when no case matches
         logo.switchBlocks[0] = [blk];
@@ -395,7 +584,42 @@ describe("FlowBlocks integration", () => {
         ];
         logo.parseArg.mockReturnValue("unknown");
         listener();
-        expect(activity.turtles.ithTurtle(0).queue.pop().child).toBe(77);
+        expect(activity.turtles.ithTurtle(0).queue.pop().blk).toBe(77);
+    });
+
+    test("SwitchBlock resolves an arg-block selector using the receivedArg it was called with (#8690)", () => {
+        const block = getBlock("switch");
+        const blk = 5;
+        const argBlk = 21;
+        activity.blocks.blockList[blk] = { connections: [null, argBlk] };
+        logo.switchBlocks[0] = [];
+        logo.switchCases[0] = {};
+
+        // Simulate this switch running inside an action call: receivedArg is
+        // the actionArgs array threaded down from the enclosing "do with arg".
+        const receivedArg = ["fromAction"];
+        block.flow([null, 9], logo, 0, blk, receivedArg);
+        const listener = logo.setTurtleListener.mock.calls.pop()[2];
+
+        logo.switchBlocks[0] = [blk];
+        logo.switchCases[0][blk] = [
+            [
+                ["fromAction", 30],
+                ["__default__", 31]
+            ]
+        ];
+        // The mock parseArg only resolves to the 5th (receivedArg) argument,
+        // so this only matches if flow()'s receivedArg reached the listener
+        // and was passed to parseArg in the correct position.
+        logo.parseArg.mockImplementation((...args) => args[4]?.[0] ?? "match");
+        listener();
+
+        expect(logo.parseArg).toHaveBeenCalledWith(logo, 0, argBlk, blk, receivedArg);
+        const queued = activity.turtles.ithTurtle(0).queue.pop();
+        expect(queued.blk).toBe(30);
+        // The matched case's own body must also receive receivedArg, so any
+        // arg block nested inside it can resolve the action's argument too.
+        expect(queued.args).toBe(receivedArg);
     });
 
     test("ClampBlock simply forwards flow", () => {
@@ -437,18 +661,66 @@ describe("FlowBlocks integration", () => {
         expect(remaining).toHaveLength(1);
     });
 
+    test("WaitForBlock flushes older duplicate requeues while preserving unrelated trailing queue items", () => {
+        const block = getBlock("waitFor");
+        const blk = 6;
+        activity.blocks.blockList[blk] = { connections: [60] };
+        const turtle = activity.turtles.ithTurtle(0);
+        turtle.queue = [];
+
+        turtle.queue.push(new Queue(blk, 1, blk));
+        turtle.queue.push(new Queue(blk, 1, blk));
+        turtle.queue.push(new Queue(blk, 1, blk));
+        turtle.queue.push(new Queue(99, 1, 999));
+
+        block.flow([true], logo, 0, blk);
+
+        expect(turtle.queue).toHaveLength(2);
+        expect(turtle.queue[0].blk).toBe(blk);
+        expect(turtle.queue[0].parentBlk).toBe(blk);
+        expect(turtle.queue[1].blk).toBe(99);
+        expect(turtle.queue[1].parentBlk).toBe(999);
+    });
+
+    test("WaitForBlock cleanup respects actionBoundaries and does not remove entries below nested action boundary", () => {
+        const block = getBlock("waitFor");
+        const blk = 6;
+        activity.blocks.blockList[blk] = { connections: [60] };
+        const turtle = activity.turtles.ithTurtle(0);
+
+        turtle.queue = [];
+        turtle.queue.push(new Queue(50, 1, 500));
+        turtle.queue.push(new Queue(51, 1, 501));
+        turtle.queue.push(new Queue(blk, 1, blk));
+        turtle.queue.push(new Queue(blk, 1, blk));
+        turtle.queue.push(new Queue(99, 1, 999));
+
+        turtle.actionBoundaries = [2];
+
+        block.flow([true], logo, 0, blk);
+
+        expect(turtle.queue).toHaveLength(4);
+        expect(turtle.queue[0].blk).toBe(50);
+        expect(turtle.queue[1].blk).toBe(51);
+        expect(turtle.queue[2].parentBlk).toBe(blk);
+        expect(turtle.queue[3].blk).toBe(99);
+    });
+
     test("UntilBlock requeues when false and cleans when true", () => {
         const block = getBlock("until");
         const blk = 7;
         activity.blocks.blockList[blk] = { connections: [70] };
-        block.flow([false, 71], logo, 0, blk);
+        const res = block.flow([false, 71], logo, 0, blk);
+        expect(res).toEqual([71, 1]);
         expect(activity.turtles.ithTurtle(0).queue.pop().parentBlk).toBe(70);
 
         const turtle = activity.turtles.ithTurtle(0);
         turtle.queue.push(new Queue(99, 1, blk));
         turtle.queue.push(new Queue(98, 1, blk));
-        block.flow([true, 72], logo, 0, blk);
+        const resClean = block.flow([true, 72], logo, 0, blk);
+        expect(resClean).toBeUndefined();
         expect(turtle.queue).toHaveLength(1);
+        expect(turtle.queue[0].blk).toBe(98);
     });
 
     test("WhileBlock requeues when true and flushes when false", () => {
@@ -463,8 +735,57 @@ describe("FlowBlocks integration", () => {
 
         turtle.queue.push(new Queue(99, 1, blk));
         turtle.queue.push(new Queue(98, 1, blk));
-        block.flow([false, 82], logo, 0, blk);
+        const resFlush = block.flow([false, 82], logo, 0, blk);
+        expect(resFlush).toBeUndefined();
         expect(turtle.queue).toHaveLength(1);
+        expect(turtle.queue[0].blk).toBe(98);
+    });
+
+    test("WaitForBlock's requeue carries receivedArg forward so a later re-check can still resolve an arg block (#8696)", () => {
+        const block = getBlock("waitFor");
+        const blk = 6;
+        activity.blocks.blockList[blk] = { connections: [60] };
+
+        const receivedArg = ["fromAction"];
+        block.flow([false], logo, 0, blk, receivedArg);
+
+        const turtle = activity.turtles.ithTurtle(0);
+        expect(turtle.queue[0].args).toBe(receivedArg);
+
+        // Simulate the queue runner: the args it just queued are the
+        // receivedArg passed into the next flow() call for the re-check.
+        block.flow([false], logo, 0, blk, turtle.queue[0].args);
+        expect(turtle.queue[1].args).toBe(receivedArg);
+    });
+
+    test("UntilBlock's requeue carries receivedArg forward so a later re-check can still resolve an arg block (#8696)", () => {
+        const block = getBlock("until");
+        const blk = 7;
+        activity.blocks.blockList[blk] = { connections: [70] };
+
+        const receivedArg = ["fromAction"];
+        block.flow([false, 71], logo, 0, blk, receivedArg);
+
+        const turtle = activity.turtles.ithTurtle(0);
+        expect(turtle.queue[0].args).toBe(receivedArg);
+
+        block.flow([false, 71], logo, 0, blk, turtle.queue[0].args);
+        expect(turtle.queue[1].args).toBe(receivedArg);
+    });
+
+    test("WhileBlock's requeue carries receivedArg forward so a later re-check can still resolve an arg block (#8696)", () => {
+        const block = getBlock("while");
+        const blk = 8;
+        activity.blocks.blockList[blk] = { connections: [80] };
+
+        const receivedArg = ["fromAction"];
+        block.flow([true, 81], logo, 0, blk, receivedArg);
+
+        const turtle = activity.turtles.ithTurtle(0);
+        expect(turtle.queue[0].args).toBe(receivedArg);
+
+        block.flow([true, 81], logo, 0, blk, turtle.queue[0].args);
+        expect(turtle.queue[1].args).toBe(receivedArg);
     });
 
     test("IfThenElseBlock chooses correct branch", () => {
@@ -479,6 +800,54 @@ describe("FlowBlocks integration", () => {
         expect(block.flow([false, 10])).toBeUndefined();
     });
 
+    test("WhileBlock does not flow when condition is false", () => {
+        const block = getBlock("while");
+        const blk = 8;
+        activity.blocks.blockList[blk] = { connections: [80] };
+        expect(block.flow([false, 10], logo, 0, blk)).toBeUndefined();
+    });
+
+    test("WhileBlock preserves outflow block connected below when condition is false", () => {
+        const block = getBlock("while");
+        const blk = 8;
+        activity.blocks.blockList[blk] = { connections: [80] };
+        const turtle = activity.turtles.ithTurtle(0);
+        turtle.queue = [];
+
+        turtle.queue.push(new Queue(50, 1, 999));
+        turtle.queue.push(new Queue(85, 1, blk));
+
+        const res = block.flow([false, 10], logo, 0, blk);
+        expect(res).toBeUndefined();
+        expect(turtle.queue).toHaveLength(2);
+        expect(turtle.queue[0].blk).toBe(50);
+        expect(turtle.queue[1].blk).toBe(85);
+    });
+
+    test("UntilBlock does not flow when condition is true", () => {
+        const block = getBlock("until");
+        const blk = 7;
+        activity.blocks.blockList[blk] = { connections: [70] };
+        expect(block.flow([true, 10], logo, 0, blk)).toBeUndefined();
+    });
+
+    test("UntilBlock preserves outflow block connected below when condition is true", () => {
+        const block = getBlock("until");
+        const blk = 7;
+        activity.blocks.blockList[blk] = { connections: [70] };
+        const turtle = activity.turtles.ithTurtle(0);
+        turtle.queue = [];
+
+        turtle.queue.push(new Queue(50, 1, 999));
+        turtle.queue.push(new Queue(75, 1, blk));
+
+        const res = block.flow([true, 10], logo, 0, blk);
+        expect(res).toBeUndefined();
+        expect(turtle.queue).toHaveLength(2);
+        expect(turtle.queue[0].blk).toBe(50);
+        expect(turtle.queue[1].blk).toBe(75);
+    });
+
     test("ForeverBlock returns continuous or limited flow", () => {
         const block = getBlock("forever");
         const turtle = activity.turtles.ithTurtle(0);
@@ -488,30 +857,392 @@ describe("FlowBlocks integration", () => {
         expect(block.flow([34], logo, 0)).toEqual([34, 20]);
     });
 
+    test.each(["runningLilypond", "runningAbc", "runningMxml"])(
+        "ForeverBlock notates a single pass as a repeat when %s",
+        flag => {
+            const block = getBlock("forever");
+            const turtle = activity.turtles.ithTurtle(0);
+            turtle.singer.suppressOutput = true;
+            turtle.queue = [new Queue(50, 1, 40, null)];
+            logo[flag] = true;
+            logo.notation = { notationBeginRepeat: jest.fn() };
+
+            // Nothing after a forever ever runs, so its pending flow is dropped.
+            expect(block.flow([35], logo, 0)).toEqual([35, 1]);
+            expect(logo.notation.notationBeginRepeat).toHaveBeenCalledWith(0);
+            expect(turtle.queue).toEqual([]);
+        }
+    );
+
+    test("ForeverBlock stays unrolled when exporting MIDI", () => {
+        const block = getBlock("forever");
+        const turtle = activity.turtles.ithTurtle(0);
+        turtle.singer.suppressOutput = true;
+        logo.runningMIDI = true;
+        logo.notation = { notationBeginRepeat: jest.fn() };
+
+        expect(block.flow([37], logo, 0)).toEqual([37, 20]);
+        expect(logo.notation.notationBeginRepeat).not.toHaveBeenCalled();
+    });
+
+    test("ForeverBlock does not notate a repeat while counting notes", () => {
+        const block = getBlock("forever");
+        const turtle = activity.turtles.ithTurtle(0);
+        turtle.singer.suppressOutput = true;
+        turtle.singer.justCounting = [true];
+        logo.runningLilypond = true;
+        logo.notation = { notationBeginRepeat: jest.fn() };
+
+        expect(block.flow([36], logo, 0)).toEqual([36, 20]);
+        expect(logo.notation.notationBeginRepeat).not.toHaveBeenCalled();
+    });
+
+    describe("ForeverBlock with a Stop block during a Lilypond export", () => {
+        let block;
+        let turtle;
+        const queued = new Queue(50, 1, 40, null);
+
+        beforeEach(() => {
+            block = getBlock("forever");
+            turtle = activity.turtles.ithTurtle(0);
+            turtle.singer.suppressOutput = true;
+            turtle.queue = [queued];
+            logo.runningLilypond = true;
+            logo.notation = { notationBeginRepeat: jest.fn() };
+            logo.actions = {};
+        });
+
+        const expectUnrolled = () => {
+            expect(block.flow([60], logo, 0)).toEqual([60, 20]);
+            expect(logo.notation.notationBeginRepeat).not.toHaveBeenCalled();
+            expect(turtle.queue).toEqual([queued]);
+        };
+
+        test("unrolls a loop with a Stop nested in its body", () => {
+            activity.blocks.blockList = {
+                60: { name: "newnote", connections: [10, null, null, 61] },
+                61: { name: "if", connections: [60, 62, 63, null] },
+                62: { name: "boolean", connections: [61] },
+                63: { name: "break", connections: [61, null] }
+            };
+            expectUnrolled();
+        });
+
+        test("unrolls a loop that calls an action containing a Stop", () => {
+            activity.blocks.blockList = {
+                60: { name: "nameddo", privateData: "chorus", connections: [10, null] },
+                70: { name: "newnote", connections: [null, null, null, 71] },
+                71: { name: "break", connections: [70, null] }
+            };
+            logo.actions = { chorus: 70 };
+            expectUnrolled();
+        });
+
+        test("unrolls a loop that calls an action by a computed name", () => {
+            activity.blocks.blockList = {
+                60: { name: "do", connections: [10, 61, null] },
+                61: { name: "plus", connections: [60, null, null] },
+                70: { name: "break", connections: [null, null] }
+            };
+            logo.actions = { chorus: 70 };
+            expectUnrolled();
+        });
+
+        test("repeats a loop whose called action has no Stop", () => {
+            activity.blocks.blockList = {
+                60: { name: "do", connections: [10, 61, null] },
+                61: { name: "text", value: "chorus", connections: [60] },
+                70: { name: "newnote", connections: [null, null, null, null] },
+                80: { name: "break", connections: [null, null] }
+            };
+            logo.actions = { chorus: 70, ending: 80 };
+            expect(block.flow([60], logo, 0)).toEqual([60, 1]);
+            expect(logo.notation.notationBeginRepeat).toHaveBeenCalledWith(0);
+        });
+
+        test("repeats a loop whose Stop only exits a nested loop", () => {
+            activity.blocks.blockList = {
+                60: { name: "repeat", connections: [10, 61, 62, null] },
+                61: { name: "number", value: 4, connections: [60] },
+                62: { name: "do", connections: [60, 63, 64] },
+                63: { name: "text", value: "chorus", connections: [62] },
+                64: { name: "break", connections: [62, null] },
+                70: { name: "break", connections: [null, null] }
+            };
+            logo.actions = { chorus: 70 };
+            expect(block.flow([60], logo, 0)).toEqual([60, 1]);
+            expect(logo.notation.notationBeginRepeat).toHaveBeenCalledWith(0);
+        });
+
+        test("unrolls a loop whose nested loop count calls an action with a Stop", () => {
+            activity.blocks.blockList = {
+                60: { name: "repeat", connections: [10, 61, 62, null] },
+                61: { name: "namedcalc", privateData: "count", connections: [60] },
+                62: { name: "newnote", connections: [60, null, null, null] },
+                70: { name: "break", connections: [null, null] }
+            };
+            logo.actions = { count: 70 };
+            expectUnrolled();
+        });
+
+        test("unrolls a loop with a Stop after a nested loop", () => {
+            activity.blocks.blockList = {
+                60: { name: "while", connections: [10, 61, 62, 63] },
+                61: { name: "boolean", connections: [60] },
+                62: { name: "newnote", connections: [60, null, null, null] },
+                63: { name: "break", connections: [60, null] }
+            };
+            expectUnrolled();
+        });
+
+        test("unrolls a loop with a Stop mouse in its body", () => {
+            activity.blocks.blockList = {
+                60: { name: "newnote", connections: [10, null, null, 61] },
+                61: { name: "stopTurtle", connections: [60, 62, null] },
+                62: { name: "text", value: "start", connections: [61] }
+            };
+            expectUnrolled();
+        });
+
+        test("unrolls a loop with a Stop mouse inside a nested loop", () => {
+            activity.blocks.blockList = {
+                60: { name: "repeat", connections: [10, 61, 62, null] },
+                61: { name: "number", value: 4, connections: [60] },
+                62: { name: "stopTurtle", connections: [60, null, null] }
+            };
+            expectUnrolled();
+        });
+
+        test("unrolls a loop whose nested loop calls an action with a Stop mouse", () => {
+            activity.blocks.blockList = {
+                60: { name: "repeat", connections: [10, 61, 62, null] },
+                61: { name: "number", value: 4, connections: [60] },
+                62: { name: "nameddo", privateData: "chorus", connections: [60, null] },
+                70: { name: "stopTurtle", connections: [null, null, null] }
+            };
+            logo.actions = { chorus: 70 };
+            expectUnrolled();
+        });
+    });
+
     test("RepeatBlock validates number and repeats child", () => {
         const block = getBlock("repeat");
         expect(block.flow([0, 90], logo, 0, 9)).toEqual([null, 0]);
+        expect(block.flow([Infinity, 90], logo, 0, 9)).toEqual([null, 0]);
+        expect(block.flow([NaN, 90], logo, 0, 9)).toEqual([null, 0]);
         expect(block.flow([3, 91], logo, 0, 9)).toEqual([91, 3]);
         block.flow([-1, 92], logo, 0, 9);
         expect(activity.errorMsg).toHaveBeenCalledWith(POSNUMBER, 9);
     });
 
-    test("DuplicateFactorBlock exposes singer value or status field", () => {
-        const block = getBlock("duplicatefactor");
-        const blk = 11;
-        activity.blocks.blockList[blk] = { connections: [12] };
-        activity.blocks.blockList[12] = { name: "print" };
+    // Exported JavaScript uses MathUtility.doRepeatCount as the loop bound, so
+    // it has to agree with the block about how many times the body runs.
+    test("RepeatBlock count matches MathUtility.doRepeatCount", () => {
+        const MathUtility = require("../../utils/mathutils");
+        const block = getBlock("repeat");
+        for (const count of [4, 1, 3.5, 2.2, 0.5, 0, -1, null, "4", Infinity, -Infinity, NaN]) {
+            expect(block.flow([count, 90], logo, 0, 9)[1]).toBe(MathUtility.doRepeatCount(count));
+        }
+    });
 
-        logo.inStatusMatrix = true;
-        logo.statusFields = [];
-        block.arg(logo, 0, blk);
-        expect(logo.statusFields).toContainEqual([blk, "duplicate"]);
+    describe("DuplicateFactorBlock", () => {
+        const { Logo } = require("../../logo");
 
-        logo.inStatusMatrix = false;
-        block.arg(logo, 0, blk);
-        expect(activity.blocks.blockList[blk].value).toBe(
-            activity.turtles.ithTurtle(0).singer.duplicateFactor
-        );
+        beforeEach(() => {
+            logo.turtles = activity.turtles;
+            logo.blockList = activity.blocks.blockList;
+            logo.statusFields = [];
+        });
+
+        test("DuplicateFactorBlock exposes singer value or status field", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = { connections: [12] };
+            activity.blocks.blockList[12] = { name: "print" };
+
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            expect(block.arg(logo, 0, blk)).toBeUndefined();
+            expect(logo.statusFields).toContainEqual([blk, "duplicate"]);
+
+            logo.inStatusMatrix = false;
+            const expectedFactor = activity.turtles.ithTurtle(0).singer.duplicateFactor;
+            expect(block.arg(logo, 0, blk)).toBe(expectedFactor);
+            expect(activity.blocks.blockList[blk].value).toBe(expectedFactor);
+        });
+
+        test("arg() returns duplicateFactor and assigns blockList[blk].value directly", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = { connections: [12] };
+            activity.blocks.blockList[12] = { name: "print" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 4;
+
+            logo.inStatusMatrix = false;
+            const res = block.arg(logo, 0, blk);
+
+            expect(res).toBe(4);
+            expect(activity.blocks.blockList[blk].value).toBe(4);
+        });
+
+        test("logo.parseArg() evaluates duplicateFactor (factor = 4) without overwriting value with undefined", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [12],
+                value: 999
+            };
+            activity.blocks.blockList[12] = { name: "print" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 4;
+
+            logo.inStatusMatrix = false;
+            const res = Logo.prototype.parseArg.call(logo, logo, 0, blk);
+
+            expect(res).toBe(4);
+            expect(activity.blocks.blockList[blk].value).toBe(4);
+            expect(activity.blocks.blockList[blk].value).not.toBeUndefined();
+        });
+
+        test("logo.parseArg() evaluates fractional duplicateFactor (factor = 2.5)", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [12],
+                value: 999
+            };
+            activity.blocks.blockList[12] = { name: "print" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 2.5;
+
+            logo.inStatusMatrix = false;
+            const res = Logo.prototype.parseArg.call(logo, logo, 0, blk);
+
+            expect(res).toBe(2.5);
+            expect(activity.blocks.blockList[blk].value).toBe(2.5);
+        });
+
+        test("reflects varying duplicateFactor values dynamically across direct arg and parseArg calls", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [0],
+                value: null
+            };
+
+            for (const factor of [1, 2.5, 6]) {
+                activity.turtles.ithTurtle(0).singer.duplicateFactor = factor;
+                const parseRes = Logo.prototype.parseArg.call(logo, logo, 0, blk);
+                expect(parseRes).toBe(factor);
+                expect(activity.blocks.blockList[blk].value).toBe(factor);
+
+                const directRes = block.arg(logo, 0, blk);
+                expect(directRes).toBe(factor);
+                expect(activity.blocks.blockList[blk].value).toBe(factor);
+            }
+        });
+
+        test("evaluates duplicateFactor for different turtle indices independently", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [12],
+                value: null
+            };
+            activity.blocks.blockList[12] = { name: "print" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 3;
+            activity.turtles.ithTurtle(1).singer.duplicateFactor = 5;
+
+            logo.inStatusMatrix = false;
+            expect(Logo.prototype.parseArg.call(logo, logo, 0, blk)).toBe(3);
+            expect(activity.blocks.blockList[blk].value).toBe(3);
+
+            expect(Logo.prototype.parseArg.call(logo, logo, 1, blk)).toBe(5);
+            expect(activity.blocks.blockList[blk].value).toBe(5);
+        });
+
+        test("status-matrix with print parent registers field and does not assign value", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [12],
+                value: undefined
+            };
+            activity.blocks.blockList[12] = { name: "print" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 5;
+
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            const res = block.arg(logo, 0, blk);
+
+            expect(logo.statusFields).toEqual([[blk, "duplicate"]]);
+            expect(res).toBeUndefined();
+        });
+
+        test("logo.parseArg() in status-matrix with print parent returns undefined and registers field", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [12],
+                value: "initial"
+            };
+            activity.blocks.blockList[12] = { name: "print" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 4;
+
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            const res = Logo.prototype.parseArg.call(logo, logo, 0, blk);
+
+            expect(res).toBeUndefined();
+            expect(activity.blocks.blockList[blk].value).toBeUndefined();
+            expect(logo.statusFields).toEqual([[blk, "duplicate"]]);
+        });
+
+        test("status-matrix with non-print parent returns duplicateFactor", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [13],
+                value: undefined
+            };
+            activity.blocks.blockList[13] = { name: "plus" };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 7;
+
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            const res = block.arg(logo, 0, blk);
+
+            expect(logo.statusFields).toHaveLength(0);
+            expect(res).toBe(7);
+            expect(activity.blocks.blockList[blk].value).toBe(7);
+        });
+
+        test("status-matrix with detached block does not throw TypeError", () => {
+            const block = getBlock("duplicatefactor");
+            const blk = 11;
+            activity.blocks.blockList[blk] = {
+                protoblock: block,
+                connections: [null],
+                value: undefined
+            };
+            activity.turtles.ithTurtle(0).singer.duplicateFactor = 7;
+
+            logo.inStatusMatrix = true;
+            logo.statusFields = [];
+            let res;
+            expect(() => {
+                res = block.arg(logo, 0, blk);
+            }).not.toThrow();
+
+            expect(logo.statusFields).toHaveLength(0);
+            expect(res).toBe(7);
+            expect(activity.blocks.blockList[blk].value).toBe(7);
+        });
     });
 
     test("Hidden block variants simply no-op", () => {

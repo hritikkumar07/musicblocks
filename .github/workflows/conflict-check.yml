@@ -21,7 +21,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
-            - uses: eps1lon/actions-label-merge-conflict@v3
+            - uses: eps1lon/actions-label-merge-conflict@0273be72a0bbd58fcd71d0d6c02c209b50d1e5e1 # v3.1.0
               with:
                   dirtyLabel: "needs-rebase"
                   repoToken: "${{ secrets.GITHUB_TOKEN }}"
@@ -44,5 +44,5 @@ jobs:
                       git push --force-with-lease origin YOUR_BRANCH
                       ```
 
-                      > **Tip:** Enable "Allow edits from maintainers" on this PR so we can auto-rebase for you next time. This only grants access to your PR branch. Your fork's other branches are not affected.
+                      > **Tip:** Enable "Allow edits from maintainers" on this PR so maintainers can assist with rebasing or conflict resolution if needed. This only grants access to your PR branch. Your fork's other branches are not affected.
                   commentOnClean: ""

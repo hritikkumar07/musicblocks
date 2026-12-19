@@ -562,7 +562,6 @@ function setupMediaBlocks(activity) {
      * @extends FlowBlock
      */
     class SpeakBlock extends FlowBlock {
-        // Eliminating until we find a better option.
         /**
          * Constructs a SpeakBlock instance.
          * @constructor
@@ -576,7 +575,7 @@ function setupMediaBlocks(activity) {
 
             // Set help string for the block
             this.setHelpString([
-                _("The Speak block outputs to the text-to-speech synthesizer"),
+                _("The Speak block reads its text aloud using the built-in speech synthesizer."),
                 "documentation",
                 ""
             ]);
@@ -587,9 +586,6 @@ function setupMediaBlocks(activity) {
                 defaults: ["hello"],
                 argTypes: ["textin"]
             });
-
-            // Set the block as hidden
-            this.hidden = true;
         }
 
         /**
@@ -600,18 +596,20 @@ function setupMediaBlocks(activity) {
          * @param {string} blk - The block identifier.
          */
         flow(args, logo, turtle, blk) {
+            if (args.length !== 1) {
+                return;
+            }
+
             const tur = activity.turtles.ithTurtle(turtle);
 
-            if (args.length === 1) {
-                if (logo.meSpeak !== null) {
-                    if (tur.singer.inNoteBlock.length > 0) {
-                        tur.singer.embeddedGraphics[last(tur.singer.inNoteBlock)].push(blk);
-                    } else {
-                        if (!tur.singer.suppressOutput) {
-                            logo.processSpeak(args[0]);
-                        }
-                    }
-                }
+            // Inside a note block, hand the block off to the embedded-graphics
+            // scheduler so the speech lines up with the note's timing instead
+            // of firing the instant the block is reached. Outside a note, and
+            // as long as we're not silently pre-running the project, speak now.
+            if (tur.singer.inNoteBlock.length > 0) {
+                tur.singer.embeddedGraphics[last(tur.singer.inNoteBlock)].push(blk);
+            } else if (!tur.singer.suppressOutput && !tur.muted) {
+                logo.processSpeak(args[0]);
             }
         }
     }
@@ -742,9 +740,8 @@ function setupMediaBlocks(activity) {
          * @param {Logo} logo - The logo object.
          */
         flow(args, logo) {
-            if (logo.cameraID !== null) {
-                doStopVideoCam(logo.cameraID, logo.setCameraID);
-            }
+            // Always stop: still-photo capture opens a stream without a cameraID.
+            doStopVideoCam(logo.cameraID, logo.setCameraID);
         }
     }
 
@@ -775,16 +772,18 @@ function setupMediaBlocks(activity) {
                 argLabels: [_("frequency"), _("duration (MS)")]
             });
 
-            // Form block with specified connections
-            this.formBlock((x, y) => [
-                [0, "drift", x, y, [null, 1, null]],
-                [1, "osctime", 0, 0, [0, 3, 2, null]],
+            // Define the macro expansion for this palette block
+            this.makeMacro((x, y) => [
+                [0, "drift", x, y, [null, 1, 8]],
+                [1, "osctime", 0, 0, [0, 3, 2, 9]],
                 [2, "vspace", 0, 0, [1, 6]],
                 [3, "divide", 0, 0, [1, 4, 5]],
                 [4, ["number", { value: 1000 }], 0, 0, [3]],
                 [5, ["number", { value: 3 }], 0, 0, [3]],
                 [6, "hertz", 0, 0, [2, 7, null]],
-                [7, ["number", { value: 392 }], 0, 0, [6]]
+                [7, ["number", { value: 392 }], 0, 0, [6]],
+                [8, "hidden", 0, 0, [0, null]],
+                [9, "hidden", 0, 0, [1, null]]
             ]);
         }
 

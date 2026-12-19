@@ -151,8 +151,31 @@ describe("setupHeapBlocks", () => {
             logo.inStatusMatrix = true;
             const blk = 10;
             const result = heapBlock.arg(logo, turtle, blk);
-            expect(result).toBeUndefined();
+            expect(result).toBe("[]");
             expect(logo.statusFields).toContainEqual([blk, "heap"]);
+        });
+
+        it("should safely handle detached block in status matrix without throwing", () => {
+            const turtle = 0;
+            setTurtleHeap(turtle, [4, 5]);
+            const heapBlock = createdBlocks["heap"];
+            logo.inStatusMatrix = true;
+            activity.blocks.blockList[10] = { connections: [null] };
+            let result;
+            expect(() => {
+                result = heapBlock.arg(logo, turtle, 10);
+            }).not.toThrow();
+            expect(result).toBe(JSON.stringify([4, 5]));
+        });
+
+        it("should create an empty heap and return '[]' if the turtle heap is undefined", () => {
+            const turtle = 1;
+            delete logo.turtleHeaps[turtle];
+            const heapBlock = createdBlocks["heap"];
+            logo.inStatusMatrix = false;
+            const result = heapBlock.arg(logo, turtle, 99);
+            expect(result).toBe("[]");
+            expect(logo.turtleHeaps[turtle]).toEqual([]);
         });
     });
 
@@ -192,8 +215,21 @@ describe("setupHeapBlocks", () => {
             logo.inStatusMatrix = true;
             const blk = 10;
             const result = heapLengthBlock.arg(logo, turtle, blk);
-            expect(result).toBeUndefined();
+            expect(result).toBe(0);
             expect(logo.statusFields).toContainEqual([blk, "heapLength"]);
+        });
+
+        it("should safely handle detached heapLength block in status matrix without throwing", () => {
+            const turtle = 0;
+            setTurtleHeap(turtle, [1, 2]);
+            const heapLengthBlock = createdBlocks["heapLength"];
+            logo.inStatusMatrix = true;
+            activity.blocks.blockList[10] = { connections: [null] };
+            let result;
+            expect(() => {
+                result = heapLengthBlock.arg(logo, turtle, 10);
+            }).not.toThrow();
+            expect(result).toBe(2);
         });
     });
 
@@ -241,6 +277,23 @@ describe("setupHeapBlocks", () => {
             reverseHeapBlock.flow([], logo, turtle);
             expect(logo.turtleHeaps[turtle]).toEqual([4, 3, 2, 1]);
         });
+
+        it("should create an empty heap if the turtle heap is undefined", () => {
+            const turtle = 1;
+            delete logo.turtleHeaps[turtle];
+            const reverseHeapBlock = createdBlocks["reverseHeap"];
+            reverseHeapBlock.flow([], logo, turtle);
+            expect(logo.turtleHeaps[turtle]).toEqual([]);
+            expect(Array.isArray(logo.turtleHeaps[turtle])).toBe(true);
+        });
+
+        it("should leave a single-entry heap unchanged", () => {
+            const turtle = 0;
+            setTurtleHeap(turtle, [9]);
+            const reverseHeapBlock = createdBlocks["reverseHeap"];
+            reverseHeapBlock.flow([], logo, turtle);
+            expect(logo.turtleHeaps[turtle]).toEqual([9]);
+        });
     });
 
     describe("IndexHeapBlock", () => {
@@ -265,10 +318,38 @@ describe("setupHeapBlocks", () => {
             expect(result).toEqual(20);
         });
 
-        it("should treat -1 as the top of the heap", () => {
+        it("should floor fractional index", () => {
+            logo.parseArg.mockReturnValue(2.5);
+            const result = indexHeapBlock.arg(logo, 0, blk, 2.5);
+            expect(result).toEqual(20);
+            expect(activity.errorMsg).not.toHaveBeenCalled();
+        });
+
+        it("should treat negative indices down to -heap_length as counting from the end", () => {
+            logo.parseArg.mockReturnValue(-1);
+            expect(indexHeapBlock.arg(logo, 0, blk, -1)).toEqual(30);
+
+            logo.parseArg.mockReturnValue(-2);
+            expect(indexHeapBlock.arg(logo, 0, blk, -2)).toEqual(20);
+
+            logo.parseArg.mockReturnValue(-3);
+            expect(indexHeapBlock.arg(logo, 0, blk, -3)).toEqual(10);
+            expect(activity.errorMsg).not.toHaveBeenCalled();
+        });
+
+        it("should report empty heap and return 0 on empty heap with negative index", () => {
+            setTurtleHeap(0, []);
             logo.parseArg.mockReturnValue(-1);
             const result = indexHeapBlock.arg(logo, 0, blk, -1);
-            expect(result).toEqual(30);
+            expect(activity.errorMsg).toHaveBeenCalledWith("empty heap");
+            expect(result).toEqual(0);
+        });
+
+        it("should adjust index < -heap_length and call errorMsg", () => {
+            logo.parseArg.mockReturnValue(-4);
+            const result = indexHeapBlock.arg(logo, 0, blk, -4);
+            expect(activity.errorMsg).toHaveBeenCalledWith("Index must be > 0.");
+            expect(result).toEqual(10);
         });
 
         it("should adjust index < 1 and call errorMsg", () => {
@@ -293,6 +374,37 @@ describe("setupHeapBlocks", () => {
             expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
             expect(result).toEqual(0);
         });
+
+        it("should call errorMsg and return 0 if the index is NaN", () => {
+            logo.parseArg.mockReturnValue(NaN);
+            const result = indexHeapBlock.arg(logo, 0, blk, NaN);
+            expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+            expect(result).toEqual(0);
+            expect(logo.turtleHeaps[0]).toEqual([10, 20, 30]);
+        });
+
+        it.each([Infinity, -Infinity])(
+            "should call errorMsg and leave the heap alone if the index is %s",
+            nonFinite => {
+                logo.parseArg.mockReturnValue(nonFinite);
+                const result = indexHeapBlock.arg(logo, 0, blk, nonFinite);
+                expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+                expect(result).toEqual(0);
+                expect(logo.turtleHeaps[0]).toEqual([10, 20, 30]);
+            }
+        );
+
+        it.each([NaN, Infinity, -Infinity])(
+            "should call errorMsg and keep an absent heap absent if the index is %s",
+            nonFinite => {
+                delete logo.turtleHeaps[0];
+                logo.parseArg.mockReturnValue(nonFinite);
+                const result = indexHeapBlock.arg(logo, 0, blk, nonFinite);
+                expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+                expect(result).toEqual(0);
+                expect(0 in logo.turtleHeaps).toBe(false);
+            }
+        );
     });
 
     describe("SetHeapEntryBlock", () => {
@@ -308,9 +420,59 @@ describe("setupHeapBlocks", () => {
             expect(activity.errorMsg).toHaveBeenCalledWith("No input provided", blk);
         });
 
-        it("should call errorMsg if arguments are not numbers", () => {
+        it("should call errorMsg if index is not a number", () => {
             setHeapEntryBlock.flow(["a", 99], logo, 0, blk);
             expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+        });
+
+        it("should call errorMsg and leave the heap alone if index is NaN", () => {
+            setHeapEntryBlock.flow([NaN, 99], logo, 0, blk);
+            expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+            expect(logo.turtleHeaps[0]).toEqual([1, 2, 3]);
+            expect(Object.keys(logo.turtleHeaps[0])).toEqual(["0", "1", "2"]);
+        });
+
+        it.each([Infinity, -Infinity])(
+            "should call errorMsg and leave the heap alone if index is %s",
+            nonFinite => {
+                setHeapEntryBlock.flow([nonFinite, 99], logo, 0, blk);
+                expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+                expect(logo.turtleHeaps[0]).toEqual([1, 2, 3]);
+                expect(Object.keys(logo.turtleHeaps[0])).toEqual(["0", "1", "2"]);
+            }
+        );
+
+        it.each([NaN, Infinity, -Infinity])(
+            "should call errorMsg and keep an absent heap absent if index is %s",
+            nonFinite => {
+                delete logo.turtleHeaps[0];
+                setHeapEntryBlock.flow([nonFinite, 99], logo, 0, blk);
+                expect(activity.errorMsg).toHaveBeenCalledWith("Not a number", blk);
+                expect(0 in logo.turtleHeaps).toBe(false);
+            }
+        );
+
+        it("should allow string values", () => {
+            setHeapEntryBlock.flow([2, "test"], logo, 0, blk);
+            expect(logo.turtleHeaps[0][1]).toEqual("test");
+        });
+
+        it("should set value with negative indices down to -heap_length", () => {
+            setHeapEntryBlock.flow([-1, 99], logo, 0, blk);
+            expect(logo.turtleHeaps[0]).toEqual([1, 2, 99]);
+
+            setHeapEntryBlock.flow([-2, 88], logo, 0, blk);
+            expect(logo.turtleHeaps[0]).toEqual([1, 88, 99]);
+
+            setHeapEntryBlock.flow([-3, 77], logo, 0, blk);
+            expect(logo.turtleHeaps[0]).toEqual([77, 88, 99]);
+            expect(activity.errorMsg).not.toHaveBeenCalled();
+        });
+
+        it("should adjust negative index < -heap_length and set index 1", () => {
+            setHeapEntryBlock.flow([-4, 55], logo, 0, blk);
+            expect(activity.errorMsg).toHaveBeenCalledWith("Index must be > 0.");
+            expect(logo.turtleHeaps[0][0]).toEqual(55);
         });
 
         it("should adjust index < 1 and set the value at index 1", () => {

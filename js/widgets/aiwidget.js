@@ -14,7 +14,7 @@
 
    _, docById, DOUBLEFLAT, FLAT, NATURAL, SHARP, DOUBLESHARP,
    CUSTOMSAMPLES, wheelnav, getVoiceSynthName, Singer, DRUMS, Tone,
-   instruments, slicePath, platformColor, ABCJS, ensureABCJS
+   instruments, slicePath, platformColor, ABCJS, ensureABCJS, announceToScreenReader
 */
 
 /* exported Abhijeet Singh */
@@ -117,7 +117,14 @@ function AIWidget() {
     this.pitchAnalysers = {};
 
     /**
-     * Disconnects and disposes the pitch analysers.
+     * Maps each synth name to the pitch analyser index and synth object it is
+     * currently connected to.
+     * @type {object}
+     */
+    this._connectedSynths = {};
+
+    /**
+     * Disposes the pitch analysers.
      * @private
      * @returns {void}
      */
@@ -125,13 +132,11 @@ function AIWidget() {
         for (const id in this.pitchAnalysers) {
             const analyser = this.pitchAnalysers[id];
             if (analyser) {
-                for (const synth in instruments[0]) {
-                    instruments[0][synth].disconnect(analyser);
-                }
                 analyser.dispose();
             }
         }
         this.pitchAnalysers = {};
+        this._connectedSynths = {};
     };
 
     /**
@@ -158,7 +163,28 @@ function AIWidget() {
         pauseImg.style.verticalAlign = "middle";
         this.playBtn.textContent = "";
         this.playBtn.appendChild(pauseImg);
+        this.playBtn.setAttribute("aria-label", _("Pause"));
         this.isMoving = true;
+    };
+
+    /**
+     * Resets the play button to the Play state and clears the moving flag.
+     * @returns {void}
+     */
+    this._resetPlayButton = function () {
+        if (this.playBtn) {
+            const playImg = document.createElement("img");
+            playImg.src = "header-icons/play-button.svg";
+            playImg.title = _("Play");
+            playImg.alt = _("Play");
+            playImg.height = ICONSIZE;
+            playImg.width = ICONSIZE;
+            playImg.style.verticalAlign = "middle";
+            this.playBtn.textContent = "";
+            this.playBtn.appendChild(playImg);
+            this.playBtn.setAttribute("aria-label", _("Play"));
+        }
+        this.isMoving = false;
     };
 
     /**
@@ -200,476 +226,6 @@ function AIWidget() {
         }
     };
 
-    this._parseABC = async function (tune) {
-        const musicBlocksJSON = [];
-
-        const staffBlocksMap = {};
-        const organizeBlock = {};
-        let blockId = 0;
-
-        let tripletFinder = null;
-        const title = (tune.metaText?.title ?? "title").toString().toLowerCase();
-        const instruction = (tune.metaText?.instruction ?? "guitar").toString().toLowerCase();
-
-        tune.lines?.forEach(line => {
-            line.staff?.forEach((staff, staffIndex) => {
-                if (!Object.prototype.hasOwnProperty.call(organizeBlock, staffIndex)) {
-                    organizeBlock[staffIndex] = {
-                        arrangedBlocks: []
-                    };
-                }
-
-                organizeBlock[staffIndex].arrangedBlocks.push(staff);
-            });
-        });
-        for (const lineId in organizeBlock) {
-            organizeBlock[lineId].arrangedBlocks?.forEach(staff => {
-                // Cache the entry for this lineId to avoid repeated property lookups
-                let entry = staffBlocksMap[lineId];
-                if (!entry) {
-                    entry = {
-                        meterNum: staff?.meter?.value[0]?.num || 4,
-                        meterDen: staff?.meter?.value[0]?.den || 4,
-                        keySignature: staff.key,
-                        baseBlocks: [],
-                        startBlock: [
-                            [
-                                blockId,
-                                ["start", { collapsed: false }],
-                                100,
-                                100,
-                                [null, blockId + 1, null]
-                            ],
-                            [blockId + 1, "print", 0, 0, [blockId, blockId + 2, blockId + 3]],
-                            [blockId + 2, ["text", { value: title }], 0, 0, [blockId + 1]],
-                            [
-                                blockId + 3,
-                                "setturtlename2",
-                                0,
-                                0,
-                                [blockId + 1, blockId + 4, blockId + 5]
-                            ],
-                            [
-                                blockId + 4,
-                                ["text", { value: `Voice ${parseInt(lineId, 10) + 1} ` }],
-                                0,
-                                0,
-                                [blockId + 3]
-                            ],
-                            [
-                                blockId + 5,
-                                "meter",
-                                0,
-                                0,
-                                [blockId + 3, blockId + 6, blockId + 7, blockId + 10]
-                            ],
-                            [
-                                blockId + 6,
-                                ["number", { value: staff?.meter?.value[0]?.num || 4 }],
-                                0,
-                                0,
-                                [blockId + 5]
-                            ],
-                            [blockId + 7, "divide", 0, 0, [blockId + 5, blockId + 8, blockId + 9]],
-                            [blockId + 8, ["number", { value: 1 }], 0, 0, [blockId + 7]],
-                            [
-                                blockId + 9,
-                                ["number", { value: staff?.meter?.value[0]?.den || 4 }],
-                                0,
-                                0,
-                                [blockId + 7]
-                            ],
-                            [blockId + 10, "vspace", 0, 0, [blockId + 5, blockId + 11]],
-                            [
-                                blockId + 11,
-                                "setkey2",
-                                0,
-                                0,
-                                [blockId + 10, blockId + 12, blockId + 13, blockId + 14]
-                            ],
-                            [
-                                blockId + 12,
-                                ["notename", { value: staff.key.root }],
-                                0,
-                                0,
-                                [blockId + 11]
-                            ],
-                            [
-                                blockId + 13,
-                                ["modename", { value: staff.key.mode === "m" ? "minor" : "major" }],
-                                0,
-                                0,
-                                [blockId + 11]
-                            ],
-                            //In Settimbre instead of null it should be nameddoblock of first action block
-                            [
-                                blockId + 14,
-                                "settimbre",
-                                0,
-                                0,
-                                [blockId + 11, blockId + 15, null, blockId + 16]
-                            ],
-                            [
-                                blockId + 15,
-                                ["voicename", { value: instruction }],
-                                0,
-                                0,
-                                [blockId + 14]
-                            ],
-                            [blockId + 16, "hidden", 0, 0, [blockId + 14, null]]
-                        ],
-                        repeatBlock: [],
-                        repeatArray: [],
-                        nameddoArray: {}
-                    };
-
-                    //for adding above 17 blocks above
-                    blockId = blockId + 17;
-                    staffBlocksMap[lineId] = entry;
-                }
-
-                const actionBlock = [];
-                staff.voices.forEach(voice => {
-                    voice.forEach(element => {
-                        if (element.el_type === "note") {
-                            //check if triplet exists
-                            if (
-                                element?.startTriplet !== null &&
-                                element?.startTriplet !== undefined
-                            ) {
-                                tripletFinder = element.startTriplet;
-                            }
-
-                            // Check and set tripletFinder to null if element?.endTriplets exists
-                            createPitchBlocks(
-                                element.pitches[0],
-                                blockId,
-                                element.duration,
-                                staff.key,
-                                actionBlock,
-                                tripletFinder,
-                                entry.meterDen
-                            );
-                            if (element?.endTriplet !== null) {
-                                tripletFinder = null;
-                            }
-                            blockId = blockId + 9;
-                        }
-
-                        //check repeat start and end block
-                        else if (element.el_type === "bar") {
-                            if (element.type === "bar_left_repeat") {
-                                staffBlocksMap[lineId].repeatArray.push({
-                                    start: staffBlocksMap[lineId].baseBlocks.length,
-                                    end: -1
-                                });
-                            } else if (element.type === "bar_right_repeat") {
-                                const endBlockSearch = staffBlocksMap[lineId].repeatArray;
-
-                                for (const repeatbar in endBlockSearch) {
-                                    if (endBlockSearch[repeatbar].end === -1) {
-                                        staffBlocksMap[lineId].repeatArray[repeatbar].end =
-                                            staffBlocksMap[lineId].baseBlocks.length;
-                                    }
-                                }
-                            }
-                        }
-                    });
-
-                    //update the newnote connection with hidden
-                    actionBlock[0][4][0] = blockId + 3;
-                    actionBlock[actionBlock.length - 1][4][1] = null;
-
-                    //update the namedo block if not first nameddo block appear
-                    const baseBlocks = entry.baseBlocks;
-                    if (baseBlocks.length !== 0) {
-                        const lastBase = baseBlocks[baseBlocks.length - 1];
-                        lastBase[0][lastBase[0].length - 4][4][1] = blockId;
-                    }
-                    //add the nameddo action text and hidden block for each line
-                    actionBlock.push(
-                        [
-                            blockId,
-                            [
-                                "nameddo",
-                                {
-                                    value: `V: ${parseInt(lineId, 10) + 1} Line ${
-                                        baseBlocks.length + 1
-                                    }`
-                                }
-                            ],
-                            0,
-                            0,
-                            [
-                                baseBlocks.length === 0
-                                    ? null
-                                    : baseBlocks[baseBlocks.length - 1][0][
-                                          baseBlocks[baseBlocks.length - 1][0].length - 4
-                                      ][0],
-                                null
-                            ]
-                        ],
-                        [
-                            blockId + 1,
-                            ["action", { collapsed: false }],
-                            100,
-                            100,
-                            [null, blockId + 2, blockId + 3, null]
-                        ],
-                        [
-                            blockId + 2,
-                            [
-                                "text",
-                                {
-                                    value: `V: ${parseInt(lineId, 10) + 1} Line ${
-                                        baseBlocks.length + 1
-                                    }`
-                                }
-                            ],
-                            0,
-                            0,
-                            [blockId + 1]
-                        ],
-                        [blockId + 3, "hidden", 0, 0, [blockId + 1, actionBlock[0][0]]]
-                    ); // blockid of topaction block
-
-                    if (!entry.nameddoArray) {
-                        entry.nameddoArray = {};
-                    }
-
-                    // Ensure the array at nameddoArray[lineId] is initialized if it doesn't exist
-                    if (!entry.nameddoArray[lineId]) {
-                        entry.nameddoArray[lineId] = [];
-                    }
-
-                    entry.nameddoArray[lineId].push(blockId);
-                    blockId = blockId + 4;
-
-                    musicBlocksJSON.push(actionBlock);
-                    baseBlocks.push([actionBlock]);
-                });
-            });
-        }
-
-        const finalBlock = [];
-        for (const staffIndex in staffBlocksMap) {
-            const startBlockArray = staffBlocksMap[staffIndex].startBlock;
-            const baseBlocks = staffBlocksMap[staffIndex].baseBlocks;
-
-            // Validate that the staff has sufficient block data for linking.
-            // Staves with no notes or incomplete structures from certain
-            // ABC notation inputs can cause crashes when accessing nested
-            // array elements without bounds checking.
-            if (
-                !baseBlocks ||
-                baseBlocks.length === 0 ||
-                !baseBlocks[0] ||
-                !baseBlocks[0][0] ||
-                baseBlocks[0][0].length < 4 ||
-                startBlockArray.length < 3 ||
-                !staffBlocksMap[staffIndex].nameddoArray ||
-                !staffBlocksMap[staffIndex].nameddoArray[staffIndex] ||
-                staffBlocksMap[staffIndex].nameddoArray[staffIndex].length === 0
-            ) {
-                finalBlock.push(...startBlockArray);
-                continue;
-            }
-
-            const firstNoteBlockId = baseBlocks[0][0][0];
-
-            // Find the meter block to connect it to the first note
-            const meterBlock = startBlockArray.find(b => b[1] === "meter" || b[1][0] === "meter");
-            if (meterBlock) {
-                meterBlock[4][3] = firstNoteBlockId;
-            }
-
-            const repeatBlock = [];
-
-            const repeatblockids = staffBlocksMap[staffIndex].repeatArray;
-            for (const repeatId of repeatblockids) {
-                // Skip repeat entries with out-of-bounds block indices
-                if (
-                    repeatId.start < 0 ||
-                    repeatId.end < 0 ||
-                    repeatId.start >= baseBlocks.length ||
-                    repeatId.end >= baseBlocks.length
-                ) {
-                    continue;
-                }
-
-                if (repeatId.start === 0) {
-                    staffBlocksMap[staffIndex].repeatBlock.push([
-                        blockId,
-                        "repeat",
-                        0,
-                        0,
-                        [
-                            staffBlocksMap[staffIndex].startBlock[
-                                staffBlocksMap[staffIndex].startBlock.length - 3
-                            ][0] /*setribmre*/,
-                            blockId + 1,
-                            staffBlocksMap[staffIndex].nameddoArray[staffIndex][0],
-                            staffBlocksMap[staffIndex].nameddoArray[staffIndex][
-                                repeatId.end + 1
-                            ] === null
-                                ? null
-                                : staffBlocksMap[staffIndex].nameddoArray[staffIndex][
-                                      repeatId.end + 1
-                                  ]
-                        ]
-                    ]);
-                    staffBlocksMap[staffIndex].repeatBlock.push([
-                        blockId + 1,
-                        ["number", { value: 2 }],
-                        100,
-                        100,
-                        [blockId]
-                    ]);
-
-                    //Update the settrimbre block
-                    staffBlocksMap[staffIndex].startBlock[
-                        staffBlocksMap[staffIndex].startBlock.length - 3
-                    ][4][2] = blockId;
-                    const firstnammedo = searchIndexForMusicBlock(
-                        staffBlocksMap[staffIndex].baseBlocks[0][0],
-                        staffBlocksMap[staffIndex].nameddoArray[staffIndex][0]
-                    );
-                    const endnammedo = searchIndexForMusicBlock(
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.end][0],
-                        staffBlocksMap[staffIndex].nameddoArray[staffIndex][repeatId.end]
-                    );
-
-                    //because its [0]is the first nammeddo block obviously
-                    // Check if staffBlocksMap[staffIndex].baseBlocks[repeatId.end+1] exists and has a [0] element
-                    if (
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.end + 1] &&
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.end + 1][0]
-                    ) {
-                        const secondnammedo = searchIndexForMusicBlock(
-                            staffBlocksMap[staffIndex].baseBlocks[repeatId.end + 1][0],
-                            staffBlocksMap[staffIndex].nameddoArray[staffIndex][repeatId.end + 1]
-                        );
-
-                        if (secondnammedo !== -1) {
-                            staffBlocksMap[staffIndex].baseBlocks[repeatId.end + 1][0][
-                                secondnammedo
-                            ][4][0] = blockId;
-                        }
-                    }
-                    staffBlocksMap[staffIndex].baseBlocks[0][0][firstnammedo][4][0] = blockId;
-                    staffBlocksMap[staffIndex].baseBlocks[repeatId.end][0][endnammedo][4][1] = null;
-
-                    blockId = blockId + 2;
-                } else {
-                    const currentnammeddo = searchIndexForMusicBlock(
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0],
-                        staffBlocksMap[staffIndex].nameddoArray[staffIndex][repeatId.start]
-                    );
-
-                    const prevnameddo = searchIndexForMusicBlock(
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start - 1][0],
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                            currentnammeddo
-                        ][4][0]
-                    );
-                    const afternamedo = searchIndexForMusicBlock(
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.end][0],
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                            currentnammeddo
-                        ][4][1]
-                    );
-                    let prevrepeatnameddo = -1;
-                    if (prevnameddo === -1) {
-                        prevrepeatnameddo = searchIndexForMusicBlock(
-                            staffBlocksMap[staffIndex].repeatBlock,
-                            staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                                currentnammeddo
-                            ][4][0]
-                        );
-                    }
-
-                    const prevBlockId =
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                            currentnammeddo
-                        ][4][0];
-                    const currentBlockId =
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                            currentnammeddo
-                        ][0];
-
-                    //needs null checking optmizie
-                    const nextBlockId =
-                        staffBlocksMap[staffIndex].nameddoArray[staffIndex][repeatId.end + 1];
-
-                    staffBlocksMap[staffIndex].repeatBlock.push([
-                        blockId,
-                        "repeat",
-                        0,
-                        0,
-                        [
-                            staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                                currentnammeddo
-                            ][4][0],
-                            blockId + 1,
-                            currentBlockId,
-                            nextBlockId === null ? null : nextBlockId
-                        ]
-                    ]);
-                    staffBlocksMap[staffIndex].repeatBlock.push([
-                        blockId + 1,
-                        ["number", { value: 2 }],
-                        100,
-                        100,
-                        [blockId]
-                    ]);
-
-                    if (prevnameddo !== -1) {
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.start - 1][0][
-                            prevnameddo
-                        ][4][1] = blockId;
-                    } else {
-                        staffBlocksMap[staffIndex].repeatBlock[prevrepeatnameddo][4][3] = blockId;
-                    }
-                    if (afternamedo !== -1) {
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.end][0][afternamedo][4][1] =
-                            null;
-                    }
-
-                    staffBlocksMap[staffIndex].baseBlocks[repeatId.start][0][
-                        currentnammeddo
-                    ][4][0] = blockId;
-
-                    if (nextBlockId !== null) {
-                        const nextnameddo = searchIndexForMusicBlock(
-                            staffBlocksMap[staffIndex].baseBlocks[repeatId.end + 1][0],
-                            nextBlockId
-                        );
-                        staffBlocksMap[staffIndex].baseBlocks[repeatId.end + 1][0][
-                            nextnameddo
-                        ][4][0] = blockId;
-                    }
-
-                    blockId = blockId + 2;
-                }
-            }
-
-            // Flatten the multidimensional array (equivalent to flat(1) + flat(1))
-            const flattenedLineBlock = staffBlocksMap[staffIndex].baseBlocks.flat(2);
-            const combinedBlock = [...staffBlocksMap[staffIndex].startBlock, ...flattenedLineBlock];
-
-            finalBlock.push(...staffBlocksMap[staffIndex].startBlock);
-            finalBlock.push(...flattenedLineBlock);
-            finalBlock.push(...staffBlocksMap[staffIndex].repeatBlock);
-        }
-
-        this.activity.blocks.loadNewBlocks(finalBlock);
-
-        this.activity.textMsg(_("New start block generated."));
-
-        // // logo.textMsg(_("MIDI loading. This may take some time depending upon the number of notes in the track"));
-        // this.blocks.loadNewBlocks(combined_array);
-        return null;
-    };
     /**
      * Displays an error message when the uploaded sample is not a .wav file.
      * @returns {void}
@@ -686,20 +242,33 @@ function AIWidget() {
     this.__save = async function () {
         await ensureABCJS();
         const tunebook = new ABCJS.parseOnly(abcNotationSong);
+        const playableTunes = tunebook.filter(tune =>
+            tune.lines?.some(line =>
+                line.staff?.some(staff =>
+                    staff.voices?.some(voice => voice.some(element => element.el_type === "note"))
+                )
+            )
+        );
 
-        tunebook.forEach(tune => {
-            //call parseABC to parse abcdata to MB json
-            this._parseABC(tune);
-        });
+        if (playableTunes.length === 0) {
+            this.activity.errorMsg(_("Enter ABC notation containing at least one note."));
+            return;
+        }
+
+        // Generate the blocks the way Load project imports an .abc file.
+        await Promise.all(playableTunes.map(tune => this.activity.parseABC(tune)));
+        this.activity.textMsg(_("New start block generated."));
     };
 
     /**
-     * Saves the sample.
+     * Saves the sample, telling the user when the blocks cannot be generated.
      * @private
-     * @returns {void}
+     * @returns {Promise<void>}
      */
     this._saveSample = function () {
-        this.__save();
+        return this.__save().catch(() => {
+            this.activity.errorMsg(_("Unable to generate blocks."));
+        });
     };
 
     /**
@@ -740,6 +309,7 @@ function AIWidget() {
         this.divisions = [];
         widgetWindow.clear();
         widgetWindow.show();
+        announceToScreenReader(_("AI opened"));
 
         // For the button callbacks
         const that = this;
@@ -767,6 +337,7 @@ function AIWidget() {
                 this._octavesWheel.removeWheel();
             }
             this._disposePitchAnalysers();
+            announceToScreenReader(_("AI closed"));
             widgetWindow.destroy();
         };
 
@@ -776,16 +347,7 @@ function AIWidget() {
         this.playBtn.onclick = () => {
             if (this.isMoving) {
                 this.pause();
-                const playImg = document.createElement("img");
-                playImg.src = "header-icons/play-button.svg";
-                playImg.title = _("Play");
-                playImg.alt = _("Play");
-                playImg.height = ICONSIZE;
-                playImg.width = ICONSIZE;
-                playImg.style.verticalAlign = "middle";
-                this.playBtn.textContent = "";
-                this.playBtn.appendChild(playImg);
-                this.isMoving = false;
+                this._resetPlayButton();
             } else {
                 if (!(abcNotationSong === "")) {
                     this.resume();
@@ -808,15 +370,24 @@ function AIWidget() {
             };
 
         widgetWindow.addButton("utility-button.svg", ICONSIZE, _("Set API Key"), "").onclick =
-            function () {
-                const key = prompt(
-                    _("Enter your Groq API Key: %s").replace(
-                        /%s/g,
-                        that.activity.storage.groq_api_key || ""
-                    )
-                );
+            async function () {
+                const currentKey = getGroqApiKey(that.activity);
+                let key;
+
+                if (window.MBDialog && typeof window.MBDialog.prompt === "function") {
+                    key = await window.MBDialog.prompt({
+                        title: _("Set API Key"),
+                        message: _("Enter your Groq API Key:"),
+                        defaultValue: currentKey,
+                        okText: _("Save"),
+                        cancelText: _("Cancel")
+                    });
+                } else {
+                    key = prompt(_("Enter your Groq API Key:"), currentKey);
+                }
+
                 if (key !== null) {
-                    that.activity.storage.groq_api_key = key.trim();
+                    setGroqApiKey(key.trim());
                 }
             };
 
@@ -849,16 +420,16 @@ function AIWidget() {
      * @returns {void}
      */
     this._playABCSong = async function () {
-        await ensureABCJS();
-        const abc = abcNotationSong;
+        try {
+            await ensureABCJS();
+            const abc = abcNotationSong;
 
-        const visualObj = ABCJS.renderAbc("*", abc, {
-            responsive: "resize"
-        })[0];
+            const visualObj = ABCJS.renderAbc("*", abc, {
+                responsive: "resize"
+            })[0];
 
-        if (ABCJS.synth.supportsAudio()) {
-            const audioContext = this.activity.logo.synth.tone.context;
-            try {
+            if (ABCJS.synth.supportsAudio()) {
+                const audioContext = this.activity.logo.synth.tone.context;
                 await audioContext.resume();
 
                 if (this.midiBuffer) {
@@ -876,12 +447,14 @@ function AIWidget() {
 
                 await this.midiBuffer.prime();
                 this.midiBuffer.start();
-            } catch (error) {
-                console.warn("synth error", error);
-                this.activity.errorMsg(_("Synth error: %s").replace(/%s/g, error.message));
+            } else {
+                this.activity.errorMsg(_("Audio not supported in this browser."));
+                this._resetPlayButton();
             }
-        } else {
-            this.activity.errorMsg(_("Audio not supported in this browser."));
+        } catch (error) {
+            console.warn("synth error", error);
+            this.activity.errorMsg(_("Synth error: %s").replace(/%s/g, () => error.message));
+            this._resetPlayButton();
         }
     };
 
@@ -965,21 +538,41 @@ function AIWidget() {
 
         // Connect instruments. Ref tone connects with the first pitchAnalyser.
         for (const synth in instruments[0]) {
+            const synthObject = instruments[0][synth];
+
             let analyser = 1;
             if (synth === REFERENCESAMPLE) {
                 analyser = 0;
             }
 
-            if (this.pitchAnalysers[analyser]) {
-                instruments[0][synth].disconnect(this.pitchAnalysers[analyser]);
-                instruments[0][synth].connect(this.pitchAnalysers[analyser]);
+            const connection = this._connectedSynths[synth];
+            if (
+                this.pitchAnalysers[analyser] &&
+                (!connection ||
+                    connection.analyser !== analyser ||
+                    connection.synth !== synthObject)
+            ) {
+                synthObject.connect(this.pitchAnalysers[analyser]);
+                this._connectedSynths[synth] = {
+                    analyser,
+                    synth: synthObject
+                };
             }
 
             if (synth === "customsample_" + this.originalSampleName) {
                 analyser = 1;
-                if (this.pitchAnalysers[analyser]) {
-                    instruments[0][synth].disconnect(this.pitchAnalysers[analyser]);
-                    instruments[0][synth].connect(this.pitchAnalysers[analyser]);
+                const customConnection = this._connectedSynths[synth];
+                if (
+                    this.pitchAnalysers[analyser] &&
+                    (!customConnection ||
+                        customConnection.analyser !== analyser ||
+                        customConnection.synth !== synthObject)
+                ) {
+                    synthObject.connect(this.pitchAnalysers[analyser]);
+                    this._connectedSynths[synth] = {
+                        analyser,
+                        synth: synthObject
+                    };
                 }
             }
         }
@@ -1084,7 +677,7 @@ function AIWidget() {
         const inputField = document.createElement("input");
         inputField.type = "text";
         inputField.className = "inputField";
-        inputField.placeholder = "Enter text here";
+        inputField.placeholder = _("Enter text here");
         inputField.style.cssText =
             "font-size:20px;margin-right:2px;margin-left:64px;" +
             "padding:10px;margin-bottom:10px;width:60%";
@@ -1096,7 +689,7 @@ function AIWidget() {
 
         const submitButton = document.createElement("button");
         submitButton.className = "submitButton";
-        submitButton.textContent = "Submit";
+        submitButton.textContent = _("Submit");
         submitButton.style.fontSize = "20px";
         submitButton.style.padding = "10px 20px";
         submitButton.style.marginBottom = "20px";
@@ -1108,11 +701,17 @@ function AIWidget() {
                 return;
             }
 
-            const apiKey = that.activity.storage.groq_api_key;
+            const apiKey = getGroqApiKey(that.activity);
             if (!apiKey) {
-                alert(
-                    _("Please set your Groq API Key using the settings button (wrench icon) first.")
+                const notice = _(
+                    "Please set your Groq API Key using the settings button (wrench icon) first."
                 );
+
+                if (window.MBDialog && typeof window.MBDialog.alert === "function") {
+                    window.MBDialog.alert(notice, _("Set API Key"));
+                } else {
+                    alert(notice);
+                }
                 return;
             }
 
@@ -1246,92 +845,67 @@ function AIWidget() {
     };
 }
 
-function adjustPitch(note, keySignature) {
-    const accidental = keySignature.accidentals.find(acc => {
-        const noteToCompare = acc.note.toUpperCase().replace(",", "");
-        note = note.replace(",", "");
-        return noteToCompare.toLowerCase() === note.toLowerCase();
-    });
+/**
+ * Item name the Groq API key is stored under.
+ */
+const GROQ_API_KEY_ITEM = "groq_api_key";
 
-    if (accidental) {
-        return note + (accidental.acc === "sharp" ? "♯" : accidental.acc === "flat" ? "♭" : "");
-    } else {
-        return note;
-    }
-}
-
-//when converting to pitch value from abc to mb there is issue with the pithc standard comming out to be odd, using below function map the pitch to audible pitch
-function abcToStandardValue(pitchValue) {
-    const octave = Math.floor(pitchValue / 7) + 4;
-    return octave;
-}
-
-//creates  pitch which consist of note pitch notename you could see them in the function
-function createPitchBlocks(
-    pitches,
-    blockId,
-    pitchDuration,
-    keySignature,
-    actionBlock,
-    triplet,
-    meterDen
-) {
-    const blocks = [];
-
-    const pitch = pitches;
-    pitchDuration = toFraction(pitchDuration);
-    const adjustedNote = adjustPitch(pitch.name, keySignature).toUpperCase();
-    if (triplet !== null) {
-        pitchDuration[1] = meterDen * triplet;
+/**
+ * Returns the Groq API key for the current session.
+ * The key is a credential, so it is kept in sessionStorage, which the browser
+ * clears when the tab closes, rather than in the persistent store. A key saved
+ * by an earlier build is copied to sessionStorage and then removed from the old
+ * location; it is only removed once the copy is in place, so a storage failure
+ * cannot lose it.
+ *
+ * @param {Object} activity - the Activity, for the key saved by earlier builds
+ * @returns {String} - the API key, or an empty string when none is set
+ */
+function getGroqApiKey(activity) {
+    let stored = "";
+    try {
+        stored = sessionStorage.getItem(GROQ_API_KEY_ITEM) || "";
+    } catch (e) {
+        console.warn("Could not read the Groq API key from session storage:", e);
     }
 
-    actionBlock.push(
-        [
-            blockId,
-            ["newnote", { collapsed: true }],
-            0,
-            0,
-            [blockId - 1, blockId + 1, blockId + 4, blockId + 8]
-        ],
-        [blockId + 1, "divide", 0, 0, [blockId, blockId + 2, blockId + 3]],
-        [blockId + 2, ["number", { value: pitchDuration[0] }], 0, 0, [blockId + 1]],
-        [blockId + 3, ["number", { value: pitchDuration[1] }], 0, 0, [blockId + 1]],
-        [blockId + 4, "vspace", 0, 0, [blockId, blockId + 5]],
-        [blockId + 5, "pitch", 0, 0, [blockId + 4, blockId + 6, blockId + 7, null]],
-        [blockId + 6, ["notename", { value: adjustedNote }], 0, 0, [blockId + 5]],
-        [blockId + 7, ["number", { value: abcToStandardValue(pitch.pitch) }], 0, 0, [blockId + 5]],
-        [blockId + 8, "hidden", 0, 0, [blockId, blockId + 9]]
-    );
+    const legacy = activity.storage ? activity.storage[GROQ_API_KEY_ITEM] : null;
+    if (!legacy) {
+        return stored;
+    }
 
-    return blocks;
-}
-
-// Fast index lookup — builds a one-time Map for O(1) repeated searches
-// on the same array, with a transparent fallback to linear scan.
-const _indexMaps = new WeakMap();
-function searchIndexForMusicBlock(array, x) {
-    let map = _indexMaps.get(array);
-    // Cache an index map on the array using WeakMap to convert O(n) array scanning
-    // into O(1) map lookups. Rebuild the map if the array length changes.
-    if (!map || array.length !== map.size) {
-        map = new Map();
-        for (let i = 0; i < array.length; i++) {
-            if (array[i] && array[i][0] !== undefined) {
-                map.set(array[i][0], i);
-            }
+    // The copy is already there, or it was just stored for this session.
+    if (stored || setGroqApiKey(legacy)) {
+        try {
+            delete activity.storage[GROQ_API_KEY_ITEM];
+        } catch (e) {
+            console.warn("Could not remove the stored Groq API key:", e);
         }
-        _indexMaps.set(array, map);
     }
-    const index = map.get(x);
-    return index !== undefined ? index : -1;
+
+    return stored || legacy;
+}
+
+/**
+ * Saves the Groq API key for the current session.
+ *
+ * @param {String} key - the API key
+ * @returns {Boolean} - whether the key was stored for this session
+ */
+function setGroqApiKey(key) {
+    try {
+        sessionStorage.setItem(GROQ_API_KEY_ITEM, key);
+        return true;
+    } catch (e) {
+        console.warn("Could not save the Groq API key for this session:", e);
+        return false;
+    }
 }
 
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         AIWidget,
-        adjustPitch,
-        abcToStandardValue,
-        createPitchBlocks,
-        searchIndexForMusicBlock
+        getGroqApiKey,
+        setGroqApiKey
     };
 }

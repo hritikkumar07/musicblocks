@@ -1,7 +1,7 @@
 # Using Music Blocks
 
 Music Blocks is a fork of [Turtle
-Blocks](href="https://turtle.sugarlabs.org). It has extensions for
+Blocks](https://turtle.sugarlabs.org). It has extensions for
 exploring music: pitch and rhythm.
 
 Music Blocks is designed to run in a browser. Most of the development
@@ -36,8 +36,7 @@ You can run it from
 4. [Keyboard Shortcuts Guide](#4-keyboard-shortcuts-guide)
     1. [General Shortcuts](#1-general-shortcuts)
     2. [Navigation Shortcuts](#2-navigation-shortcuts)
-    3. [Music Note Creation](#3-music-note-creation)
-    4. [Special Block Manipulations](#4-special-block-manipulations)
+    3. [Special Block Manipulations](#3-special-block-manipulations)
 5. [Block Palettes](#5-block-palettes)
     1. [Defining a Note](#1-defining-a-note)
     2. [A Quick Tour of Selected Blocks](#2-a-quick-tour-of-selected-blocks)
@@ -46,6 +45,12 @@ You can run it from
 8. [Program Palette](#8-program-palette)
 9. [Stats](#9-stats)
 10. [Planet View](#10-planet-view)
+11. [Practice Lessons](#11-practice-lessons)
+    1. [Opening the Lessons Panel](#1-opening-the-lessons-panel)
+    2. [Working Through a Lesson](#2-working-through-a-lesson)
+    3. [Badges and Rewards](#3-badges-and-rewards)
+    4. [Where Progress Is Saved](#4-where-progress-is-saved)
+12. [Explorer Journal](#12-explorer-journal)
 
 ## <a>1. Getting Started</a>
 
@@ -159,7 +164,10 @@ The **Secondary** toolbar appears when you click the **hamburger button** (three
         custom JavaScript code.<br>
 6. *Record*: Adds a "Record" button to the main palette, enabling
         users to record their compositions directly (Not supported on
-        Firefox and Safari browsers).
+        Firefox and Safari browsers).<br>
+7. *Code Map*: Visualizes Action definitions, Start/Drum stacks, missing
+        or dynamic calls, and recursive cycles in an interactive call graph
+        (see the [Code Map Guide](../code-map-guide.md)).
 
 - **Select Language**: Offers a multilingual interface, allowing users
       to change the language as per their preference.
@@ -187,8 +195,9 @@ the canvas.
 
 - **Show Grids**: Displays a grid overlay on the canvas for alignment
       and organization.
-- **Clear Screen**: Clears the entire canvas, removing all blocks and
-      drawings.
+- **Clear Screen**: Clears drawings, grids, overlays, and temporary canvas
+      state, resets turtles, and clears box values, heaps, and dictionaries.
+      Block programs remain in the workspace.
 - **Toggle Display Size**: Adjusts the size of the canvas or blocks
       for a better viewing experience.
 
@@ -294,7 +303,7 @@ available:
 - **Show/Hide Block**: Toggles the visibility of selected blocks in
     the workspace.
 - **Home**: Centers the workspace view on the initial starting point.
-- **Close**: Exits the contextual menu.
+- **Dismiss**: Click outside the circular menu to close it without selecting an option.
 - **Search for Blocks**: Opens a search bar to locate specific blocks
     within the workspace.
 - **Collapse**: Collapses all blocks to their minimal state.
@@ -309,7 +318,7 @@ Many blocks in Music Blocks also feature "pie menus" that allow you to
 change block parameters quickly by selecting options from a circular
 menu that appears when you hover over the block.
 
-For further details on how to use these toolbars effectively, you can refer to the [Turtle Blocks Documentation](https://github.com/sugarlabs/turtleblocksjs/tree/master/documentation).
+For further details on how to use these toolbars effectively, you can refer to the [Turtle Blocks Documentation](https://github.com/sugarlabs/musicblocks/tree/master/TurtleDocs/documentation/README.md).
 
 ---
 
@@ -324,12 +333,19 @@ For further details on how to use these toolbars effectively, you can refer to t
 | `Alt + B`                 | `Option + B`               | Save the current block artwork.                        |
 | `Alt + C`                 | `Option + C`               | Copy the selected blocks.                              |
 | `Alt + E`                 | `Option + E`               | Clear all elements.                                    |
-| `Alt + R` or `Enter`      | `Option + R` or `Return`   | Play the project. Activates the play button.           |
+| `Alt + R`                 | `Option + R`               | Play the project. Does nothing while the project is running (use `Alt + S` to stop). |
+| `Enter` or `Alt + Enter`  | `Return` or `Option + Return` | Play or stop the project, when no text input or widget is active. |
+| `Space`                   | `Space`                    | Play or stop the project, when no text input or widget is active. |
 | `Alt + S`                 | `Option + S`               | Stop all running processes (e.g., turtles).            |
 | `Alt + H`                 | `Option + H`               | Save help blocks - Generate and save artwork for each block.|
+| `Alt + V`                 | `Option + V`               | Paste the previously copied stack.                     |
 | `Ctrl + V`                | `Command + V`              | Open the paste box.                                    |
-| `Space`                   | `Space`                   | Toggle the zoom level of the stage.                    |
-| `ESC`                     | `ESC`                     | Hide widgets or stop ongoing processes.                |
+| `Ctrl + Z`                | `Control + Z`              | Undo the last block action.                            |
+| `Ctrl + Y` or `Ctrl + Shift + Z` | `Control + Y` or `Control + Shift + Z` | Redo the last undone block action. |
+| `Shift + Space`           | `Shift + Space`            | Toggle the zoom level of the stage.                    |
+| `Ctrl + F`                | `Command + F`              | Open or refocus Block Search when workspace shortcuts are enabled and no widget window is open. |
+| `ESC`                     | `ESC`                     | Hide the block search bar when the search input is focused. |
+| `Shift + Enter` or `Shift + Space` | `Shift + Return` or `Shift + Space` | Collapse or expand the focused block, when a collapsible block (such as Start, Action or Note) has keyboard focus. `Enter` or `Space` on its own still activates the block. |
 
 ### 2. Navigation Shortcuts
 
@@ -344,19 +360,7 @@ For further details on how to use these toolbars effectively, you can refer to t
 | `Arrow Left`       | `Arrow Left`                        | Move the active block or scroll left (In Horizontal mode).|
 | `Arrow Right`      | `Arrow Right`                       | Move the active block or scroll right (In Horizontal mode).|
 
-### 3. Music Note Creation
-
-| Key (Windows) | Key (Mac)     | Description               |
-|---------------|---------------|---------------------------|
-| `D`           | `D`           | Create a "Do" note.       |
-| `R`           | `R`           | Create a "Re" note.       |
-| `M`           | `M`           | Create a "Mi" note.       |
-| `F`           | `F`           | Create a "Fa" note.       |
-| `S`           | `S`           | Create a "Sol" note.      |
-| `L`           | `L`           | Create a "La" note.       |
-| `T`           | `T`           | Create a "Ti" note.       |
-
-### 4. Special Block Manipulations
+### 3. Special Block Manipulations
 
 | Key (Windows) | Key (Mac) | Description                                                 |
 |----------------------------|-----------------------|-------------------------------------------------------------|
@@ -372,19 +376,19 @@ The block palettes are displayed on the left side of the screen. These
 palettes contain the blocks used to create programs.
 
 Looking for a block? Find it in the [Palette
-Tables](https://github.com/sugarlabs/musicblocks/blob/master/guide/README.md#APPENDIX_1).
+Tables](https://github.com/sugarlabs/musicblocks/blob/master/Docs/guide/README.md#6-appendix).
 
 See the
-[Turtle Blocks Programming Guide](http://github.com/sugarlabs/turtleblocksjs/tree/master/guide/README.md)
+[Turtle Blocks Programming Guide](http://github.com/sugarlabs/musicblocks/tree/master/TurtleDocs/guide/README.md)
 for general details on how to use the blocks.
 
 See the
-[Music Blocks Programming Guide](http://github.com/sugarlabs/musicblocks/tree/master/guide/README.md)
+[Music Blocks Programming Guide](https://github.com/sugarlabs/musicblocks/blob/master/Docs/guide/README.md)
 for details specific to music: _Rhythm_, _Meter_, _Pitch_, _Intervals_,
 _Tone_, _Ornament_, _Volume_, _Drum_, and _Widget_.
 
 All of the other palettes are described in the
-[Turtle Blocks documentation pages](http://github.com/sugarlabs/turtleblocksjs/tree/master/documentation).
+[Turtle Blocks documentation pages](http://github.com/sugarlabs/musicblocks/tree/master/TurtleDocs/documentation/README.md).
 
 ### 1. Defining a note
 
@@ -429,7 +433,7 @@ in that it lets you scroll through `C`, `D`, `E`, `F`, `G`, `A`,
 `B`. It also uses a second selector for sharps and flats.
 
 As noted, and described in more detail in the
-[Music Blocks Programming Guide](http://github.com/sugarlabs/musicblocks/tree/master/guide/README.md),
+[Music Blocks Programming Guide](https://github.com/sugarlabs/musicblocks/blob/master/Docs/guide/README.md),
 you can put as many _Pitch_ blocks inside a note as you'd like. They
 will play together as a chord. You can also insert graphics blocks
 inside a note in order to create sound-sync animations.
@@ -507,7 +511,7 @@ Actions are a powerful organizational element for your program and can
 be used in many powerful ways, e.g., an action can be associated with
 an event, such as an on beat or off beat or mouse click. See [Music
 Blocks Programming
-Guide](http://github.com/sugarlabs/musicblocks/tree/master/guide/README.md),
+Guide](https://github.com/sugarlabs/musicblocks/blob/master/Docs/guide/README.md),
 for further details and examples.
 
 ![The Storein Box block](./storebox1_block.svg "Store in box & Add 1 to Block")
@@ -631,7 +635,7 @@ LIVE](https://musicblocks.sugarlabs.org/index.html?id=1732172483377262&run=True)
 [Back to Table of Contents](#table-of-contents)
 
 The Flow palette is described in more detail in the [Turtle Blocks
-documentation](http://github.com/sugarlabs/turtleblocksjs/tree/master/documentation). Here
+documentation](http://github.com/sugarlabs/musicblocks/tree/master/TurtleDocs/documentation/README.md). Here
 we review a few ways to approach taking different actions on different
 beats.
 
@@ -686,7 +690,7 @@ LIVE](https://musicblocks.sugarlabs.org/index.html?id=1732180386380311&run=True)
 
 The _Rhythm_ block is used to specify a series of notes of the same
 duration (e.g., three quarter notes or seven eighth notes). The number
-of notes is the top argument; the bottom argument is the the note
+of notes is the top argument; the bottom argument is the note
 duration, e.g., `1/1` for a whole note, `1/2` for a half note, `1/4`
 for a quarter note, etc. (Recall that in traditional Western notation
 all note values are (1) in powers of two, and are (2) in relation to
@@ -771,11 +775,11 @@ build their melodies with LEGO bricks.
 If you want to read more about the LEGO Bricks widget, including
 detailed usage instructions and educational applications, see the
 [Music Blocks Programming
-Guide](http://github.com/sugarlabs/musicblocks/tree/master/guide/README.md#427-lego-bricks-widget).
+Guide](https://github.com/sugarlabs/musicblocks/blob/master/Docs/guide/README.md#427-lego-bricks-widget).
 
 More details about all of the widgets are available in the [Music
 Blocks Programming
-Guide](http://github.com/sugarlabs/musicblocks/tree/master/guide/README.md).
+Guide](https://github.com/sugarlabs/musicblocks/blob/master/Docs/guide/README.md).
 
 ## 8. Program Palette
 
@@ -909,5 +913,101 @@ can download.
 ![Planet](./planet-3.png)
 
 ![Planet](./planet-4.png)
+
+[Back to Table of Contents](#table-of-contents)
+
+## 11. Practice Lessons
+
+[Back to Table of Contents](#table-of-contents)
+
+Practice Lessons is a guided track that teaches Music Blocks through a story.
+Lyra the explorer and Choon the music robot are searching for the Grand Melody, a song whose pieces have scattered across a chain of islands.
+Each lesson is one puzzle, and solving it restores another fragment of the song.
+
+The lessons are grouped into islands, currently Echo Island, the Harmony Geometry Reef, Broadcast Bay, Starlight Summit, the Pulse Lighthouse, and the Singing Stones.
+Finishing every lesson on an island earns a large island badge.
+
+### 1. Opening the Lessons Panel
+
+Open the **Help** menu on the toolbar and choose **Practice levels**.
+
+The panel appears on the right of the screen.
+Drag it by its blue header to move it, and use the tab on its left edge to collapse it out of the way while you work on the canvas.
+The Explorer Journal can be open at the same time; the two panels sit side by side.
+
+### 2. Working Through a Lesson
+
+The panel opens on the list of lessons.
+Each entry shows its level number and title, and lessons you have already finished are marked as done and carry the badges you earned on them.
+
+Choose a lesson to open it.
+Music Blocks loads that lesson's starter blocks onto the canvas, which **replaces anything already there**, so save your own work first if you want to keep it.
+
+A lesson page has four parts:
+
+| Part | What it is |
+| --- | --- |
+| The story | What is happening on the island, and the picture that goes with it. |
+| The mission | The goal, usually with a map of the chunks or shapes you need to build. |
+| Quest Rewards | The melody fragment, journal page, and treasure clue this lesson gives you. |
+| Discoveries | Every badge in the lesson. Badges you have earned are filled in. |
+
+Build the blocks the mission asks for, press **Play** to hear the result, then press **Check My Work**.
+
+One of three things happens:
+
+-   **The lesson is complete.** A success message appears, the lesson is marked done, and the Explorer Journal offers you a page to write on.
+-   **You found something extra.** If you have not solved the main goal yet but discovered a hidden idea along the way, you are awarded that discovery badge and can keep going.
+-   **Not yet.** A hint appears telling you what is still missing. Nothing is lost, so adjust the blocks and check again.
+
+Some lessons include an extra section of buttons, such as "Hidden Petals", that open short help cards explaining an idea you might try.
+Reading a card does not award anything by itself, but trying the idea on the canvas usually does.
+
+Use **Next Lesson** at the bottom of the page to move straight to the following lesson without going back to the list.
+Because starting a new lesson clears the canvas, Music Blocks asks you to confirm first if you have added blocks of your own.
+**Back** returns to the list of lessons.
+
+### 3. Badges and Rewards
+
+There are three kinds of reward.
+
+**Lesson badges** are earned by completing the goal of a lesson.
+
+**Hidden discovery badges** are earned by experimenting.
+Renaming your chunks, changing an octave, adding a transpose, or building a longer path all count.
+These are awarded automatically while a lesson is open, so you do not need to press **Check My Work** to collect them; keep an eye on the Discoveries card as you play.
+
+**Island badges** are awarded when every lesson on an island has been completed.
+They appear in a row at the top of the lesson list.
+
+### 4. Where Progress Is Saved
+
+Your completed lessons, your badges, and your journal are stored by the browser on the computer you are using.
+They are not tied to an account, so they do not follow you to another browser or another device, and clearing your browser's site data will reset them.
+
+## 12. Explorer Journal
+
+[Back to Table of Contents](#table-of-contents)
+
+The Explorer Journal is Lyra's logbook.
+It keeps a page for every lesson you have finished, and it is also somewhere to write down your own ideas.
+
+Open the **Help** menu and choose **Explorer Journal**.
+
+Until you complete your first lesson the journal is empty.
+After that, a page is added automatically each time you finish a lesson, and the journal opens on an index listing those pages in order.
+
+A lesson page records the name of the lesson, the island it belongs to, and the musical ideas it covered, such as patterns or repeat blocks.
+Below that is space for your own notes.
+
+When you complete a lesson, the journal offers you a page and a question to answer, for example what surprised you today.
+Writing something is optional and the prompt can be skipped; the page is created either way.
+Notes you write can be edited or deleted later from the page.
+
+You can also keep notes that are not attached to any lesson.
+From the journal index, start a new note, give it a title, and write as many entries in it as you like.
+These general notes can be renamed, edited, and deleted, and they are listed alongside your lesson pages.
+
+Like your lesson progress, the journal is stored in your browser.
 
 [Back to Table of Contents](#table-of-contents)

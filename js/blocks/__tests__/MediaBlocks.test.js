@@ -184,7 +184,6 @@ const dummyLogo = {
     parseArg: jest.fn((logo, turtle, cblk, blk, receivedArg) => receivedArg),
     processShow: jest.fn(),
     processSpeak: jest.fn(),
-    meSpeak: {},
     setDispatchBlock: jest.fn(),
     setTurtleListener: jest.fn(),
     cameraID: null
@@ -351,10 +350,12 @@ describe("setupMediaBlocks", () => {
     });
 
     describe("SpeakBlock", () => {
-        it("should call processSpeak if meSpeak is not null and no note block is active", () => {
+        it("should not be hidden, so it shows up in the palette", () => {
+            expect(createdBlocks["speak"].hidden).toBeFalsy();
+        });
+        it("should call processSpeak when no note block is active", () => {
             const turtle = activity.turtles.ithTurtle(turtleIndex);
             turtle.singer.inNoteBlock = [];
-            logo.meSpeak = {};
             logo.processSpeak = jest.fn();
             const speakBlock = createdBlocks["speak"];
             speakBlock.flow(["Hello world"], logo, turtleIndex, 400);
@@ -367,6 +368,32 @@ describe("setupMediaBlocks", () => {
             const speakBlock = createdBlocks["speak"];
             speakBlock.flow(["Hello world"], logo, turtleIndex, 400);
             expect(turtle.singer.embeddedGraphics[999]).toContain(400);
+        });
+        it("should stay silent while output is suppressed", () => {
+            const turtle = activity.turtles.ithTurtle(turtleIndex);
+            turtle.singer.inNoteBlock = [];
+            turtle.singer.suppressOutput = true;
+            logo.processSpeak = jest.fn();
+            const speakBlock = createdBlocks["speak"];
+            speakBlock.flow(["Hello world"], logo, turtleIndex, 400);
+            expect(logo.processSpeak).not.toHaveBeenCalled();
+            turtle.singer.suppressOutput = false;
+        });
+        it("should stay silent for a muted mouse", () => {
+            const turtle = activity.turtles.ithTurtle(turtleIndex);
+            turtle.singer.inNoteBlock = [];
+            turtle.muted = true;
+            logo.processSpeak = jest.fn();
+            const speakBlock = createdBlocks["speak"];
+            speakBlock.flow(["Hello world"], logo, turtleIndex, 400);
+            expect(logo.processSpeak).not.toHaveBeenCalled();
+            turtle.muted = false;
+        });
+        it("should do nothing when no text is connected", () => {
+            logo.processSpeak = jest.fn();
+            const speakBlock = createdBlocks["speak"];
+            speakBlock.flow([], logo, turtleIndex, 400);
+            expect(logo.processSpeak).not.toHaveBeenCalled();
         });
     });
 
@@ -405,6 +432,15 @@ describe("setupMediaBlocks", () => {
             stopVideoCamBlock.flow([], logo);
             expect(doStopVideoCam).toHaveBeenCalledWith("cam1", logo.setCameraID);
         });
+
+        it("should still call doStopVideoCam when logo.cameraID is null (still-photo mode)", () => {
+            doStopVideoCam.mockClear();
+            logo.cameraID = null;
+            logo.setCameraID = jest.fn();
+            const stopVideoCamBlock = createdBlocks["stopvideocam"];
+            stopVideoCamBlock.flow([], logo);
+            expect(doStopVideoCam).toHaveBeenCalledWith(null, logo.setCameraID);
+        });
     });
 
     describe("ToneBlock", () => {
@@ -412,6 +448,32 @@ describe("setupMediaBlocks", () => {
             const toneBlock = createdBlocks["tone"];
             const result = toneBlock.flow();
             expect(result).toBeUndefined();
+        });
+
+        it("should preserve palette formBlock config and register macro via makeMacro", () => {
+            const toneBlock = createdBlocks["tone"];
+            expect(toneBlock.config).toEqual({
+                args: 2,
+                defaults: [392, 1000 / 3],
+                argLabels: ["frequency", "duration (MS)"]
+            });
+            expect(typeof toneBlock.macro).toBe("function");
+
+            const expansion = toneBlock.macro(120, 240);
+            expect(expansion[0]).toEqual([0, "drift", 120, 240, [null, 1, 8]]);
+            expect(expansion[1]).toEqual([1, "osctime", 0, 0, [0, 3, 2, 9]]);
+            expect(expansion[6]).toEqual([6, "hertz", 0, 0, [2, 7, null]]);
+            expect(expansion[8]).toEqual([8, "hidden", 0, 0, [0, null]]);
+            expect(expansion[9]).toEqual([9, "hidden", 0, 0, [1, null]]);
+
+            const byId = new Map(expansion.map(blk => [blk[0], blk]));
+            for (const [id, , , , connections] of expansion) {
+                for (const other of connections) {
+                    if (other === null) continue;
+                    expect(byId.has(other)).toBe(true);
+                    expect(byId.get(other)[4]).toContain(id);
+                }
+            }
         });
     });
 

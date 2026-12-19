@@ -77,7 +77,15 @@ class JSInterface {
      * @static
      * list of methods having a return value
      */
-    static _returningMethods = ["getDict", "getDict2", "dictionary"];
+    static _returningMethods = [
+        "getDict",
+        "getDict2",
+        "dictionary",
+        "elapsednotes2",
+        "number2pitch",
+        "number2octave",
+        "synthvolumefactor"
+    ];
 
     /**
      * @static
@@ -217,6 +225,7 @@ class JSInterface {
         random: "MathUtility.doRandom",
         oneOf: "MathUtility.doOneOf",
         distance: "MathUtility.doCalculateDistance",
+        int: "MathUtility.doInt",
         // Graphics blocks
         forward: "goForward",
         back: "goBackward",
@@ -398,8 +407,10 @@ class JSInterface {
 
             if (typeof arg !== props["type"]) {
                 if (typeof arg === "string" && props["type"] === "number") {
-                    if (!isNaN(Number(arg))) {
-                        arg = Number(arg);
+                    const trimmed = arg.trim();
+                    const parsed = trimmed === "" ? NaN : Number(trimmed);
+                    if (!Number.isNaN(parsed)) {
+                        arg = parsed;
                     } else {
                         const error = 'TypeMismatch error: expected "number" but found "string"';
                         JSEditor.logConsole(error, "maroon");
@@ -425,6 +436,11 @@ class JSInterface {
 
             switch (props["type"]) {
                 case "number":
+                    if (Number.isNaN(arg)) {
+                        const error = `TypeMismatch error: expected "number" but found "${arg}"`;
+                        JSEditor.logConsole(error, "maroon");
+                        throw error;
+                    }
                     if (arg < props["constraints"]["min"]) {
                         JSEditor.logConsole(
                             `${arg} in "${methodName}" reset to ${props["constraints"]["min"]}`
@@ -583,17 +599,29 @@ class JSInterface {
                     } else if (props["constraints"]["type"] === "drum") {
                         const drums = [
                             "snare drum",
+                            "snare hard",
+                            "snare soft",
+                            "snare roll",
                             "kick drum",
+                            "heavy kick",
+                            "bass drum",
                             "tom tom",
-                            "floor tom tom",
+                            "tom hi",
+                            "tom mid",
+                            "tom lo",
+                            "floor tom",
                             "cup drum",
                             "darbuka drum",
                             "japanese drum",
                             "hi hat",
+                            "cymbal closed",
+                            "cymbal open",
+                            "cymbal pedal",
+                            "finger cymbals",
                             "ride bell",
                             "cow bell",
+                            "sonic cowbell",
                             "triangle bell",
-                            "finger cymbals",
                             "chime",
                             "gong",
                             "clang",
@@ -1022,6 +1050,12 @@ class JSInterface {
                     values: ["even", "odd", "scalar"],
                     defaultIndex: 0
                 }
+            },
+            {
+                type: "function",
+                constraints: {
+                    async: true
+                }
             }
         ],
         setPitchNumberOffset: [
@@ -1078,7 +1112,7 @@ class JSInterface {
                         "dorian",
                         "phrygian",
                         "lydian",
-                        "myxolydian",
+                        "mixolydian",
                         "minor",
                         "aeolian"
                     ],

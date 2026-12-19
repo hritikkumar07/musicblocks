@@ -67,6 +67,62 @@ describe("MathUtility", () => {
             expect(result).toBeLessThanOrEqual(5);
         });
 
+        describe("decimal bounds", () => {
+            // Math.random() at its two extremes gives the lowest and highest result.
+            const extremes = (a, b) => {
+                const spy = jest.spyOn(Math, "random");
+                spy.mockReturnValue(0);
+                const lowest = MathUtility.doRandom(a, b);
+                spy.mockReturnValue(0.9999999);
+                const highest = MathUtility.doRandom(a, b);
+                spy.mockRestore();
+                return [lowest, highest];
+            };
+
+            test("stays inside 0.5 to 1.5", () => {
+                expect(extremes(0.5, 1.5)).toEqual([1, 1]);
+            });
+
+            test("stays inside 1.5 to 3", () => {
+                expect(extremes(1.5, 3)).toEqual([2, 3]);
+            });
+
+            test("stays inside a negative decimal range", () => {
+                expect(extremes(-2.5, -0.5)).toEqual([-2, -1]);
+            });
+
+            test("stays inside swapped decimal bounds", () => {
+                expect(extremes(3, 1.5)).toEqual([2, 3]);
+            });
+
+            test("returns min when no whole number is in the range", () => {
+                expect(extremes(2.2, 2.8)).toEqual([2.2, 2.2]);
+                expect(extremes(2.8, 2.2)).toEqual([2.2, 2.2]);
+            });
+
+            test("keeps the full range for whole number bounds", () => {
+                expect(extremes(1, 6)).toEqual([1, 6]);
+                expect(extremes(-5, 5)).toEqual([-5, 5]);
+            });
+
+            test("stays inside the range for large bounds", () => {
+                // Adding the random offset to low before flooring rounds up to 2 ** 51 + 2 here.
+                const spy = jest.spyOn(Math, "random").mockReturnValue(0.9);
+                const result = MathUtility.doRandom(2 ** 51 + 0.5, 2 ** 51 + 1.5);
+                spy.mockRestore();
+                expect(result).toBe(2 ** 51 + 1);
+            });
+
+            test("never leaves the range over many draws", () => {
+                for (let i = 0; i < 2000; i++) {
+                    const result = MathUtility.doRandom(0.5, 3.7);
+                    expect(Number.isInteger(result)).toBe(true);
+                    expect(result).toBeGreaterThanOrEqual(1);
+                    expect(result).toBeLessThanOrEqual(3);
+                }
+            });
+        });
+
         test("returns solfege with swapped order (n1 > n2 in solfege)", () => {
             const result = MathUtility.doRandom("sol", "do", 4);
             expect(result).toHaveLength(2);
@@ -87,12 +143,40 @@ describe("MathUtility", () => {
         test("throws error for one valid solfege and one invalid", () => {
             expect(() => MathUtility.doRandom("do", "invalid")).toThrow("NanError");
         });
+
+        test("throws error for a NaN octave rather than returning a NaN pitch", () => {
+            // Without the guard this returns something like ["mi", "NaN"], which
+            // reads as a valid solfege pair everywhere downstream.
+            expect(() => MathUtility.doRandom("do", "sol", NaN)).toThrow("NanError");
+        });
+
+        test.each([Infinity, -Infinity])("rejects a non-finite octave %p", octave => {
+            expect(() => MathUtility.doRandom("do", "sol", octave)).toThrow("NanError");
+        });
+
+        test("still accepts an undefined octave after the NaN guard", () => {
+            const result = MathUtility.doRandom("do", "mi", undefined);
+            expect(result).toHaveLength(2);
+            expect(Number(result[1])).toBeGreaterThanOrEqual(4);
+        });
     });
 
     describe("doOneOf", () => {
         test("returns either a or b", () => {
             const result = MathUtility.doOneOf("a", "b");
             expect(["a", "b"]).toContain(result);
+        });
+
+        test("returns a when Math.random is below 0.5", () => {
+            const spy = jest.spyOn(Math, "random").mockReturnValue(0.4);
+            expect(MathUtility.doOneOf("a", "b")).toBe("a");
+            spy.mockRestore();
+        });
+
+        test("returns b when Math.random is 0.5 or above", () => {
+            const spy = jest.spyOn(Math, "random").mockReturnValue(0.5);
+            expect(MathUtility.doOneOf("a", "b")).toBe("b");
+            spy.mockRestore();
         });
 
         // Edge case tests
@@ -160,6 +244,12 @@ describe("MathUtility", () => {
 
         test("throws error when second arg is string", () => {
             expect(() => MathUtility.doMod(10, "a")).toThrow("NanError");
+        });
+
+        test("throws NanError when divisor is null (not a typeof number)", () => {
+            // Number(null) === 0, but null is not typeof 'number',
+            // so the DivByZeroError branch must NOT fire; NanError must be thrown.
+            expect(() => MathUtility.doMod(5, null)).toThrow("NanError");
         });
     });
 
@@ -235,6 +325,36 @@ describe("MathUtility", () => {
         test("concatenates with empty string", () => {
             expect(MathUtility.doPlus("hello", "")).toBe("hello");
         });
+
+        test("throws NanError when the non-string operand is null", () => {
+            expect(() => MathUtility.doPlus(null, "5")).toThrow("NanError");
+            // Symmetric: null on the right-hand side must also throw.
+            expect(() => MathUtility.doPlus("5", null)).toThrow("NanError");
+        });
+
+        test("throws NanError when the non-string operand is undefined", () => {
+            expect(() => MathUtility.doPlus("5", undefined)).toThrow("NanError");
+            // Symmetric: undefined on the left-hand side must also throw.
+            expect(() => MathUtility.doPlus(undefined, "5")).toThrow("NanError");
+        });
+
+        test("throws NanError when an operand is null in numeric branch", () => {
+            expect(() => MathUtility.doPlus(null, 5)).toThrow("NanError");
+            expect(() => MathUtility.doPlus(5, null)).toThrow("NanError");
+            expect(() => MathUtility.doPlus(null, null)).toThrow("NanError");
+        });
+
+        test("throws NanError when an operand is undefined in numeric branch", () => {
+            expect(() => MathUtility.doPlus(undefined, 5)).toThrow("NanError");
+            expect(() => MathUtility.doPlus(5, undefined)).toThrow("NanError");
+            expect(() => MathUtility.doPlus(undefined, undefined)).toThrow("NanError");
+        });
+
+        test("throws NanError when an operand is NaN in numeric branch", () => {
+            expect(() => MathUtility.doPlus(NaN, 5)).toThrow("NanError");
+            expect(() => MathUtility.doPlus(5, NaN)).toThrow("NanError");
+            expect(() => MathUtility.doPlus(NaN, NaN)).toThrow("NanError");
+        });
     });
 
     describe("doMinus", () => {
@@ -244,6 +364,35 @@ describe("MathUtility", () => {
 
         test("throws error for string inputs", () => {
             expect(() => MathUtility.doMinus("a", 3)).toThrow("NanError");
+        });
+
+        test("throws error for null inputs", () => {
+            expect(() => MathUtility.doMinus(null, 3)).toThrow("NanError");
+        });
+
+        test("throws error for undefined inputs", () => {
+            expect(() => MathUtility.doMinus(undefined, 3)).toThrow("NanError");
+        });
+
+        test("throws error for array inputs", () => {
+            expect(() => MathUtility.doMinus([1], 3)).toThrow("NanError");
+        });
+
+        test("throws error for null as second input", () => {
+            expect(() => MathUtility.doMinus(3, null)).toThrow("NanError");
+        });
+
+        test("throws error for undefined as second input", () => {
+            expect(() => MathUtility.doMinus(3, undefined)).toThrow("NanError");
+        });
+
+        test("throws error for array as second input", () => {
+            expect(() => MathUtility.doMinus(3, [1])).toThrow("NanError");
+        });
+
+        test("throws error for NaN inputs", () => {
+            expect(() => MathUtility.doMinus(NaN, 3)).toThrow("NanError");
+            expect(() => MathUtility.doMinus(3, NaN)).toThrow("NanError");
         });
 
         // Edge case tests
@@ -279,6 +428,35 @@ describe("MathUtility", () => {
 
         test("throws error for string inputs", () => {
             expect(() => MathUtility.doMultiply("a", 3)).toThrow("NanError");
+        });
+
+        test("throws error for null inputs", () => {
+            expect(() => MathUtility.doMultiply(null, 3)).toThrow("NanError");
+        });
+
+        test("throws error for undefined inputs", () => {
+            expect(() => MathUtility.doMultiply(undefined, 3)).toThrow("NanError");
+        });
+
+        test("throws error for array inputs", () => {
+            expect(() => MathUtility.doMultiply([1], 3)).toThrow("NanError");
+        });
+
+        test("throws error for null as second input", () => {
+            expect(() => MathUtility.doMultiply(3, null)).toThrow("NanError");
+        });
+
+        test("throws error for undefined as second input", () => {
+            expect(() => MathUtility.doMultiply(3, undefined)).toThrow("NanError");
+        });
+
+        test("throws error for array as second input", () => {
+            expect(() => MathUtility.doMultiply(3, [1])).toThrow("NanError");
+        });
+
+        test("throws error for NaN inputs", () => {
+            expect(() => MathUtility.doMultiply(NaN, 3)).toThrow("NanError");
+            expect(() => MathUtility.doMultiply(3, NaN)).toThrow("NanError");
         });
 
         // Edge case tests
@@ -343,6 +521,14 @@ describe("MathUtility", () => {
 
         test("throws NanError for string divisor", () => {
             expect(() => MathUtility.doDivide(6, "2")).toThrow("NanError");
+        });
+
+        test("throws NanError for valid number divided by missing argument", () => {
+            expect(() => MathUtility.doDivide(10)).toThrow("NanError");
+        });
+
+        test("throws NanError when divisor is null (not a typeof number)", () => {
+            expect(() => MathUtility.doDivide(5, null)).toThrow("NanError");
         });
     });
 
@@ -425,6 +611,22 @@ describe("MathUtility", () => {
 
         test("handles fractional exponent", () => {
             expect(MathUtility.doPower(4, 0.5)).toBe(2);
+        });
+
+        it("throws NanError for negative base with fractional exponent", () => {
+            expect(() => MathUtility.doPower(-4, 0.5)).toThrow("NanError");
+            expect(() => MathUtility.doPower(-2, 0.3)).toThrow("NanError");
+            expect(() => MathUtility.doPower(-2, 1.5)).toThrow("NanError");
+            expect(() => MathUtility.doPower(-1, -0.5)).toThrow("NanError");
+        });
+
+        it("throws DivByZeroError when raising zero to a negative power", () => {
+            expect(() => MathUtility.doPower(0, -1)).toThrow("DivByZeroError");
+            expect(() => MathUtility.doPower(0, -5)).toThrow("DivByZeroError");
+        });
+
+        it("returns 1 for zero raised to the power of zero", () => {
+            expect(MathUtility.doPower(0, 0)).toBe(1);
         });
 
         test("throws NanError for string base", () => {
@@ -524,20 +726,32 @@ describe("MathUtility", () => {
             expect(MathUtility.doInt(4.4)).toBe(4);
         });
 
-        test("rounds up for .5", () => {
+        test("rounds up for .5 (positive half-point)", () => {
             expect(MathUtility.doInt(4.5)).toBe(5);
+            expect(MathUtility.doInt(2.5)).toBe(3);
         });
 
         test("handles already integer value", () => {
             expect(MathUtility.doInt(5)).toBe(5);
         });
 
-        test("handles negative with rounding up (towards zero)", () => {
+        test("handles negative with rounding up (towards zero) for .4", () => {
             expect(MathUtility.doInt(-4.4)).toBe(-4);
         });
 
-        test("handles negative with rounding down (away from zero)", () => {
+        test("handles negative with rounding down (away from zero) for .6", () => {
             expect(MathUtility.doInt(-4.6)).toBe(-5);
+        });
+
+        // Regression: half-point negatives must round away from zero (symmetric)
+        // Old formula `Math.floor(n + 0.5)` gave -2 for -2.5 and 0 for -0.5,
+        // which is asymmetric with the positive behaviour (2.5 → 3, 0.5 → 1).
+        test("rounds -2.5 away from zero to -3 (symmetric with +2.5 → 3)", () => {
+            expect(MathUtility.doInt(-2.5)).toBe(-3);
+        });
+
+        test("rounds -0.5 away from zero to -1 (symmetric with +0.5 → 1)", () => {
+            expect(MathUtility.doInt(-0.5)).toBe(-1);
         });
 
         test("handles zero", () => {
@@ -551,6 +765,33 @@ describe("MathUtility", () => {
 
         test("returns NaN for non-numeric string", () => {
             expect(MathUtility.doInt("abc")).toBeNaN();
+        });
+    });
+
+    describe("doRepeatCount", () => {
+        test("keeps whole counts", () => {
+            expect(MathUtility.doRepeatCount(4)).toBe(4);
+            expect(MathUtility.doRepeatCount(1)).toBe(1);
+        });
+
+        test("rounds fractional counts down", () => {
+            expect(MathUtility.doRepeatCount(3.5)).toBe(3);
+            expect(MathUtility.doRepeatCount(2.9)).toBe(2);
+        });
+
+        test("returns 0 for counts below 1", () => {
+            expect(MathUtility.doRepeatCount(0.5)).toBe(0);
+            expect(MathUtility.doRepeatCount(0)).toBe(0);
+            expect(MathUtility.doRepeatCount(-3)).toBe(0);
+        });
+
+        test("returns 0 for non-finite counts or values that are not numbers", () => {
+            expect(MathUtility.doRepeatCount("4")).toBe(0);
+            expect(MathUtility.doRepeatCount(null)).toBe(0);
+            expect(MathUtility.doRepeatCount(undefined)).toBe(0);
+            expect(MathUtility.doRepeatCount(NaN)).toBe(0);
+            expect(MathUtility.doRepeatCount(Infinity)).toBe(0);
+            expect(MathUtility.doRepeatCount(-Infinity)).toBe(0);
         });
     });
 
@@ -586,8 +827,13 @@ describe("MathUtility", () => {
     });
 
     describe("doCalculateDistance", () => {
-        test("returns 0 when both points are the same", () => {
+        test("returns 0 when both points are the same without invoking Math.hypot", () => {
+            // The early-return optimisation (x1===x2 && y1===y2) must execute
+            // before Math.hypot is called so that the branch is not dead code.
+            const spy = jest.spyOn(Math, "hypot");
             expect(MathUtility.doCalculateDistance(3, 4, 3, 4)).toBe(0);
+            expect(spy).not.toHaveBeenCalled();
+            spy.mockRestore();
         });
 
         test("calculates distance for a 3-4-5 right triangle", () => {
@@ -622,6 +868,227 @@ describe("MathUtility", () => {
 
         test("throws NanError for non-numeric y2", () => {
             expect(() => MathUtility.doCalculateDistance(0, 0, 3, "b")).toThrow("NanError");
+        });
+    });
+    describe("NaN is rejected the same way everywhere", () => {
+        // doInt is the reachable source: it is documented to hand back NaN for a
+        // non-numeric argument, and typeof NaN === "number", so any guard written
+        // as a bare typeof check accepted it and returned NaN instead of raising
+        // the NanError the block layer turns into a message for the user.
+        const nan = MathUtility.doInt("abc");
+
+        test("doInt still produces the NaN these guards have to catch", () => {
+            expect(Number.isNaN(nan)).toBe(true);
+            expect(typeof nan).toBe("number");
+        });
+
+        test.each([
+            ["doMinus", a => MathUtility.doMinus(a, 3)],
+            ["doMultiply", a => MathUtility.doMultiply(a, 3)],
+            ["doDivide", a => MathUtility.doDivide(a, 3)],
+            ["doMod", a => MathUtility.doMod(a, 3)],
+            ["doPower", a => MathUtility.doPower(a, 3)],
+            ["doSqrt", a => MathUtility.doSqrt(a)],
+            ["doAbs", a => MathUtility.doAbs(a)],
+            ["doNegate", a => MathUtility.doNegate(a)],
+            ["doCalculateDistance", a => MathUtility.doCalculateDistance(a, 0, 3, 4)],
+            ["doRandom", a => MathUtility.doRandom(a, 3)]
+        ])("%s throws NanError for a NaN first argument", (_name, call) => {
+            expect(() => call(nan)).toThrow("NanError");
+        });
+
+        test.each([
+            ["doDivide", b => MathUtility.doDivide(3, b)],
+            ["doMod", b => MathUtility.doMod(3, b)],
+            ["doPower", b => MathUtility.doPower(3, b)],
+            ["doCalculateDistance", b => MathUtility.doCalculateDistance(0, 0, 3, b)],
+            ["doRandom", b => MathUtility.doRandom(3, b)]
+        ])("%s throws NanError for a NaN second argument", (_name, call) => {
+            expect(() => call(nan)).toThrow("NanError");
+        });
+
+        test("keeps Infinity, which is a usable number", () => {
+            // Number.isNaN, not Number.isFinite: 2^Infinity is a legitimate answer.
+            expect(MathUtility.doPower(2, Infinity)).toBe(Infinity);
+            expect(MathUtility.doAbs(-Infinity)).toBe(Infinity);
+        });
+
+        test("keeps DivByZeroError ahead of the NaN check", () => {
+            // Rejecting NaN must not change which error a zero divisor raises.
+            // The block layer maps DivByZeroError and NanError to different
+            // messages, so the precedence is part of the existing contract.
+            expect(() => MathUtility.doDivide(nan, 0)).toThrow("DivByZeroError");
+            expect(() => MathUtility.doMod(nan, 0)).toThrow("DivByZeroError");
+        });
+
+        test("still reports NanError for a non-numeric operand over zero", () => {
+            // Both operands have to be typeof number for the zero-divisor
+            // branch, which is what the original guard required.
+            expect(() => MathUtility.doDivide("a", 0)).toThrow("NanError");
+            expect(() => MathUtility.doMod(null, 0)).toThrow("NanError");
+        });
+
+        test("leaves the more specific errors in front of the NaN check", () => {
+            expect(() => MathUtility.doDivide(6, 0)).toThrow("DivByZeroError");
+            expect(() => MathUtility.doSqrt(-1)).toThrow("NoSqrtError");
+            expect(() => MathUtility.doNegate({})).toThrow("NoNegError");
+        });
+
+        test("leaves the coercing operations alone", () => {
+            // doPlus concatenates and doInt reports NaN by contract; neither is
+            // part of the NanError group and neither changes here.
+            expect(MathUtility.doPlus("a", 3)).toBe("a3");
+            expect(Number.isNaN(MathUtility.doInt("abc"))).toBe(true);
+            expect(MathUtility.doNegate("abc")).toBe("cba");
+        });
+    });
+
+    describe("doLerp", () => {
+        test("returns start value when amt is 0", () => {
+            expect(MathUtility.doLerp(10, 20, 0)).toBe(10);
+        });
+
+        test("returns stop value when amt is 1", () => {
+            expect(MathUtility.doLerp(10, 20, 1)).toBe(20);
+        });
+
+        test("returns midpoint when amt is 0.5", () => {
+            expect(MathUtility.doLerp(10, 20, 0.5)).toBe(15);
+        });
+
+        test("supports extrapolation when amt is outside [0, 1]", () => {
+            expect(MathUtility.doLerp(0, 10, 1.5)).toBe(15);
+            expect(MathUtility.doLerp(0, 10, -0.5)).toBe(-5);
+        });
+
+        test("handles negative ranges", () => {
+            expect(MathUtility.doLerp(-10, 10, 0.5)).toBe(0);
+            expect(MathUtility.doLerp(-20, -10, 0.5)).toBe(-15);
+        });
+
+        test("throws NanError for invalid or NaN inputs", () => {
+            expect(() => MathUtility.doLerp(NaN, 10, 0.5)).toThrow("NanError");
+            expect(() => MathUtility.doLerp(0, NaN, 0.5)).toThrow("NanError");
+            expect(() => MathUtility.doLerp(0, 10, NaN)).toThrow("NanError");
+            expect(() => MathUtility.doLerp("0", 10, 0.5)).toThrow("NanError");
+        });
+    });
+
+    describe("doMap", () => {
+        test("maps value from one range to another", () => {
+            expect(MathUtility.doMap(5, 0, 10, 0, 100)).toBe(50);
+            expect(MathUtility.doMap(0, 0, 10, 100, 200)).toBe(100);
+            expect(MathUtility.doMap(10, 0, 10, 100, 200)).toBe(200);
+        });
+
+        test("handles negative and inverted ranges", () => {
+            expect(MathUtility.doMap(0, -10, 10, 0, 100)).toBe(50);
+            expect(MathUtility.doMap(5, 0, 10, 100, 0)).toBe(50);
+        });
+
+        test("throws DivByZeroError when inMin equals inMax", () => {
+            expect(() => MathUtility.doMap(5, 10, 10, 0, 100)).toThrow("DivByZeroError");
+        });
+
+        test("throws NanError for invalid or NaN inputs", () => {
+            expect(() => MathUtility.doMap(NaN, 0, 10, 0, 100)).toThrow("NanError");
+            expect(() => MathUtility.doMap(5, NaN, 10, 0, 100)).toThrow("NanError");
+            expect(() => MathUtility.doMap(5, 0, NaN, 0, 100)).toThrow("NanError");
+            expect(() => MathUtility.doMap(5, 0, 10, NaN, 100)).toThrow("NanError");
+            expect(() => MathUtility.doMap(5, 0, 10, 0, NaN)).toThrow("NanError");
+            expect(() => MathUtility.doMap("5", 0, 10, 0, 100)).toThrow("NanError");
+        });
+    });
+
+    describe("doGcd", () => {
+        test("computes greatest common divisor of positive integers", () => {
+            expect(MathUtility.doGcd(12, 18)).toBe(6);
+            expect(MathUtility.doGcd(17, 13)).toBe(1);
+            expect(MathUtility.doGcd(24, 60)).toBe(12);
+        });
+
+        test("handles zero values", () => {
+            expect(MathUtility.doGcd(0, 5)).toBe(5);
+            expect(MathUtility.doGcd(5, 0)).toBe(5);
+            expect(MathUtility.doGcd(0, 0)).toBe(0);
+        });
+
+        test("handles negative integers and decimals", () => {
+            expect(MathUtility.doGcd(-12, 18)).toBe(6);
+            expect(MathUtility.doGcd(-12, -18)).toBe(6);
+            expect(MathUtility.doGcd(12.8, 18.2)).toBe(6);
+        });
+
+        test("throws NanError for invalid or NaN inputs", () => {
+            expect(() => MathUtility.doGcd(NaN, 12)).toThrow("NanError");
+            expect(() => MathUtility.doGcd(12, NaN)).toThrow("NanError");
+            expect(() => MathUtility.doGcd("12", 18)).toThrow("NanError");
+            expect(() => MathUtility.doGcd(null, 18)).toThrow("NanError");
+            expect(() => MathUtility.doGcd(Infinity, 12)).toThrow("NanError");
+            expect(() => MathUtility.doGcd(12, Infinity)).toThrow("NanError");
+            expect(() => MathUtility.doGcd(-Infinity, 12)).toThrow("NanError");
+            expect(() => MathUtility.doGcd(12, -Infinity)).toThrow("NanError");
+        });
+    });
+
+    describe("doLcm", () => {
+        test("computes least common multiple of positive integers", () => {
+            expect(MathUtility.doLcm(4, 6)).toBe(12);
+            expect(MathUtility.doLcm(3, 5)).toBe(15);
+            expect(MathUtility.doLcm(7, 7)).toBe(7);
+        });
+
+        test("returns 0 if either input is 0", () => {
+            expect(MathUtility.doLcm(0, 5)).toBe(0);
+            expect(MathUtility.doLcm(5, 0)).toBe(0);
+            expect(MathUtility.doLcm(0, 0)).toBe(0);
+        });
+
+        test("handles negative integers and decimals", () => {
+            expect(MathUtility.doLcm(-4, 6)).toBe(12);
+            expect(MathUtility.doLcm(-4, -6)).toBe(12);
+            expect(MathUtility.doLcm(4.9, 6.1)).toBe(12);
+        });
+
+        test("avoids intermediate overflow for large numbers", () => {
+            expect(MathUtility.doLcm(1e155, 1e155)).toBe(1e155);
+        });
+
+        test("throws NanError for invalid or NaN inputs", () => {
+            expect(() => MathUtility.doLcm(NaN, 6)).toThrow("NanError");
+            expect(() => MathUtility.doLcm(4, NaN)).toThrow("NanError");
+            expect(() => MathUtility.doLcm("4", 6)).toThrow("NanError");
+            expect(() => MathUtility.doLcm(null, 6)).toThrow("NanError");
+            expect(() => MathUtility.doLcm(Infinity, 6)).toThrow("NanError");
+            expect(() => MathUtility.doLcm(4, Infinity)).toThrow("NanError");
+            expect(() => MathUtility.doLcm(-Infinity, 6)).toThrow("NanError");
+            expect(() => MathUtility.doLcm(4, -Infinity)).toThrow("NanError");
+        });
+    });
+
+    describe("fallback when GCD is not available", () => {
+        let isolatedMathUtility;
+
+        beforeAll(() => {
+            jest.isolateModules(() => {
+                const origGCD = global.GCD;
+                delete global.GCD;
+                jest.doMock("../utils-logic", () => ({}), { virtual: true });
+                isolatedMathUtility = require("../mathutils");
+                if (origGCD !== undefined) global.GCD = origGCD;
+            });
+        });
+
+        test("doGcd computes GCD via local Euclidean algorithm when _GCD is unavailable", () => {
+            expect(isolatedMathUtility.doGcd(12, 18)).toBe(6);
+            expect(isolatedMathUtility.doGcd(0, 5)).toBe(5);
+            expect(isolatedMathUtility.doGcd(5, 0)).toBe(5);
+            expect(isolatedMathUtility.doGcd(0, 0)).toBe(0);
+        });
+
+        test("doLcm computes LCM when _GCD is unavailable", () => {
+            expect(isolatedMathUtility.doLcm(4, 6)).toBe(12);
+            expect(isolatedMathUtility.doLcm(0, 5)).toBe(0);
         });
     });
 });

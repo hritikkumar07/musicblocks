@@ -104,10 +104,24 @@ class TrashController {
         activity.blocks.findDragGroup(blockId);
         for (let b = 0; b < activity.blocks.dragGroup.length; b++) {
             const blk = activity.blocks.dragGroup[b];
-            activity.blocks.blockList[blk].trash = false;
-            activity.blocks.moveBlockRelative(blk, dx, dy);
-
             const block = activity.blocks.blockList[blk];
+            block.trash = false;
+
+            const savedPos = activity.blocks.trashPositions && activity.blocks.trashPositions[blk];
+            if (
+                savedPos &&
+                block.container &&
+                typeof block.container.x === "number" &&
+                typeof block.container.y === "number"
+            ) {
+                const restoreDx = savedPos.x - block.container.x;
+                const restoreDy = savedPos.y - block.container.y;
+                activity.blocks.moveBlockRelative(blk, restoreDx, restoreDy);
+                delete activity.blocks.trashPositions[blk];
+            } else {
+                activity.blocks.moveBlockRelative(blk, dx, dy);
+            }
+            activity.blocks._updateViewportGrid(blk);
 
             // Re-populate blocks.blockArt[blk] if it was deleted on trash.
             // sendStackToTrash() and sendAllToTrash() both delete blockArt[blk]
@@ -134,7 +148,9 @@ class TrashController {
             const turtle = restoredBlock.value;
             const primaryTurtle = activity.turtles.getTurtle(turtle);
             primaryTurtle.inTrash = false;
-            primaryTurtle.container.visible = true;
+            if (primaryTurtle.container) {
+                primaryTurtle.container.visible = true;
+            }
 
             // FIX: Restore the companion turtle if one exists.
             // sendStackToTrash() in blocks.js (~line 7257) sets BOTH the primary
@@ -148,7 +164,9 @@ class TrashController {
                 const companionTurtle = activity.turtles.getTurtle(comp);
                 if (companionTurtle) {
                     companionTurtle.inTrash = false;
-                    companionTurtle.container.visible = true;
+                    if (companionTurtle.container) {
+                        companionTurtle.container.visible = true;
+                    }
                 }
             }
         } else if (restoredBlock.name === "action") {
@@ -161,12 +179,12 @@ class TrashController {
                 const uniqueName = activity.blocks.findUniqueActionName(oldName);
                 restoredBlock.trash = false;
 
-                if (uniqueName !== actionArg) {
+                if (uniqueName !== oldName) {
                     actionArg.value = uniqueName;
                     const translatedName = _(uniqueName);
                     label =
                         translatedName.length > 8
-                            ? translatedName.substr(0, 7) + "..."
+                            ? translatedName.slice(0, 7) + "..."
                             : translatedName;
                     actionArg.text.text = label;
 
@@ -187,7 +205,7 @@ class TrashController {
                             const translatedMeName = _(uniqueName);
                             label =
                                 translatedMeName.length > 8
-                                    ? translatedMeName.substr(0, 7) + "..."
+                                    ? translatedMeName.slice(0, 7) + "..."
                                     : translatedMeName;
                             me.text.text = label;
                             me.overrideName = label;
@@ -253,13 +271,16 @@ class TrashController {
         trashView.id = "trashView";
         trashView.classList.add("trash-view");
 
-        // Sticky icons
+        // Sticky restore controls
         const buttonContainer = document.createElement("div");
         buttonContainer.classList.add("button-container");
 
-        const restoreLastIcon = document.createElement("a");
+        const restoreLastIcon = document.createElement("button");
         restoreLastIcon.id = "restoreLastIcon";
-        restoreLastIcon.classList.add("restore-last-icon");
+        restoreLastIcon.type = "button";
+        restoreLastIcon.classList.add("restore-control", "restore-last-icon", "tooltipped");
+        restoreLastIcon.setAttribute("data-tooltip", _("Restore last item"));
+        restoreLastIcon.setAttribute("data-position", "bottom");
         const restoreLastIconInner = document.createElement("i");
         restoreLastIconInner.className = "material-icons md-48";
         restoreLastIconInner.textContent = "restore_from_trash";
@@ -271,9 +292,12 @@ class TrashController {
             trashView.classList.add("hidden");
         });
 
-        const restoreAllIcon = document.createElement("a");
+        const restoreAllIcon = document.createElement("button");
         restoreAllIcon.id = "restoreAllIcon";
-        restoreAllIcon.classList.add("restore-all-icon");
+        restoreAllIcon.type = "button";
+        restoreAllIcon.classList.add("restore-control", "restore-all-icon", "tooltipped");
+        restoreAllIcon.setAttribute("data-tooltip", _("Restore all items"));
+        restoreAllIcon.setAttribute("data-position", "bottom");
         const restoreAllIconInner = document.createElement("i");
         restoreAllIconInner.className = "material-icons md-48";
         restoreAllIconInner.textContent = "delete_sweep";
@@ -284,8 +308,8 @@ class TrashController {
             }
             trashView.classList.add("hidden");
         });
-        restoreLastIcon.setAttribute("title", _("Restore last item"));
-        restoreAllIcon.setAttribute("title", _("Restore all items"));
+        restoreLastIcon.setAttribute("aria-label", _("Restore last item"));
+        restoreAllIcon.setAttribute("aria-label", _("Restore all items"));
 
         buttonContainer.appendChild(restoreLastIcon);
         buttonContainer.appendChild(restoreAllIcon);
@@ -308,7 +332,7 @@ class TrashController {
 
             const img = document.createElement("img");
             img.src = imgSrc;
-            img.alt = "Block Icon";
+            img.alt = "";
             img.classList.add("trash-item-icon");
 
             const textNode = document.createTextNode(block.name);
@@ -348,9 +372,19 @@ class TrashController {
 
         const existingView = document.getElementById("trashView");
         if (existingView) {
+            if (window.jQuery) {
+                window.jQuery("#trashView .tooltipped").tooltip("remove");
+            }
             trashList.replaceChild(trashView, existingView);
         } else {
             trashList.appendChild(trashView);
+        }
+
+        if (!(activity.toolbar && activity.toolbar.tooltipsDisabled) && window.jQuery) {
+            window.jQuery("#trashView .tooltipped").tooltip({
+                html: true,
+                delay: 100
+            });
         }
     }
 
